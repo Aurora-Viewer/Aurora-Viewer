@@ -108,6 +108,19 @@ pub fn sky(yaw: f32, daylight: bool) -> crate::world::eep::SkyFrame {
     }
 }
 
+/// Whether a frame of the stage draws shadow maps, where shadows are `wanted`: for
+/// the user's own spots and softboxes lit in it (`spots`), and for the painted
+/// torches, `torches` of them at a time. The stage's own light casts none.
+pub fn casts_shadows(wanted: bool, spots: bool, torches: u8) -> bool {
+    wanted && (spots || torches > 0)
+}
+
+/// The seconds the aurora's curtains are at, `clock` being the frame's: a frozen
+/// world and the parts of a photo hold it. `still`: Reduce motion.
+pub fn curtains(clock: f32, still: bool) -> f32 {
+    if still { 0.0 } else { clock }
+}
+
 #[derive(Default)]
 enum Fade {
     #[default]
@@ -414,6 +427,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The frames of a painting are compared, and drawn with the first one's
+    /// parameters, where no torch is lit yet: the maps are for all of them or none.
+    #[test]
+    fn a_torch_casts_its_shadow_in_every_frame_of_a_painting() {
+        for lit in [false, true] {
+            assert!(casts_shadows(true, lit, 8));
+            assert!(!casts_shadows(false, lit, 8), "shadows are off");
+        }
+        assert!(casts_shadows(true, true, 0));
+        assert!(!casts_shadows(true, false, 0), "the stage's own lamps cast none");
+    }
+
+    /// Two frames of one picture show the same sky.
+    #[test]
+    fn the_curtains_hold_with_the_clock() {
+        assert_eq!([curtains(12.5, false), curtains(12.5, true)], [12.5, 0.0]);
     }
 
     #[test]

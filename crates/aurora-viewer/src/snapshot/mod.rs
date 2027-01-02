@@ -38,12 +38,16 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
+pub mod painting;
 pub mod placed_lights;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
 pub mod reel;
 pub mod save;
+pub mod strobe;
+pub mod sum_plan;
+pub mod true_lens;
 pub mod viewfinder;
 
 use glam::{Mat4, Vec4};
@@ -251,6 +255,9 @@ pub struct Settings {
     pub custom: [u32; 2],
     /// "Constrain proportions": the typed size keeps the chosen aspect.
     pub keep_ratio: bool,
+    /// The typed size keeps that aspect turned a quarter (3:2 held as 2:3),
+    /// from [`Settings::flip_custom`] until an aspect is chosen.
+    pub custom_turned: bool,
     pub format: FileFormat,
     /// JPEG quality, 0..=100 (SnapshotQuality, 75).
     pub jpeg_quality: u8,
@@ -322,6 +329,10 @@ pub struct Settings {
     /// The looks starred in the filters catalogue, by id, in the order they
     /// were starred (`looks::favorites_first`, the ★ list).
     pub look_favorites: Vec<String>,
+    /// The light in the hand of a light painting (`painting`).
+    pub brush: painting::Brush,
+    /// How a strobe's poses are shown (`strobe`).
+    pub strobe: strobe::Look,
     /// The 360° snapshot window's (`capture_360`).
     pub capture_360: capture_360::Settings,
 }
@@ -334,6 +345,7 @@ impl Default for Settings {
             resolution: Resolution::Uhd,
             custom: [1920, 1080],
             keep_ratio: true,
+            custom_turned: false,
             format: FileFormat::Png,
             jpeg_quality: 75,
             interface: false,
@@ -361,6 +373,8 @@ impl Default for Settings {
             looks: Vec::new(),
             look_settings: Default::default(),
             look_favorites: Vec::new(),
+            brush: Default::default(),
+            strobe: Default::default(),
             capture_360: Default::default(),
         }
     }
@@ -379,6 +393,8 @@ impl Settings {
         }
         // FSRememberSnapshotPathSessions off: the folder lasts one session
         self.dof.sanitize();
+        self.brush.sanitize();
+        self.strobe.sanitize();
         if !self.remember_folder {
             self.folder = None;
         }
@@ -394,6 +410,7 @@ impl Settings {
     /// typed and the choice changed nothing).
     pub fn set_aspect(&mut self, aspect: Aspect, window: (u32, u32)) {
         self.aspect = aspect;
+        self.custom_turned = false;
         if self.resolution == Resolution::Custom && self.keep_ratio {
             let long = f64::from(self.custom[0].max(self.custom[1]));
             let ratio = f64::from(aspect.ratio((window.0.max(1), window.1.max(1))));
@@ -407,6 +424,7 @@ impl Settings {
     /// is kept and the other gives way.
     pub fn set_custom(&mut self, width: Option<u32>, height: Option<u32>, window: (u32, u32)) {
         let ratio = f64::from(self.aspect.ratio(window));
+        let ratio = if self.custom_turned { 1.0 / ratio } else { ratio };
         let side = |v: u32| v.clamp(MIN_SIDE, CUSTOM_MAX_SIDE);
         // the most the other side of `v` may have (an even number, which the
         // photo keeps)
@@ -425,6 +443,42 @@ impl Settings {
                 [self.custom[0].min(room(h)), h]
             };
         }
+    }
+
+    /// Swap the width and the height of the typed size: a landscape photo
+    /// becomes a portrait, and back (Aurora's own: the Second Life viewer,
+    /// Firestorm and Alchemy have the two spinners only). The limits are the
+    /// same both ways, so the two values are kept as they are. Kept
+    /// proportions turn with them: 16:9 and 9:16 take each other's place,
+    /// the others, which have no opposite in the list, are kept turned.
+    pub fn flip_custom(&mut self, window: (u32, u32)) {
+        self.custom.swap(0, 1);
+        self.custom_turned = self.lies_across(window);
+        let opposite = match self.aspect {
+            Aspect::R16x9 => Aspect::R9x16,
+            Aspect::R9x16 => Aspect::R16x9,
+            _ => return,
+        };
+        if self.keep_ratio && self.custom_turned {
+            self.aspect = opposite;
+            self.custom_turned = false;
+        }
+    }
+
+    /// Keep the proportions of the typed size, or type it freely. An aspect
+    /// turned by [`Self::flip_custom`] stays so unless the size was typed
+    /// back the other way since (a square lies neither way).
+    pub fn set_keep_ratio(&mut self, keep: bool, window: (u32, u32)) {
+        self.keep_ratio = keep;
+        self.custom_turned &= self.custom[0] == self.custom[1] || self.lies_across(window);
+    }
+
+    /// The typed size is a portrait and the chosen aspect a landscape, or
+    /// the reverse.
+    fn lies_across(&self, window: (u32, u32)) -> bool {
+        let ratio = self.aspect.ratio(window);
+        let [w, h] = self.custom;
+        (w < h && ratio > 1.0) || (w > h && ratio < 1.0)
     }
 
     /// The folder photos go to.
@@ -525,6 +579,14 @@ pub struct Tile {
 pub struct TilePass {
     pub keep: Tile,
     pub draw: Tile,
+}
+
+/// The pixels `parts` draw in all, their guard bands included.
+pub fn drawn_pixels(parts: &[TilePass]) -> u64 {
+    parts
+        .iter()
+        .map(|part| u64::from(part.draw.width) * u64::from(part.draw.height))
+        .sum()
 }
 
 /// Photo pixels drawn around a tile on each side it shares with another
@@ -891,6 +953,15 @@ pub fn stitch(photo: &mut [u8], photo_width: u32, pass: TilePass, pixels: &[u8])
         let start = ((keep.y as usize + y) * photo_width as usize + keep.x as usize) * 4;
         photo[start..start + row].copy_from_slice(&pixels[from..from + row]);
     }
+}
+
+/// Which effect of the open shutter the photo has: the one whose page is chosen,
+/// never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effect {
+    #[default]
+    Painting,
+    Strobe,
 }
 
 /// The instant a photo drawn in several frames shows, kept from its first

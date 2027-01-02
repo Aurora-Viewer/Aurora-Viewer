@@ -148,7 +148,7 @@ pub const REGION_PRE2: usize = REGION_PRE1 + MAIN_BINS;
 const REGIONS: usize = REGION_PRE2 + MAIN_BINS;
 
 const COUNT_VISIBLE: usize = BINS;
-const COUNT_TRIANGLES: usize = COUNT_VISIBLE + 1;
+pub(crate) const COUNT_TRIANGLES: usize = COUNT_VISIBLE + 1;
 const COUNT_HIDDEN: usize = COUNT_VISIBLE + 2;
 /// Counts of the phase 1 and phase 2 prepass lists of each main bin.
 pub const COUNT_PRE1: usize = COUNT_VISIBLE + 3;
@@ -171,7 +171,11 @@ pub(crate) const COUNT_SHADOW_LEFT: usize = 57;
 const COUNT_HIDDEN_TRIS: usize = 63;
 /// Triangles of the main draws from `BIN_WEATHER`, those hidden taken off.
 const COUNT_WEATHER_TRIS: usize = 64;
-const COUNTS: usize = 65;
+// Written after culling by the optional opaque depth pass.
+const COUNT_SKIN_KEYS: usize = COUNT_WEATHER_TRIS + 1;
+pub(crate) const COUNT_SKIN_JOBS: usize = COUNT_SKIN_KEYS + 1;
+pub(crate) const COUNT_SKIN_TRIS: usize = COUNT_SKIN_JOBS + 1;
+const COUNTS: usize = COUNT_SKIN_TRIS + 1;
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -1157,6 +1161,12 @@ impl DirtyChunks {
         self.any
     }
 
+    /// A chunk's span can include unchanged entries between two edits.
+    pub(crate) fn may_be_dirty(&self, i: usize) -> bool {
+        let at = (i % CHUNK) as u8;
+        self.any && self.spans.get(i / CHUNK).is_some_and(|&(lo, hi)| lo <= at && at < hi)
+    }
+
     /// Element ranges to upload (clipped to `len`); clears the marks.
     pub(crate) fn take_ranges(&mut self, len: usize) -> Vec<std::ops::Range<usize>> {
         self.take_ranges_as(len, WHOLE_CHUNKS.load(std::sync::atomic::Ordering::Relaxed))
@@ -1449,6 +1459,10 @@ pub struct CullCounts {
     /// Triangles with water or snow on them, in view and not hidden, all in
     /// `triangles`.
     pub weather_triangles: u32,
+    /// Matrices, draws and input triangles selected by the depth pass.
+    pub skin_keys: u32,
+    pub skin_jobs: u32,
+    pub skin_triangles: u32,
     /// Faces drawn this frame whose index range was past the index buffer
     /// (drawn with no index, each counted once).
     pub clamped_faces: u32,
@@ -2004,6 +2018,12 @@ impl GpuCull {
         }
     }
 
+    /// The draw was not submitted. Its chosen slot was never mapped and is
+    /// still free. Mapping it now would report an older frame a second time.
+    pub(crate) fn discard_count(&self) {
+        self.copied.set(None);
+    }
+
     pub fn after_submit(&mut self) {
         let Some(slot) = self.copied.take() else {
             return;
@@ -2032,6 +2052,9 @@ impl GpuCull {
                     c.hidden = n[COUNT_HIDDEN];
                     c.hidden_triangles = n[COUNT_HIDDEN_TRIS];
                     c.weather_triangles = n[COUNT_WEATHER_TRIS];
+                    c.skin_keys = n[COUNT_SKIN_KEYS];
+                    c.skin_jobs = n[COUNT_SKIN_JOBS];
+                    c.skin_triangles = n[COUNT_SKIN_TRIS];
                     c.clamped_faces = n[COUNT_CLAMPED];
                     let stat = |i: usize| std::array::from_fn(|k| n[COUNT_SHADOW + i * 3 + k]);
                     c.shadow_triangles = stat(0);
@@ -2106,6 +2129,37 @@ impl GpuCull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skin_ranges_match_the_cull_bins_and_the_record_words() {
+        use crate::types::{DrawRecord, flags};
+        use std::mem::{offset_of, size_of};
+        let classify = include_str!("shaders/skin_depth.wgsl");
+        let rig = flags::SKINNED | flags::ANCHORED;
+        let test = rig | flags::PLANAR | flags::TERRAIN | flags::LIP_SYNC | flags::TEX_ANIM;
+        for (name, value) in [
+            ("PRE1", REGION_PRE1),
+            ("PRE2", REGION_PRE2),
+            ("COUNT1", COUNT_PRE1),
+            ("REGIONS", REGIONS),
+            ("WIDTH", size_of::<DrawIndexedIndirect>() / 4),
+            ("RECORD_WORDS", size_of::<DrawRecord>() / 4),
+            ("FLAGS", offset_of!(DrawRecord, flags) / 4),
+            ("RIG", rig as usize),
+            ("TEST", test as usize),
+            ("COUNT_KEYS", COUNT_SKIN_KEYS),
+            ("COUNT_JOBS", COUNT_SKIN_JOBS),
+            ("COUNT_TRIS", COUNT_SKIN_TRIS),
+        ] {
+            assert!(classify.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+        let normal = offset_of!(DrawRecord, tex) / 4 + 1;
+        assert!(classify.contains(&format!("records[base+{normal}u] != 1u")));
+        assert_eq!(flags::PBR, 8);
+        assert_eq!(flags::LAYER_RANK_MAX << flags::LAYER_RANK_SHIFT, 0x0700_0000);
+        assert_eq!(COUNT_SKIN_KEYS, COUNT_WEATHER_TRIS + 1);
+        assert_eq!(COUNT_SKIN_TRIS + 1, COUNTS);
+    }
 
     #[test]
     fn a_face_going_in_and_out_of_view_logs_once() {
@@ -2519,8 +2573,12 @@ mod tests {
         d.mark(300);
         assert_eq!(d.take_ranges_as(1000, false), vec![300..301]);
         d.mark(63);
+        assert!(!d.may_be_dirty(62));
         d.mark(0);
+        assert!(d.may_be_dirty(0) && d.may_be_dirty(63));
+        assert!(!d.may_be_dirty(64));
         assert_eq!(d.take_ranges_as(1000, false), vec![0..64]);
+        assert!(!d.may_be_dirty(0));
         // neighbouring chunks in one write, from the first changed element
         // of the first to the last changed one of the last; marked in any
         // order, and twice

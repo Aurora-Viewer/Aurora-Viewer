@@ -236,6 +236,10 @@ fn modules() -> Vec<Module> {
         module("depth of field", &["iris.wgsl", "dof.wgsl"], |_| crate::dof::source()),
         module("bokeh", &["iris.wgsl", "bokeh.wgsl"], |_| crate::bokeh::source()),
         plain!("motion_blur.wgsl"),
+        plain!("picture_sum.wgsl"),
+        plain!("strobe.wgsl"),
+        module("light trail", &["iris.wgsl", "light_trail.wgsl"], |_| crate::light_trail::source()),
+        module("true lens", &["iris.wgsl", "true_lens.wgsl"], |_| crate::true_lens::source()),
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
@@ -270,6 +274,8 @@ fn modules() -> Vec<Module> {
         plain!("frame_gen_flow.wgsl"),
         plain!("frame_gen_present.wgsl"),
         plain!("dlss_fg_mix.wgsl"),
+        plain!("fg_interface.wgsl"),
+        plain!("fg_interface_empty.wgsl"),
         plain!("dlss_fg_ui.wgsl"),
         plain!("dlss_guides.wgsl"),
         plain!("dlss_motion.wgsl"),
@@ -306,6 +312,11 @@ fn modules() -> Vec<Module> {
         plain!("far_terrain_cull.wgsl"),
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
+        plain!("skin_depth.wgsl"),
+        module("scene, shared skin depth", &["skin_weights.wgsl"], move |f| {
+            let scene = crate::renderer::scene_shader_source(f, all);
+            format!("{scene}\n{}", include_str!("shaders/skin_weights.wgsl"))
+        }),
         plain!("pick_bounds.wgsl"),
         // The shared hair pass is built only on devices with ray queries.
         traced("hair pose", &["hair_read.wgsl", "hair_pose.wgsl"], crate::hair_pose::source),

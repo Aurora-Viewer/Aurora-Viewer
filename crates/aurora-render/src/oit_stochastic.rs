@@ -643,6 +643,9 @@ pub(crate) struct Frame {
     pub history: SceneHistory,
     /// the camera jumped (a teleport, a cut): the history is not this view's
     pub cut: bool,
+    /// its samples are those of this frame, for the frames of a sum, which are
+    /// compared (`PictureSum`); None, a new pattern each frame
+    pub seed: Option<u32>,
 }
 
 pub(crate) struct Stochastic {
@@ -1001,10 +1004,11 @@ impl Stochastic {
             bytemuck::cast_slice(&[u32::from(whole)]),
         );
         self.frame = self.frame.wrapping_add(1);
+        let frame = f.seed.unwrap_or(self.frame);
         let sp = StParams {
             samples: pass,
             flags: u32::from(history),
-            frame_seed: self.frame.wrapping_mul(0x9e37_79b9),
+            frame_seed: frame.wrapping_mul(0x9e37_79b9),
             _pad: 0,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&sp));

@@ -56,7 +56,7 @@ use super::texture_early::{self as early, FINISHED, Held, Moment, Picture};
 use super::texture_level;
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
 use super::texture_pack::{self, Kept, Missed, NotYet, Pack};
-use super::texture_share::{Seen, Share};
+use super::texture_share::{Look, Seen, Share};
 use super::texture_trace as trace;
 use super::texture_turn::{self as turn, Turn};
 use crate::ui::texture_library::texture_view::{Metadata, metadata};
@@ -2442,6 +2442,8 @@ pub struct TextureStreamer {
     target_ramp: texture_budget::TargetRamp,
     passing: texture_budget::Passing,
     last_budget: Instant,
+    /// A pass that takes some of the textures in each frame.
+    turns: Option<Turns>,
     /// Passes of `recompute_wants` since the step last changed.
     passes_at_step: u32,
     /// Loaded textures to lower to a discard level, listed by the last
@@ -2666,6 +2668,7 @@ fn legacy_bump_diagnostics() -> bool {
 mod arrival;
 #[path = "texture_fit.rs"]
 mod fit;
+use fit::{Found, Sizes, Turns};
 #[path = "legacy_bump_stream.rs"]
 mod legacy_bump_stream;
 #[cfg(test)]
@@ -2673,6 +2676,9 @@ mod legacy_bump_stream;
 mod storm;
 #[path = "texture_travel.rs"]
 mod travel;
+#[cfg(test)]
+#[path = "texture_turns.rs"]
+mod turns_tests;
 pub use arrival::{Arrived, Grows};
 use arrival::{LATE, OnItsWay, Reception, Shop, Ticket, View};
 pub use travel::Travel;
@@ -3066,6 +3072,7 @@ impl TextureStreamer {
             target_ramp: Default::default(),
             passing: Default::default(),
             last_budget: Instant::now(),
+            turns: None,
             passes_at_step: 0,
             reductions: VecDeque::new(),
             over_maximum: false,
@@ -3799,6 +3806,7 @@ impl TextureStreamer {
         // their staged data is in the old device's pool
         self.uploads = Default::default();
         self.share = self.share.take().map(|_| Share::default());
+        self.turns = None;
         self.guards = false;
         self.mesh_room = None;
         self.foreground = Foreground::default();
@@ -4856,6 +4864,21 @@ impl TextureStreamer {
             .or_else(|| self.entries.get(id).map(|e| e.slot))
     }
 
+    /// The slot a particle shows its picture with, or `None` while it has none
+    /// to show: no picture asked, or one still on its way. The pictures this
+    /// viewer paints itself ("Blank", the transparent one) never load, and are
+    /// there from the start. A picture met with the table full has no slot of
+    /// its own (`NO_SLOT`, the white): it waits too.
+    pub(super) fn particle_slot(&self, id: &Uuid) -> Option<u32> {
+        if id.is_nil() {
+            return None;
+        }
+        reserved_slot(id).or_else(|| {
+            let slot = self.drawn_slot(id).filter(|slot| *slot != NO_SLOT)?;
+            self.is_ready(id).then_some(slot)
+        })
+    }
+
     /// Whether the slot `acquire` gave shows the picture itself, for what draws
     /// something else until then (the water's own waves, a plain particle).
     /// The flat normal map is the viewer's own: it never loads.
@@ -5072,7 +5095,43 @@ impl TextureStreamer {
     /// lowered then loaded again as the camera sways). Those loaded finer
     /// than the maximum resolution are listed too, pressure or not.
     pub fn recompute_wants(&mut self) {
+        self.turns = None;
         self.recompute_wants_with(true, Instant::now());
+    }
+
+    /// `recompute_wants` for the frames of a scene, each of which calls this;
+    /// `begins`: a pass is due. With very many textures (a crowd in its
+    /// clothes) it takes some of them in each frame: 10,000 of them at once took
+    /// about 5 ms of a frame on a fast processor, up to 13, twice a second.
+    pub fn recompute_wants_in_turns(&mut self, begins: bool) {
+        self.recompute_wants_in_turns_at(begins, Instant::now());
+    }
+
+    fn recompute_wants_in_turns_at(&mut self, begins: bool, now: Instant) {
+        if begins {
+            if !self.takes_turns() || self.entries.len() <= fit::IN_TURN {
+                // (one in turns that a pause in the drawing broke off is over)
+                self.recompute_wants();
+                return;
+            }
+            self.turns = Some(Turns::of(self.entries.keys().copied().collect()));
+        }
+        let Some(mut turns) = self.turns.take() else { return };
+        if !self.takes_turns() {
+            // (a photo, gaming mode: at once, from the sizes as they are)
+            self.recompute_wants_with(false, now);
+        } else if !turns.looked() {
+            self.look_in_turn(&mut turns, now);
+            self.turns = Some(turns);
+        } else if !self.give_levels(true, now, &[], Some(&mut turns)) {
+            self.turns = Some(turns);
+        }
+    }
+
+    /// Nothing asks for every texture at once.
+    fn takes_turns(&self) -> bool {
+        let rest = self.pressure.step() == 0 && self.foreground.stage == Recovery::Normal;
+        rest && self.share.is_some() && !self.full_resolution && !self.drops_all()
     }
 
     /// Its first picture could be made, and nothing shows it: not now.
@@ -5199,12 +5258,22 @@ impl TextureStreamer {
     /// follow the budget and the pause (`drops_all`) from the sizes as the
     /// last drawn frames left them.
     pub fn recompute_wants_frozen(&mut self) {
+        // (a pass in turns that was under way is over)
+        self.turns = None;
         self.recompute_wants_with(false, Instant::now());
     }
 
+    /// (A pass in turns that is under way goes on: each texture's sizes are
+    /// halved in its turn, once, whatever comes in between.)
     fn recompute_wants_with(&mut self, decay: bool, now: Instant) {
         // (in the order of the table; none with the steps)
         let looks = self.share_out(decay, now);
+        self.give_levels(decay, now, &looks, None);
+    }
+
+    /// The second half of a pass: every texture has its level, those of this
+    /// frame alone with `turns`. True once the pass is over.
+    fn give_levels(&mut self, decay: bool, now: Instant, looks: &[Look], mut turns: Option<&mut Turns>) -> bool {
         let step = self.pressure.step();
         // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
         // every texture down to its last level at once rather than as its
@@ -5226,8 +5295,14 @@ impl TextureStreamer {
         let max_resolution = self.max_resolution;
         // (loaded finer than the maximum resolution allows, and than what the
         // share leaves, with their turns)
-        let mut over_max = Vec::new();
-        let mut over_share = Vec::new();
+        let found = turns.as_mut().map(|turns| std::mem::take(&mut turns.found));
+        let Found {
+            mut over_max,
+            mut over_share,
+            mut bytes_below,
+            mut pending,
+            mut pending_scenery,
+        } = found.unwrap_or_default();
         let TextureStreamer {
             entries,
             share,
@@ -5240,17 +5315,13 @@ impl TextureStreamer {
             legacy_bump_entries,
             ..
         } = self;
-        let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
-        reductions.clear();
-        let mut bytes_below = 0;
-        let mut pending = 0;
-        let mut pending_scenery = 0;
         let stage = self.foreground.stage;
         // (what follows is for thousands of textures in one frame: nothing is
         // worked out or looked up that is not used)
         let steps = step > 0 || stage != Recovery::Normal;
-        for (n, (id, e)) in entries.iter_mut().enumerate() {
-            let shared = share.as_ref().zip(looks.get(n));
+        let (alone, in_turns) = (share.as_ref(), turns.is_some());
+        let mut listed = Vec::new();
+        let mut give = |shared: Option<(&Share, &Look)>, id: &Uuid, e: &mut Entry| {
             let on_ui = ui_wanted.contains(id);
             if decay {
                 e.users.finish_pass();
@@ -5259,7 +5330,7 @@ impl TextureStreamer {
                 e.want = 0;
                 bytes_below += bytes_at(e, 0, self.bc7);
                 Self::settle(todo, counts, *id, e);
-                continue;
+                return;
             }
             // A budget change can revisit this frame's completed pass.
             // Keep its preview protection without consuming a new boost.
@@ -5386,7 +5457,7 @@ impl TextureStreamer {
                     && (recovering || (step > 0 && (e.source == TexSource::Asset || drops_all)))
                     && !on_ui
                 {
-                    reductions.push_back(Reduction {
+                    listed.push(Reduction {
                         id: *id,
                         keep,
                         held: bytes_at(e, d, self.bc7),
@@ -5420,7 +5491,9 @@ impl TextureStreamer {
             // decay so textures that shrank on screen can be lowered later
             if decay {
                 e.need_px *= 0.5;
-                e.away_px *= 0.5;
+                if !in_turns {
+                    e.away_px *= 0.5;
+                }
                 e.fixed_px *= 0.5;
                 e.waited_px *= 0.5;
             }
@@ -5430,10 +5503,47 @@ impl TextureStreamer {
             e.wake();
             // (a finer level wanted: `update` hears of it)
             Self::settle(todo, counts, *id, e);
+        };
+        if let Some(turns) = turns {
+            let sizes = Sizes {
+                drops_all,
+                short: alone.is_some_and(Share::short),
+                full: self.full_resolution,
+                uploads: &self.uploads,
+                adaptive: &self.adaptive,
+                ui_wanted,
+                decay,
+                now,
+            };
+            turns.next(entries, &sizes, |look, id, e| give(alone.map(|share| (share, look)), id, e));
+            if !turns.turned() {
+                turns.found = Found {
+                    over_max,
+                    over_share,
+                    bytes_below,
+                    pending,
+                    pending_scenery,
+                };
+                return false;
+            }
+            if self.scene_priority {
+                self.uploads.rerank(entries, now);
+            }
+            if turns.listed {
+                self.pass_over(decay && !drops_all, now);
+                return true;
+            }
+        } else {
+            for (n, (id, e)) in entries.iter_mut().enumerate() {
+                give(alone.zip(looks.get(n)), id, e);
+            }
+            if self.scene_priority {
+                self.uploads.rerank(entries, now);
+            }
         }
-        if self.scene_priority {
-            self.uploads.rerank(entries, now);
-        }
+        let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
+        reductions.clear();
+        reductions.extend(listed);
         // (memory comes back soonest from the largest; the id settles ties,
         // the table has no order of its own)
         if stage == Recovery::Normal {
@@ -5464,11 +5574,16 @@ impl TextureStreamer {
         self.bytes_below = bytes_below;
         self.pending_in_view = pending;
         self.pending_scenery = pending_scenery;
+        self.pass_over(decay && !drops_all, now);
+        true
+    }
+
+    fn pass_over(&mut self, looks_around: bool, now: Instant) {
         self.wants_passes += 1;
         self.passes_at_step = self.passes_at_step.saturating_add(1);
         self.decodes_to_revisit = true;
         self.revisit_decodes(now);
-        if decay && !drops_all {
+        if looks_around {
             self.look_around(now);
         }
     }
@@ -9186,6 +9301,30 @@ mod tests {
         assert_eq!(textures.drawn_slot(&ids[0]), Some(25), "the slot it was given since");
         assert_eq!(textures.drawn_slot(&aurora_prim::te::BLANK_TEXTURE), Some(NO_SLOT));
         assert_eq!(textures.drawn_slot(&Uuid::from_u128(1)), None);
+    }
+
+    /// Only a particle with no picture is the soft dot (`picture` in
+    /// particles.rs says whose rule it is). "Blank" is a white picture, so a
+    /// ribbon of it (a car's skid marks) is one line, not a dot per link; an
+    /// invisible one shows nothing.
+    #[test]
+    fn a_blank_particle_is_plain_white_and_only_one_without_picture_is_a_dot() {
+        use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, IMG_DEFAULT, TRANSPARENT_TEXTURE};
+        use aurora_render::textures::{FLAT_NORMAL, MISSING, TRANSPARENT, WHITE};
+        let mut textures = TextureStreamer::new(PathBuf::new());
+        assert_eq!(textures.particle_slot(&Uuid::nil()), None);
+        assert_eq!(textures.particle_slot(&BLANK_TEXTURE), Some(WHITE));
+        assert_eq!(textures.particle_slot(&BLANK_NORMAL), Some(FLAT_NORMAL));
+        assert_eq!(textures.particle_slot(&TRANSPARENT_TEXTURE), Some(TRANSPARENT));
+        assert_eq!(textures.particle_slot(&IMG_DEFAULT), Some(MISSING));
+        // a picture of the grid, or of the disk: once it is there
+        let id = Uuid::from_u128(77);
+        assert_eq!(textures.particle_slot(&id), None);
+        textures.register_local_image(id, 30, AlphaKind::Opaque, false);
+        assert_eq!(textures.particle_slot(&id), Some(30));
+        // the table was full: no slot, so not the white of "Blank" either
+        textures.register_local_image(id, NO_SLOT, AlphaKind::Opaque, false);
+        assert_eq!(textures.particle_slot(&id), None);
     }
 
     #[test]

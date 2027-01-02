@@ -100,6 +100,9 @@ impl App {
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view = dof::View::photo(self.camera.fov_y, window, aspect, size.1);
         let lens = bokeh.on(dof::lens(&s, 1.0, view, false));
+        if self.true_lens_on() {
+            return crate::snapshot::true_lens::reach(&lens);
+        }
         aurora_render::dof_tile_reach(lens.max_coc, lens.pixel, lens.highlights > 0.0)
     }
 

@@ -57,6 +57,7 @@ pub(crate) mod place;
 pub mod side;
 pub(crate) mod sizing;
 pub(crate) mod top;
+pub(crate) mod torn;
 mod tp_list;
 
 use super::Panels;
@@ -767,7 +768,7 @@ const INVISIBLE: &str = "eye-off";
 
 /// The shape of our own status dot, as the others' (`presence::Shape`):
 /// hollow invisible, a bar in do not disturb, a crescent away.
-fn status_shape(m: &crate::world::status::StatusModes) -> super::presence::Shape {
+pub(in crate::ui) fn status_shape(m: &crate::world::status::StatusModes) -> super::presence::Shape {
     use super::presence::Shape;
     if m.invisible {
         Shape::Ring
@@ -782,7 +783,7 @@ fn status_shape(m: &crate::world::status::StatusModes) -> super::presence::Shape
 
 /// The colour of our own status dot, as the others' (`presence::color`):
 /// away is the yellow crescent everywhere (#418).
-fn status_color(p: &Palette, m: &crate::world::status::StatusModes) -> Color32 {
+pub(in crate::ui) fn status_color(p: &Palette, m: &crate::world::status::StatusModes) -> Color32 {
     if m.invisible {
         p.muted
     } else if m.dnd {
@@ -2938,7 +2939,9 @@ pub fn top_bars(
                 toolbar.source(&response, p, &main_button, settings.locked);
                 toolbar.appearance_context(&response, p, &main_button, settings.locked);
                 menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    menu::searchable(ui, usual, |ui| super::toolbar::commands::show(ui, usual, toolbar, settings, ""));
+                    menu::searchable(ui, usual, |ui| {
+                        menu::tearable(ui, |ui| super::toolbar::commands::show(ui, usual, toolbar, settings, ""))
+                    });
                 });
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
@@ -4572,8 +4575,15 @@ fn toolbar_row_dyn(
                 egui::PopupCloseBehavior::CloseOnClickOutside,
                 Some((look(b).opens, 7.0)),
                 |ui| {
-                    let parent = if b.command == "aurora_menu" { "" } else { &b.command };
-                    menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, &settings, parent));
+                    if b.command == "aurora_menu" {
+                        // the whole wolf menu: its sub-menus tear off as
+                        // from the top bar's
+                        menu::searchable(ui, p, |ui| {
+                            menu::tearable(ui, |ui| super::toolbar::commands::show(ui, p, toolbar, &settings, ""))
+                        });
+                    } else {
+                        menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, &settings, &b.command));
+                    }
                 },
             );
             continue;

@@ -146,6 +146,12 @@ pub(crate) fn in_parts(params: &FrameParams) -> bool {
     params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
 }
 
+/// The frame is one of those a picture is made of: the lights of a painting, the poses
+/// of a strobe, the points of a lens.
+pub(crate) fn of_several(params: &FrameParams) -> bool {
+    params.sum.is_some() || params.strobe.is_some() || params.lens.is_some()
+}
+
 /// A frame drawn offscreen at a photo's or a film's own size, or one of a
 /// photo drawn in parts (`in_parts`), the frames between its parts included.
 pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
@@ -222,6 +228,8 @@ pub(crate) struct SceneGpu {
     pub textures: wgpu::BindGroup,
     pub vertices: wgpu::Buffer,
     pub skin: wgpu::Buffer,
+    pub skin_installed: u64,
+    pub skin_slots: Option<std::sync::Arc<Vec<crate::skin_slots::Face>>>,
     pub indices: wgpu::Buffer,
 }
 
@@ -311,6 +319,8 @@ pub(crate) struct FramePacket {
 
 pub(crate) struct FrameResult {
     pub index: u64,
+    /// When a speculative pair of targets gave way to an upload.
+    pub released_for_uploads: Option<Instant>,
     /// The renderer's side of the statistics (the scene's stores add theirs).
     pub stats: RenderStats,
     /// Last hover answer: world position under the requested pixel.
@@ -370,6 +380,7 @@ mod tests {
             huds: false,
             photo: (width, height),
             cube: None,
+            more: false,
             id: 0,
             preview: false,
         };

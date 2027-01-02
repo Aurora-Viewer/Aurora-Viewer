@@ -306,8 +306,8 @@ fn closing_the_conversation_shown_shows_its_neighbour() {
     assert_eq!(h.st.selected, Some(first), "the last one: the one above");
 }
 
-/// The right-click menu of a message: Quote puts "> text" in the field,
-/// which takes the keyboard.
+/// The right-click menu of a message: Quote puts "> text" in the field, the
+/// answer to go on the line under it, and the field takes the keyboard.
 #[test]
 fn a_line_is_quoted_from_its_menu() {
     let mut h = Harness::new(ChatStyle::Aurora);
@@ -327,7 +327,7 @@ fn a_line_is_quoted_from_its_menu() {
     let texts = h.settle();
     h.click(last(&texts, aurora_i18n::tr!("ui-chat-quote-message")).center());
     h.settle();
-    assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane ");
+    assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane\n");
     assert!(h.frames.ctx.memory(|m| m.has_focus(egui::Id::unique(("conv_input", Some(JANE))))));
 }
 
@@ -3331,6 +3331,32 @@ fn the_latest_button_brings_the_end_back() {
             // Returning to old messages must not resurrect the cleared count.
             h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
             assert_no_latest_button(&mut h);
+        }
+    }
+    crate::ui::chat::view::measure_rows_per_frame(None);
+}
+
+/// A chat of sixty residents asks for the pictures of those in sight, though
+/// every row is laid out to learn its height, in every style that shows
+/// pictures (the compact one has none).
+#[test]
+fn a_chat_asks_for_the_pictures_of_the_senders_in_sight() {
+    let id = |k: u128| Uuid::from_u128(0x6539_0000 + k);
+    // every row out of sight is measured at once, whatever the PC's speed
+    crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
+    for style in [ChatStyle::Aurora, ChatStyle::Compact, ChatStyle::Bubbles, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        for k in 0..60 {
+            let kind = ChatKind::Local(aurora_net::ChatType::Normal);
+            h.world.chat.push_back(line(&format!("Member{k} Tester"), id(k), kind, "hello"));
+        }
+        h.st.selected = None;
+        // opened at its end, every row measured on the way
+        h.settle();
+        let asked = &h.st.wanted_pics;
+        assert!(!asked.contains(&id(0)), "{style:?}: the oldest line is out of sight");
+        if style != ChatStyle::Compact {
+            assert!(asked.contains(&id(59)), "{style:?}: the newest is in sight");
         }
     }
     crate::ui::chat::view::measure_rows_per_frame(None);

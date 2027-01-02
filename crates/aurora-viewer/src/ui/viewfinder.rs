@@ -20,10 +20,12 @@ mod dock;
 mod isolate;
 mod light;
 mod looks;
+pub mod open_shutter;
 pub mod placed_lights;
 mod presets;
 mod quick_menu;
 pub(super) mod side_panel;
+pub mod strobe_page;
 pub(super) use controls::segmented;
 pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
@@ -63,6 +65,11 @@ pub struct Viewfinder {
     pub studio: bool,
     /// The camera presets panel (`presets`) and its saving form.
     pub presets: bool,
+    /// The light painting's panel, whether it was there at the last frame, and
+    /// a setting of its light not saved yet.
+    pub open_shutter: bool,
+    open_shutter_seen: bool,
+    brush_moved: bool,
     pub preset_form: PresetForm,
     pub dial: Dial,
     /// The shutter half-pressed (Enter or the button held).
@@ -100,6 +107,10 @@ pub struct Viewfinder {
     pub recheck: bool,
     /// The first hint was put away (a focus or a photo).
     pub hinted: bool,
+    /// Where the scripted objects' windows stood over the picture last frame:
+    /// the first hint, which would cover their buttons in a low window, waits,
+    /// and so does what else floats there.
+    pub notices: Option<Rect>,
     /// When the shutter's blackout started.
     pub flash_at: Option<f64>,
     /// The last photo's card shows until then.
@@ -152,6 +163,11 @@ pub struct Viewfinder {
     reel_drag: Option<Pos2>,
     /// The filters panel being dragged: where it is (kept once let go).
     looks_drag: Option<Pos2>,
+    /// The filters panel steps aside for the scripted objects' windows
+    /// (`notices`): when they were last out (`looks_steps_aside`).
+    looks_aside: Option<f64>,
+    /// Where the demo moved it (fractions of the screen), nothing saved.
+    pub(crate) looks_from: Option<[f32; 2]>,
     fly: Option<(f64, Rect)>,
     /// When the last photo landed on the tray, while the pile pulses.
     pulse: Option<f64>,
@@ -223,6 +239,8 @@ pub struct Frame<'a> {
     /// What the light panel's studio lights are placed with; None where
     /// there are none (the Avatar Studio, which has its own).
     pub placed: Option<placed_lights::PlacedView>,
+    /// What the light painting's panel is told; None out of the world.
+    pub painting: Option<open_shutter::Here>,
     /// The texture the studio spot shown there projects.
     pub placed_texture: Option<placed_lights::ShownTexture>,
     /// The interface's pictures, by texture.
@@ -796,7 +814,7 @@ impl Viewfinder {
         }
         // (the last photo's card takes its place while it shows)
         let card = f.now < self.review_until && f.review.is_some();
-        if shows && !self.hinted && !self.menu && !self.help && !card {
+        if shows && !self.hinted && !self.menu && !self.help && !card && self.notices.is_none() {
             // (the pad's button named only while the dock has it)
             let pad_hint = ctl && !pad && dock::pad_shown(&s.viewfinder);
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, pad_hint);
@@ -898,9 +916,10 @@ impl Viewfinder {
         if self.light {
             self.light_panel(ctx, p, screen, panel, view, f, &mut out);
         }
+        self.open_shutter_panel(ctx, p, screen, (&mut s.brush, &mut s.strobe), panel, f, &mut out);
         if self.isolate {
             self.isolate_picking(ctx, p, frame, f, &mut out);
-            self.isolate_panel(ctx, p, screen, f, &mut out);
+            self.isolate_panel(ctx, p, screen, panel.exposed(), f, &mut out);
         }
         if self.presets {
             self.preset_picking(ctx, p, frame, f, &mut out);
@@ -1236,23 +1255,27 @@ impl Viewfinder {
             shadow_text(back, p, Pos2::new(x, y), Align2::LEFT_CENTER, &keys, regular(12.0), p.muted);
             // put away from where it is read (the quick menu brings it back)
             y += 24.0;
-            let hide = egui::Area::new(Id::unique("vf_hints_hide"))
-                .order(Order::Foreground)
-                .fade_in(false)
-                .pivot(Align2::LEFT_CENTER)
-                .fixed_pos(Pos2::new(x, y))
-                .show(ctx, |ui| {
-                    icon_text_button(
-                        ui,
-                        p,
-                        "eye-off",
-                        aurora_i18n::tr!("photo-vf-hints-hide"),
-                        p.muted,
-                        aurora_i18n::tr!("photo-vf-hints-hide-tip"),
-                    )
-                    .clicked()
-                })
-                .inner;
+            // (beside a panel in a small window a script's menu stands here)
+            let under = Rect::from_min_size(Pos2::new(x, y - 12.0), Vec2::new(150.0, 24.0));
+            let covered = self.notices.is_some_and(|r| r.intersects(under));
+            let hide = !covered
+                && egui::Area::new(Id::unique("vf_hints_hide"))
+                    .order(Order::Foreground)
+                    .fade_in(false)
+                    .pivot(Align2::LEFT_CENTER)
+                    .fixed_pos(Pos2::new(x, y))
+                    .show(ctx, |ui| {
+                        icon_text_button(
+                            ui,
+                            p,
+                            "eye-off",
+                            aurora_i18n::tr!("photo-vf-hints-hide"),
+                            p.muted,
+                            aurora_i18n::tr!("photo-vf-hints-hide-tip"),
+                        )
+                        .clicked()
+                    })
+                    .inner;
             if hide {
                 s.viewfinder.hints = false;
                 self.say(aurora_i18n::tr!("photo-vf-hints-hidden", menu = f.keys.menu), false, f.now);

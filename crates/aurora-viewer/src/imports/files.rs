@@ -24,7 +24,11 @@ use aurora_assets::{
     import_sound,
 };
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Component, Path},
+};
 
 mod folder;
 pub(crate) mod lods;
@@ -75,6 +79,45 @@ pub(super) fn recording<T>(reads: impl FnOnce() -> T) -> (T, local::Stamp) {
         }
     });
     (result, stamps)
+}
+
+/// The name `canonicalize` gives a missing file once it is there: the links on
+/// its way followed (at most `links`), the folders not there yet taken as
+/// plain ones, a prefix on Windows.
+fn once_there(path: &Path, links: u8) -> Option<PathBuf> {
+    let (folder, mut found) = path.ancestors().find_map(|folder| Some((folder, folder.canonicalize().ok()?)))?;
+    for part in path.strip_prefix(folder).ok()?.components() {
+        match part {
+            Component::ParentDir => {
+                found.pop();
+            }
+            Component::Normal(name) => {
+                let named = found.join(name);
+                found = match named.read_link() {
+                    Ok(target) if links > 0 => once_there(&found.join(target), links - 1)?,
+                    _ => named,
+                };
+            }
+            _ => {}
+        }
+    }
+    Some(found)
+}
+
+/// Keeps `path` as not there, for the recording under way: another file is
+/// read in its place, or none. Also under the name it has once it is there.
+fn note_missing(path: &Path) {
+    READS.with(|stamps| {
+        // (the disk is asked for a recording only: `watch_paths` comes here
+        // from the frame loop too)
+        if let Some(stamps) = stamps.borrow_mut().as_mut() {
+            for path in once_there(path, 8).into_iter().chain([path.to_owned()]) {
+                if !stamps.iter().any(|(seen, _)| *seen == path) {
+                    stamps.push((path, None));
+                }
+            }
+        }
+    });
 }
 
 /// Stamps `path` before it is opened, for the recording under way; the
@@ -257,18 +300,86 @@ fn relative(root: &Path, uri: &str) -> Result<Vec<u8>, AssetError> {
     read_document(&relative_path(root, uri)?, true)
 }
 fn collada_image_path(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
+    collada_image(root, uri).map(|(path, _)| path)
+}
+/// The path a Collada texture names, before any file is looked for: a full
+/// one, or one from the .dae's folder; with its URI less the "file:" part.
+fn collada_named(uri: &str) -> Result<(PathBuf, &str), AssetError> {
     // LLDAELoader accepts both relative texture paths and exporter file URIs.
     // Only local files are resolved; remote/UNC resources never trigger I/O.
-    let raw = uri.strip_prefix("file:///").or_else(|| uri.strip_prefix("file:/")).unwrap_or(uri);
+    // cdom::uriToNativePath: "file:///home/me/tex.png" is /home/me/tex.png,
+    // "file:///C:/tex.png" is C:/tex.png on Windows.
+    let raw = match uri.strip_prefix("file:") {
+        Some(rest) => {
+            // (a host's name has no case: "file://LOCALHOST/tex.png")
+            let path = rest
+                .split_at_checked("//localhost".len())
+                .and_then(|(host, path)| host.eq_ignore_ascii_case("//localhost").then_some(path))
+                .or_else(|| rest.strip_prefix("//"))
+                .filter(|path| path.starts_with('/'))
+                .unwrap_or(rest);
+            if cfg!(windows) {
+                path.strip_prefix('/').unwrap_or(path)
+            } else {
+                path
+            }
+        }
+        None => uri,
+    };
     let decoded = decode_uri(raw)?;
-    if decoded.starts_with(['/', '\\']) || decoded.contains("://") {
+    let rooted = decoded.starts_with('/');
+    if decoded.starts_with("//") || decoded.starts_with('\\') || cfg!(windows) && rooted || decoded.contains("://") {
         return Err(AssetError::invalid("texture resource must be a local file"));
     }
-    let path = PathBuf::from(decoded);
-    if path.is_absolute() {
-        path.canonicalize().map_err(|_| AssetError::invalid("texture resource not found"))
-    } else {
-        relative_path(root, raw)
+    Ok((PathBuf::from(decoded), raw))
+}
+/// The file of a Collada texture and, when it is the one beside the .dae
+/// taken for a "file:" URI's own, missing path, that path.
+fn collada_image(root: &Path, uri: &str) -> Result<(PathBuf, Option<PathBuf>), AssetError> {
+    let (path, raw) = collada_named(uri)?;
+    if !path.is_absolute() {
+        let found = relative_path(root, raw);
+        if found.is_err() {
+            note_missing(&root.join(path));
+        }
+        return Ok((found?, None));
+    }
+    match path.canonicalize() {
+        Ok(found) => Ok((found, None)),
+        // "file:///tex.png" for a file beside the .dae; a plain "/tex.png"
+        // is that file only, never another one of the same name
+        // (missing at this read: once there, whatever its date, it is noticed)
+        Err(_) if uri.starts_with("file:") => {
+            note_missing(&path);
+            let Ok(found) = relative_path(root, raw.trim_start_matches('/')) else {
+                note_missing(&beside(root, &path));
+                return Err(AssetError::invalid("texture resource not found"));
+            };
+            Ok((found, Some(path)))
+        }
+        Err(_) => {
+            note_missing(&path);
+            Err(AssetError::invalid("texture resource not found"))
+        }
+    }
+}
+/// Where the file beside the .dae is, for a "file:" URI's full path.
+fn beside(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
+}
+/// The files a Collada texture is watched at: the one read, with the full path
+/// it stands in for, or every path it is looked for at while nothing is there
+/// (deleted, then a refresh: the mesh is loaded again once it is back).
+fn collada_watched(root: &Path, uri: &str) -> Vec<PathBuf> {
+    match collada_image(root, uri) {
+        Ok((path, missing)) => std::iter::once(path).chain(missing).collect(),
+        Err(_) => {
+            let Ok((path, _)) = collada_named(uri) else {
+                return Vec::new();
+            };
+            let beside = uri.starts_with("file:").then(|| beside(root, &path));
+            std::iter::once(root.join(&path)).chain(beside).collect()
+        }
     }
 }
 fn dependencies(doc: &Document, root: &Path, path: &Path) -> Vec<PathBuf> {
@@ -843,7 +954,7 @@ fn mesh_dependencies(path: &Path, scene: &aurora_assets::import_mesh::Scene) -> 
                 .source_uris
                 .iter()
                 .chain(scene.image_uris.values())
-                .filter_map(|uri| collada_image_path(root, uri).ok()),
+                .flat_map(|uri| collada_watched(root, uri)),
         );
     }
     paths
@@ -2791,6 +2902,150 @@ mod tests {
             )
             .is_err()
         );
+    }
+    /// A texture taken beside the .dae for its missing own path: that one,
+    /// back while the file is still loading and with an old date, is noticed.
+    #[cfg(unix)]
+    #[test]
+    fn a_texture_back_during_the_load_is_noticed_whatever_its_date() {
+        let files = Files::new();
+        let root = files.0.canonicalize().expect("root");
+        // (its folder reached through a link too)
+        std::fs::create_dir(root.join("maps")).expect("folder");
+        std::os::unix::fs::symlink(root.join("maps"), root.join("link")).expect("link");
+        for folder in ["maps", "link"] {
+            let own = root.join(folder).join("back.png");
+            let beside = root.join(own.strip_prefix("/").expect("absolute"));
+            std::fs::create_dir_all(beside.parent().expect("parent")).expect("folders");
+            std::fs::copy(root.join("texture-demo.png"), &beside).expect("beside");
+            let uri = format!("file://{}", own.display());
+            let started = std::time::SystemTime::now();
+            let (read, before) = recording(|| collada_image_path(&root, &uri).and_then(|path| read(&path).map(|_| path)));
+            assert_eq!(read.expect("the one beside"), beside);
+            std::fs::copy(&beside, &own).expect("back");
+            std::fs::File::options()
+                .write(true)
+                .open(&own)
+                .and_then(|file| file.set_modified(started - std::time::Duration::from_secs(3600)))
+                .expect("saved an hour ago");
+            let mut entry = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
+            let now = collada_image_path(&root, &uri).expect("its own");
+            assert_ne!(now, beside);
+            entry.dependencies = vec![now.clone()];
+            stamp_read(&mut entry, &before, started);
+            let watch = super::super::local::Watch::new(vec![now.clone()], &entry.read_stamp);
+            assert_eq!(watch.stamp, vec![(now, None)], "loaded again at the next check");
+            std::fs::remove_file(&own).expect("gone again");
+        }
+    }
+    /// A texture deleted, the mesh refreshed meanwhile without it: it stays
+    /// watched, and is noticed once back, whatever its date.
+    #[test]
+    fn a_missing_collada_texture_stays_watched_until_it_is_back() {
+        let files = Files::new();
+        let root = files.0.canonicalize().expect("root");
+        let own = root.join("own.png");
+        let dae = root.join("mesh.dae");
+        let full = own.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
+        let link = format!("file://{}{full}", if cfg!(windows) { "/" } else { "" });
+        // (by a folder that is not there yet either, and by a link to it)
+        let by_folder = "new/../own.png".to_owned();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("own.png", root.join("link.png")).expect("link");
+        #[cfg(unix)]
+        let by_link = Some("link.png".to_owned());
+        #[cfg(not(unix))]
+        let by_link = None;
+        for uri in ["own.png".to_owned(), full, link, by_folder].into_iter().chain(by_link) {
+            let scene = aurora_assets::import_mesh::Scene {
+                source_uris: vec![uri.clone()],
+                ..Default::default()
+            };
+            let (read, before) = recording(|| collada_image_path(&root, &uri));
+            assert!(read.is_err(), "{uri}: the error is shown");
+            let watch = super::super::local::Watch::new(mesh_dependencies(&dae, &scene), &before);
+            assert!(watch.paths.len() > 1, "{uri}: {:?}", watch.paths);
+            assert!(
+                before.iter().any(|(path, stamp)| *path == own && stamp.is_none()),
+                "{uri}: {before:?}"
+            );
+            // (the one beside the .dae, which a "file:" URI may also mean)
+            #[cfg(unix)]
+            if uri.starts_with("file:") {
+                let beside = root.join(own.strip_prefix("/").expect("full path"));
+                std::fs::create_dir_all(beside.parent().expect("folder")).expect("folders");
+                std::fs::copy(root.join("texture-demo.png"), &beside).expect("beside");
+                assert_ne!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: loaded again");
+                std::fs::remove_file(&beside).expect("gone again");
+            }
+            assert_eq!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: nothing to load yet");
+            std::fs::create_dir(root.join("new")).expect("folder");
+            std::fs::copy(root.join("texture-demo.png"), &own).expect("back");
+            assert_eq!(collada_image_path(&root, &uri).expect("back"), own, "{uri}");
+            std::fs::File::options()
+                .write(true)
+                .open(&own)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)))
+                .expect("saved an hour ago");
+            assert_ne!(watch.stamp, super::super::local::stamp(&watch.paths), "{uri}: loaded again");
+            std::fs::remove_file(&own).expect("gone again");
+            std::fs::remove_dir(root.join("new")).expect("gone again");
+        }
+    }
+    /// The same on Linux and macOS, where the root's slash belongs to the path.
+    #[cfg(unix)]
+    #[test]
+    fn collada_resolves_absolute_texture_paths() {
+        let files = Files::new();
+        let path = files.0.join("texture-demo.png").canonicalize().expect("path");
+        // the .dae is elsewhere
+        let elsewhere = files.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("folder");
+        let absolute = path.to_string_lossy().into_owned();
+        for uri in [
+            absolute.clone(),
+            format!("file://{absolute}"),
+            format!("file://localhost{absolute}"),
+            format!("file://LocalHost{absolute}"),
+            format!("file:{absolute}"),
+        ] {
+            assert_eq!(collada_image_path(&elsewhere, &uri).expect("absolute path"), path, "{uri}");
+        }
+        assert_eq!(
+            collada_image(&files.0, "file:///texture-demo.png").expect("beside the .dae"),
+            (path.clone(), Some(PathBuf::from("/texture-demo.png")))
+        );
+        assert!(
+            collada_image_path(&files.0, "/texture-demo.png").is_err(),
+            "another file than the one named"
+        );
+        // both are watched
+        let scene = aurora_assets::import_mesh::Scene {
+            source_uris: vec!["file:///texture-demo.png".into(), "/texture-demo.png".into()],
+            ..Default::default()
+        };
+        let dae = files.0.join("mesh.dae");
+        assert_eq!(
+            mesh_dependencies(&dae, &scene),
+            // (the second URI's own file, not there)
+            [
+                dae.clone(),
+                path,
+                PathBuf::from("/texture-demo.png"),
+                PathBuf::from("/texture-demo.png")
+            ]
+        );
+        for uri in [
+            "https://example.invalid/image.png",
+            "file://server/share/image.png",
+            "file://localhost.example/image.png",
+            "file://LOCALHOST.example/image.png",
+            "file:////server/share/image.png",
+            "//server/share/image.png",
+            r"\\server\share\image.png",
+        ] {
+            assert!(collada_image_path(&files.0, uri).is_err(), "{uri}");
+        }
     }
     #[cfg(windows)]
     #[test]

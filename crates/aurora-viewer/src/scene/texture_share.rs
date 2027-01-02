@@ -88,6 +88,11 @@ impl Seen {
         self.told = 0.0;
     }
 
+    /// Seen since the last pass.
+    pub fn again(&self) -> bool {
+        self.told > 0.0
+    }
+
     /// Pixels that it covers in view, or covered when it last was.
     pub fn px(&self) -> f32 {
         if self.told > 0.0 { self.told.max(self.px) } else { self.px }

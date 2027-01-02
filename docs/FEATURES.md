@@ -242,7 +242,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   reset, animation controls, and a built-in AO with swimming and water walking
   ([how to use them](AVATAR.md)).
 - **Music and media**: parcel music, and media on prims through Aurora's media
-  plugins pack, downloaded once you agree.
+  plugins pack, downloaded once you agree. The song playing can be told in
+  nearby chat or as a notification: it waits in To do while it plays, then goes
+  to History, and never adds to the bell's number.
 - **Your history comes with you**: conversations are kept per account and grid
   in the Legacy Viewer's text format, and imported from it and from the other
   approved viewers that write it.
@@ -282,13 +284,25 @@ simulator's physics.
 - **Group photos, sharp**: Shift + click adds every avatar of a group shot
   to the focus, while the background keeps its blur.
 - **Pose without leaving the shot**: your HUDs answer clicks in the
-  viewfinder, and its Poser button poses the avatar over the shot.
+  viewfinder, the menus of pose balls, furniture and HUDs open over it, and
+  its Poser button poses the avatar over the shot.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
 - **Studio lights of your own**: bulbs, spots and softboxes placed around your
   subject, seen by you alone. A spot can project a picture, and a brightness
   below 0 takes light away, to deepen a shadow or calm what is too bright.
+- **Paint with light**: Open shutter freezes the world, then you drag a light
+  through the picture. It leaves a glowing trail and lights your avatar and the
+  place, all the way around if you like; undo, recolor or hide each stroke, and
+  the photo is drawn again at its full size.
+- **A whole dance in one photo**: Open shutter also records a few seconds of
+  you, or of the people you focus on, then puts 2 to 12 of their poses in one
+  picture, solid as real dancers or see-through as ghosts. You choose the poses
+  afterwards and move the camera around them.
+- **A true lens**: turn it on and the photo is made of up to 256 pictures taken
+  from all over the lens, for a blur that is right around hair, in mirrors and
+  through glass, and lamps that are clean discs.
 - **Freeze the world**: every avatar, animation and moving thing holds still
   while your camera stays free, to line up the perfect angle on a pose.
 - **Camera presets**: save a whole shot by name and bring it back in one
@@ -419,6 +433,9 @@ simulator's physics.
   changed in Preferences › Controls › Shortcuts. Arabic and Hebrew read right
   to left, in name tags, bubbles, floating text and conversations. A long
   IM goes out as several messages instead of being cut off.
+- **Quote a message**: right-click it, Quote, and write your answer on the
+  line under it. Aurora shows the quoted lines (`> ` at their start) dimmed
+  behind a bar; other viewers show the same text as it is written.
 - **Messages that matter, in front of you**: a message an estate manager
   sends to the region shows as a card in the middle of the screen, like a
   friendship offer, and a group notice shows its group, its insignia and
@@ -509,7 +526,7 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
-- **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
+- **Find commands from the keyboard**: Ctrl+Shift+Space opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
   setting of Preferences, and change it right there. A few letters in order
@@ -520,7 +537,9 @@ simulator's physics.
   lists those that run with their time left, and Enter stops one. A timer ends
   with a sound, a notice under the bell and, when the viewer is in the
   background, your system's notification if Preferences allow those
-  (Windows and Linux). Closing the viewer ends its timers. Change
+  (Windows and Linux). Closing the viewer ends its timers. The `?` in its
+  field, or `?` typed alone, shows examples of all of this to try, and its keys.
+  Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
   its field shows the menus under it, to browse them. Without a keyboard
@@ -549,7 +568,8 @@ simulator's physics.
   ([details](UPDATES.md)).
 - **Maps that read at a glance**: a mini-map that draws buildings as the ground
   they cover, and a globe for the world map.
-- **About Land in three pages**, and a main menu you can rearrange.
+- **About Land in three pages**, and a main menu you can rearrange. Click the
+  heading of one of its sub-menus to keep it open as a small window.
 - **Double-click to walk, run or teleport**, and content-rating controls for
   places and teleport offers.
 - **For the curious**: debug overlays, and a resource monitor that shows where

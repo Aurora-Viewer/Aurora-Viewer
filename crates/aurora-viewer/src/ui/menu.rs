@@ -28,12 +28,20 @@
 //! field: while it holds a query, every row checks itself against it, and
 //! the sub-menus list their matching entries in place, under their path;
 //! the arrow keys select among them and Enter clicks the selected one.
+//!
+//! The sub-menus of a menu wrapped in [`tearable`] (the wolf menu) can be
+//! torn off into windows of their own, as in Firestorm: see
+//! [`scoped`] and `ui/bars/torn.rs`.
 
 mod command;
 pub(crate) mod long_list;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
+use super::command_search::{
+    self,
+    rank::{Fit, Query, Text, Tier},
+};
 use super::options::cx::fold;
 use super::widgets::dyn_once;
 use crate::theme::Palette;
@@ -295,17 +303,33 @@ pub fn fixed_width<R>(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui) -> R) 
     .inner
 }
 
+/// Tag of the `Ui` of a menu drawn in a window ([`at_most`]): the widest its
+/// rows can be.
+const MOST_WIDTH_TAG: &str = "aurora_menu_most_width";
+
+/// `body` in a window whose own margins leave its rows `most` points at the
+/// widest: a longer row's label is cut there ([`row_room`]). The sub-menus
+/// that open from it have their window's room, as any other.
+pub(crate) fn at_most<R>(ui: &mut Ui, most: f32, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let info = egui::UiStackInfo::default().with_tag_value(MOST_WIDTH_TAG, most);
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), body)
+}
+
 /// `ui` is in a menu of a set width ([`fixed_width`]).
 fn has_fixed_width(ui: &Ui) -> bool {
     ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG))
 }
 
-/// The room a row has: its window's ([`window_room`]), and in a menu of a
+/// The room a row has: its window's ([`window_room`]), less in a torn-off
+/// menu, whose window has margins ([`at_most`]), and in a menu of a
 /// set width ([`fixed_width`]) what its `Ui` has left, whose width is the
 /// menu's there (elsewhere it is the menu's last size, which a longer row
 /// is free to widen).
 fn row_room(ui: &Ui) -> f32 {
-    let window = window_room(ui.ctx()).x;
+    let mut window = window_room(ui.ctx()).x;
+    if let Some(most) = ui.stack().iter().find_map(|level| level.tags().get_downcast::<f32>(MOST_WIDTH_TAG)) {
+        window = window.min(*most).max(MIN_FIT_W);
+    }
     if has_fixed_width(ui) {
         ui.available_width().clamp(MIN_FIT_W, window)
     } else {
@@ -1013,15 +1037,19 @@ fn row_presented(
         };
         return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked, keys);
     }
-    if !filter_row(ui, p, label) {
+    if !tear_drawn() {
         return hidden(ui);
     }
-    let keyed = if enabled && sense.senses_click() {
-        keyboard_row(label)
-    } else {
-        None
+    let Some(Kept { keyed, top }) = filter_row(ui, p, label, enabled && sense.senses_click()) else {
+        return hidden(ui);
     };
-    drawn_row(ui, p, lead, display, enabled, end, open, sense, keyed)
+    let Some(place) = top else {
+        return drawn_row(ui, p, lead, display, enabled, end, open, sense, keyed);
+    };
+    let mut above = ui.new_child(egui::UiBuilder::new().id_salt("aurora_menu_best").max_rect(place));
+    let resp = drawn_row(&mut above, p, lead, display, enabled, end, open, sense, keyed);
+    ui.expand_to_include_rect(above.min_rect());
+    resp
 }
 
 /// The height of a row, whose label fits its font.
@@ -1043,7 +1071,8 @@ fn drawn_row(
     sense: Sense,
     keyed: Option<KeyRow>,
 ) -> egui::Response {
-    let font = FontId::proportional(12.5);
+    let m = Metrics::now();
+    let font = FontId::proportional(m.of(12.5));
     // thousands of places in the palette's list: a row out of view takes its
     // height and nothing is laid out for it (the lit one is, to scroll to it)
     if culls() && !ui.is_sizing_pass() && matches!(end, End::None | End::Keys(_)) && !keyed.as_ref().is_some_and(|k| k.selected) {
@@ -1068,32 +1097,37 @@ fn drawn_row(
     let keys = match end {
         End::Keys(keys) | End::CheckKeys(_, keys) => {
             let color = if enabled { p.muted } else { p.muted_dim };
-            let whole = ui.painter().layout_no_wrap(keys.to_owned(), FontId::proportional(11.5), color);
+            let whole = ui
+                .painter()
+                .layout_no_wrap(keys.to_owned(), FontId::proportional(m.of(11.5)), color);
             // a long detail (the folders of a landmark) leaves the label
             // half of a menu of a set width
-            let room = row_room(ui) - TEXT_INDENT - PAD * 3.0;
+            let room = row_room(ui) - (m.pad + m.icon + m.pad) - m.pad * 3.0;
             let most = (room - galley.size().x).max(room / 2.0);
             if whole.size().x > most && has_fixed_width(ui) {
                 detail_cut = keys;
-                let text = egui::RichText::new(keys).font(FontId::proportional(11.5)).color(color);
+                let text = egui::RichText::new(keys).font(FontId::proportional(m.of(11.5))).color(color);
                 Some(super::widgets::elided_galley(ui, text, most))
             } else {
                 Some(whole)
             }
         }
-        End::Tag(tag) => Some(ui.painter().layout_no_wrap(tag.to_owned(), FontId::proportional(10.5), p.teal)),
+        End::Tag(tag) => Some(
+            ui.painter()
+                .layout_no_wrap(tag.to_owned(), FontId::proportional(m.of(10.5)), p.teal),
+        ),
         _ => None,
     };
     let tag_room = match end {
-        End::Tag(_) => TAG_PAD * 2.0,
-        End::CheckKeys(..) => CHECK_ROOM,
+        End::Tag(_) => m.tag_pad * 2.0,
+        End::CheckKeys(..) => m.check_room,
         _ => 0.0,
     };
     let right = match end {
         End::Switch => SWITCH_ROOM,
-        _ => keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room),
+        _ => keys.as_ref().map_or(m.right, |k| k.size().x + m.pad * 2.0 + tag_room),
     };
-    let beside = PAD + ICON + PAD + right + PAD;
+    let beside = m.pad + m.icon + m.pad + right + m.pad;
     // wider than its window (a window outside the viewer's, made narrow,
     // `fitted`) or than its menu of a set width (`fixed_width`): the row
     // keeps to it and its label is cut
@@ -1104,7 +1138,7 @@ fn drawn_row(
     } else {
         galley
     };
-    let natural = (beside + galley.size().x).max(MIN_W.min(room));
+    let natural = (beside + galley.size().x).max(m.min_w.min(room));
     // natural width while egui measures the menu, then the menu's width
     let w = if ui.is_sizing_pass() {
         natural
@@ -1115,7 +1149,7 @@ fn drawn_row(
     // a whole number of points: a font with a tall line (OpenDyslexic)
     // makes the row taller than ROW_H, and a fractional height left its
     // letters 0.6 px off its middle at 1.25
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, m.row_h.ceil().max((text_height + m.of(6.0)).ceil())), sense);
     // a cut label shows whole on hover, as the other cut texts do
     // (`widgets::elided_label`)
     if !detail_cut.is_empty() {
@@ -1162,16 +1196,16 @@ fn drawn_row(
     } else {
         p.violet_light
     };
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(ICON));
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(m.pad + m.icon * 0.5, 0.0), Vec2::splat(m.icon));
     match lead {
         Lead::Icon(icon) => paint_icon(painter, icon, icon_rect, tint),
         Lead::Status(shape, color) => {
             // Cuts must be opaque, including over the hover wash (#744).
-            super::presence::paint_mark(painter, icon_rect.center(), ICON * 0.38, shape, color, face);
+            super::presence::paint_mark(painter, icon_rect.center(), m.icon * 0.38, shape, color, face);
         }
         Lead::Picture(Some(t), _) => {
             let size = t.size_vec2();
-            let fit = egui::Rect::from_center_size(icon_rect.center(), size * (ICON / size.max_elem()));
+            let fit = egui::Rect::from_center_size(icon_rect.center(), size * (m.icon / size.max_elem()));
             painter.image(
                 t.id(),
                 fit,
@@ -1184,13 +1218,13 @@ fn drawn_row(
                 icon_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(13.0),
+                FontId::proportional(m.of(13.0)),
                 ink,
             );
         }
     }
-    super::widgets::paint_row_text(painter, galley, rect.left() + PAD + ICON + PAD, rect.center().y, ink);
-    let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(PAD + 6.0, 0.0), Vec2::splat(12.0));
+    super::widgets::paint_row_text(painter, galley, rect.left() + m.pad + m.icon + m.pad, rect.center().y, ink);
+    let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(m.pad + m.of(6.0), 0.0), Vec2::splat(m.of(12.0)));
     match end {
         End::None | End::Check(false) | End::Switch => {}
         End::Caret => paint_icon(painter, "caret-right-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
@@ -1198,7 +1232,7 @@ fn drawn_row(
         End::Check(true) => paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim }),
         End::Keys(_) => {
             if let Some(keys) = keys {
-                let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - PAD - keys.size().x, rect.center().y);
+                let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - m.pad - keys.size().x, rect.center().y);
                 painter.galley(pos, keys, p.muted);
             }
         }
@@ -1207,17 +1241,20 @@ fn drawn_row(
                 paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim });
             }
             if let Some(keys) = keys {
-                let right = rect.right() - CHECK_ROOM - keys.size().x;
+                let right = rect.right() - m.check_room - keys.size().x;
                 let pos = super::widgets::row_text_origin(painter, &keys, right, rect.center().y);
                 painter.galley(pos, keys, if enabled { p.muted } else { p.muted_dim });
             }
         }
         End::Tag(_) => {
             if let Some(tag) = keys {
-                let height = 16.0_f32.max(tag.size().y + 2.0);
+                let height = m.of(16.0).max(tag.size().y + 2.0);
                 let pill = egui::Rect::from_min_size(
-                    egui::pos2(rect.right() - PAD - tag.size().x - TAG_PAD * 2.0, rect.center().y - height / 2.0),
-                    Vec2::new(tag.size().x + TAG_PAD * 2.0, height),
+                    egui::pos2(
+                        rect.right() - m.pad - tag.size().x - m.tag_pad * 2.0,
+                        rect.center().y - height / 2.0,
+                    ),
+                    Vec2::new(tag.size().x + m.tag_pad * 2.0, height),
                 );
                 painter.rect_filled(pill, ui.visuals().window_corner_radius, p.teal.gamma_multiply(0.12));
                 super::widgets::paint_ink_centered(painter, tag, pill.center(), p.teal);
@@ -1477,7 +1514,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    show_submenu(ui, response, submenu, &mut dyn_once(body));
+    show_submenu(ui, response, submenu, 0.0, &mut dyn_once(body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1521,7 +1558,7 @@ pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
     if super::toolbar::commands::scanning() {
         return;
     }
-    if filtering() {
+    if filtering() || !tear_drawn() {
         return;
     }
     let galley = ui
@@ -1840,6 +1877,42 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
         search_path(label, || body(ui));
         return hidden(ui);
     }
+    let step = tear_step(label);
+    match step {
+        // a torn-off window draws its own menu only (`scoped`)
+        Some(Step::Outside) => return hidden(ui),
+        Some(Step::Descend { reached }) => {
+            if !enabled {
+                return hidden(ui);
+            }
+            tear_push(label, reached);
+            body(ui);
+            tear_pop();
+            return hidden(ui);
+        }
+        // torn off: its row raises its window instead of opening it
+        // (LLMenuItemBranchGL::setHighlight / openMenu)
+        Some(Step::Draw) if enabled && is_torn(label) => {
+            let resp = row_presented(
+                ui,
+                p,
+                Lead::Icon(icon),
+                label,
+                label,
+                enabled,
+                End::Caret,
+                false,
+                Sense::click_and_drag(),
+            );
+            if resp.clicked() {
+                let id = torn_window_id(&tear_path_with(label));
+                super::widgets::bring_floater_front(ui.ctx(), &id);
+                ui.close();
+            }
+            return resp;
+        }
+        Some(Step::Draw) | None => {}
+    }
     let open = enabled && sub_menu_open(ui);
     let resp = row_presented(
         ui,
@@ -1853,7 +1926,19 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
         Sense::click_and_drag(),
     );
     if enabled {
-        show_submenu(ui, &resp, egui::containers::menu::SubMenu::new(), body);
+        let submenu = egui::containers::menu::SubMenu::new();
+        if step.is_some() {
+            // it starts with its heading (`tearable`), which stands above
+            // the row: the first entry is level with the pointer
+            show_submenu(ui, &resp, submenu, tear_heading_height(ui), &mut |ui| {
+                tear_push(label, false);
+                tear_heading(ui, p, label);
+                body(ui);
+                tear_pop();
+            });
+        } else {
+            show_submenu(ui, &resp, submenu, 0.0, body);
+        }
     }
     resp
 }
@@ -1865,11 +1950,17 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
 /// row than the one under the pointer (#6015).
 /// The body is noted as a menu's here (`noted`), and comes as `dyn`: one
 /// copy of the sub-menu for all of them (`widgets::dyn_body`).
-fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: &mut dyn FnMut(&mut Ui)) {
+/// The sub-menu starts `above` higher than the row, for a heading that tall:
+/// its first entry is then level with the row.
+fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, above: f32, body: &mut dyn FnMut(&mut Ui)) {
     use egui::containers::menu::{MenuState, SubMenu};
     let ctx = ui.ctx();
+    // egui reads the hover from `rect`, and places the sub-menu from
+    // `interact_rect`, which it maps to the screen itself
+    let mut on_screen = row.clone();
+    on_screen.interact_rect.min.y -= above;
     let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
-        submenu.show(ui, row, noted(&mut *body));
+        submenu.show(ui, &on_screen, noted(&mut *body));
         return;
     };
     let id = SubMenu::id_from_widget_id(row.id);
@@ -1882,10 +1973,14 @@ fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::
     let by_keyboard = row.gained_focus()
         || (row.has_focus()
             && ((row.clicked() && !row.clicked_by(egui::PointerButton::Primary)) || ctx.input(|i| i.key_pressed(egui::Key::ArrowRight))));
-    // egui reads the hover from `rect`, and places the sub-menu from
-    // `interact_rect`, which it maps to the screen itself
-    let mut on_screen = row.clone();
     on_screen.rect = to_screen.mul_rect(row.rect);
+    if above > 0.0 {
+        // scaled from its corner at the heading's top: the one nearest the
+        // pointer may be the bottom of a short sub-menu, whose first entry
+        // would then stand above the row
+        let layer = LayerId::new(egui::Order::Foreground, id);
+        crate::ui::bar_scale::popup_from(ctx, layer, to_screen.mul_rect(on_screen.interact_rect).right_top());
+    }
     let shown = submenu.show(ui, &on_screen, noted(&mut *body));
 
     // An open sub-menu closes as the pointer comes to another row of its
@@ -2189,7 +2284,7 @@ pub fn separator(ui: &mut Ui, p: &Palette) {
         super::toolbar::commands::information("", "", true);
         return;
     }
-    if filtering() {
+    if filtering() || !tear_drawn() {
         return;
     }
     divider_line(ui, p);
@@ -2232,29 +2327,32 @@ fn info_line(
     icon_color: Color32,
     color: Color32,
 ) -> egui::Response {
-    if filtering() {
+    if filtering() || !tear_drawn() {
         return hidden(ui);
     }
+    let m = Metrics::now();
+    let font = FontId::new(m.of(font.size), font.family);
+    let (icon_size, h) = (m.of(icon_size), m.of(h));
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color);
     // (cut in a window or a menu narrower than the line, as a row's label:
     // `fitted`, `fixed_width`)
-    let (beside, room) = (PAD + ICON + PAD + PAD, row_room(ui));
+    let (beside, room) = (m.pad + m.icon + m.pad + m.pad, row_room(ui));
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(text).font(font).color(color);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
     } else {
         galley
     };
-    let natural = (beside + galley.size().x).max(MIN_W.min(room));
+    let natural = (beside + galley.size().x).max(m.min_w.min(room));
     let w = if ui.is_sizing_pass() {
         natural
     } else {
         ui.available_width().max(natural)
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h.max(galley.size().y + 6.0)), Sense::hover());
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(icon_size));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h.max(galley.size().y + m.of(6.0))), Sense::hover());
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(m.pad + m.icon * 0.5, 0.0), Vec2::splat(icon_size));
     paint_icon(ui.painter(), icon, icon_rect, icon_color);
-    super::widgets::paint_row_text(ui.painter(), galley, rect.left() + PAD + ICON + PAD, rect.center().y, color);
+    super::widgets::paint_row_text(ui.painter(), galley, rect.left() + m.pad + m.icon + m.pad, rect.center().y, color);
     resp
 }
 
@@ -2262,7 +2360,7 @@ fn info_line(
 /// the recent places of the place menu).
 pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
     let p = &p.window();
-    if !filtering() {
+    if !filtering() && tear_drawn() {
         heading_line(ui, p, text);
     }
 }
@@ -2299,6 +2397,293 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
     );
 }
 
+// Tear-off menus: port of LLMenuItemTearOffGL and LLTearOffMenu
+// (Firestorm, indra/llui/llmenugl.cpp, originally LGPL 2.1). The sub-menus
+// of a menu wrapped in [`tearable`] start with a heading, in the place of the
+// reference's tear-off row; a click on it asks for a window of their own
+// (`ui/bars/torn.rs`), which draws the same menu again through [`scoped`]:
+// only the rows of the torn-off sub-menu are drawn there, so every entry
+// keeps its own rule and action, and a click leaves the window open
+// (LLMenuItemGL::onCommit skips hideMenus for a torn-off menu). Sub-menus
+// are known by their path of labels, as the search lists them.
+
+/// The [`tearable`] or [`scoped`] menu being drawn: the labels of the
+/// sub-menus the rows are in, the paths torn off, and for a torn-off
+/// window the path it shows and whether that path was found; the scale its
+/// rows are drawn at.
+struct Tear {
+    scale: f32,
+    path: Vec<String>,
+    torn: Vec<Vec<String>>,
+    target: Option<Vec<String>>,
+    found: bool,
+}
+
+thread_local! {
+    static TEAR: std::cell::RefCell<Option<Tear>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The sizes of a row: the menus' own, at the scale of the torn-off window
+/// being drawn (`scoped`).
+struct Metrics {
+    scale: f32,
+    row_h: f32,
+    pad: f32,
+    icon: f32,
+    right: f32,
+    min_w: f32,
+    check_room: f32,
+    tag_pad: f32,
+}
+
+impl Metrics {
+    fn now() -> Self {
+        let scale = TEAR.with_borrow(|t| t.as_ref().map_or(1.0, |t| t.scale));
+        Self {
+            scale,
+            row_h: ROW_H * scale,
+            pad: PAD * scale,
+            icon: ICON * scale,
+            right: RIGHT * scale,
+            min_w: MIN_W * scale,
+            check_room: CHECK_ROOM * scale,
+            tag_pad: TAG_PAD * scale,
+        }
+    }
+
+    fn of(&self, size: f32) -> f32 {
+        size * self.scale
+    }
+}
+
+/// A click on the heading of a sub-menu: its path, and where its entries
+/// started on the screen and how wide they were (a rect with no height).
+#[derive(Clone, Debug)]
+pub struct TearRequest {
+    pub path: Vec<String>,
+    pub rect: egui::Rect,
+}
+
+fn torn_id() -> Id {
+    Id::unique("aurora_menu_torn")
+}
+
+fn tear_request_id() -> Id {
+    Id::unique("aurora_menu_tear_request")
+}
+
+/// The paths torn off, read by the next [`tearable`] and [`scoped`] menus.
+pub fn set_torn(ctx: &egui::Context, torn: Vec<Vec<String>>) {
+    ctx.data_mut(|d| d.insert_temp(torn_id(), torn));
+}
+
+/// Ask for the window of a torn-off sub-menu, taken by the next
+/// [`take_tear_request`].
+pub(crate) fn ask_tear_off(ctx: &egui::Context, request: TearRequest) {
+    ctx.data_mut(|d| d.insert_temp(tear_request_id(), request));
+}
+
+/// The heading clicked this frame, if any.
+pub fn take_tear_request(ctx: &egui::Context) -> Option<TearRequest> {
+    ctx.data_mut(|d| {
+        let request = d.get_temp::<TearRequest>(tear_request_id());
+        d.remove::<TearRequest>(tear_request_id());
+        request
+    })
+}
+
+/// The window id of the torn-off sub-menu `path`.
+pub fn torn_window_id(path: &[String]) -> String {
+    format!("torn_menu:{}", path.join(" › "))
+}
+
+/// Where a sub-menu row stands in the menu being drawn.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Drawn as usual (with its heading when opened).
+    Draw,
+    /// On the way to a torn-off window's sub-menu: its entries are walked
+    /// in place, `reached` when it is that sub-menu.
+    Descend { reached: bool },
+    /// Not in a torn-off window's sub-menu: nothing drawn.
+    Outside,
+}
+
+/// The step of the sub-menu `label` under `path`, for a window showing
+/// `target` (`None`: a menu, not a window).
+fn step(path: &[String], target: Option<&[String]>, label: &str) -> Step {
+    match target {
+        Some(t) if path.len() < t.len() => {
+            if t.starts_with(path) && t[path.len()] == label {
+                Step::Descend {
+                    reached: path.len() + 1 == t.len(),
+                }
+            } else {
+                Step::Outside
+            }
+        }
+        _ => Step::Draw,
+    }
+}
+
+/// Whether the rows under `path` are drawn in a window showing `target`:
+/// those of its sub-menu, and of the sub-menus it opens.
+fn drawn(path: &[String], target: Option<&[String]>) -> bool {
+    target.is_none_or(|t| path.len() >= t.len())
+}
+
+fn tear_step(label: &str) -> Option<Step> {
+    TEAR.with_borrow(|t| t.as_ref().map(|t| step(&t.path, t.target.as_deref(), label)))
+}
+
+/// Whether the row about to be drawn is: outside a torn-off window's own
+/// sub-menu, it is not. What a menu draws besides its rows (the toolbar's
+/// "Drop here") asks it too.
+pub(crate) fn tear_drawn() -> bool {
+    TEAR.with_borrow(|t| t.as_ref().is_none_or(|t| drawn(&t.path, t.target.as_deref())))
+}
+
+fn tear_push(label: &str, reached: bool) {
+    TEAR.with_borrow_mut(|t| {
+        if let Some(t) = t.as_mut() {
+            t.path.push(label.to_owned());
+            t.found |= reached;
+        }
+    });
+}
+
+fn tear_pop() {
+    TEAR.with_borrow_mut(|t| t.as_mut().map(|t| t.path.pop()));
+}
+
+/// The path of the sub-menu `label` under the rows being drawn.
+fn tear_path_with(label: &str) -> Vec<String> {
+    TEAR.with_borrow(|t| {
+        let mut path = t.as_ref().map(|t| t.path.clone()).unwrap_or_default();
+        path.push(label.to_owned());
+        path
+    })
+}
+
+/// The sub-menu `label` under the rows being drawn is torn off.
+fn is_torn(label: &str) -> bool {
+    let path = tear_path_with(label);
+    TEAR.with_borrow(|t| t.as_ref().is_some_and(|t| t.torn.contains(&path)))
+}
+
+/// The heading of a sub-menu that can be torn off: its name, and at the
+/// right the icon that detaches it. The whole heading is one button: a click
+/// asks for the sub-menu's window and closes the menu
+/// (LLMenuItemTearOffGL::onCommit, whose row draws two lines instead). Never
+/// while the menu is searched.
+fn tear_heading(ui: &mut Ui, p: &Palette, label: &str) {
+    if filtering() {
+        return;
+    }
+    let m = Metrics::now();
+    let end = m.pad + m.icon + m.pad;
+    let hint = aurora_i18n::tr!("ui-bars-menu-tear-off");
+    let galley = |ui: &Ui, room: f32| {
+        let text = egui::RichText::new(label)
+            .font(tear_heading_font(&m))
+            .color(egui::Color32::PLACEHOLDER);
+        super::widgets::elided_galley(ui, text, room - m.pad - end)
+    };
+    let w = if ui.is_sizing_pass() {
+        let room = row_room(ui);
+        (m.pad + galley(ui, room).size().x + end).max(m.min_w).min(room)
+    } else {
+        ui.available_width()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, tear_heading_height(ui)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    let lit = resp.hovered() || resp.has_focus();
+    if lit {
+        ui.painter()
+            .rect_filled(rect, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.35));
+    }
+    let tint = if lit { p.ink } else { p.muted };
+    super::widgets::paint_row_text(ui.painter(), galley(ui, rect.width()), rect.left() + m.pad, rect.center().y, tint);
+    let icon = egui::pos2(rect.right() - m.pad - m.icon * 0.5, rect.center().y);
+    let side = m.of(13.0);
+    paint_icon(
+        ui.painter(),
+        "external-link",
+        egui::Rect::from_center_size(icon, Vec2::splat(side)),
+        tint,
+    );
+    if resp.on_hover_text(hint).clicked() {
+        let path = TEAR.with_borrow(|t| t.as_ref().map(|t| t.path.clone()).unwrap_or_default());
+        // its window has no heading: the line its first entry starts on, on
+        // the screen, where the window opens (the menu of scaled bars has
+        // its own points, `bar_scale`)
+        let entries = rect.with_min_y(rect.bottom());
+        let rect = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), entries);
+        ask_tear_off(ui.ctx(), TearRequest { path, rect });
+        ui.close();
+    }
+}
+
+fn tear_heading_font(m: &Metrics) -> FontId {
+    FontId::proportional(m.of(11.5))
+}
+
+/// As tall as a row, taller for a script that needs it.
+fn tear_heading_height(ui: &Ui) -> f32 {
+    let m = Metrics::now();
+    let font = tear_heading_font(&m);
+    m.row_h.max(ui.fonts_mut(|f| f.row_height(&font)) + m.of(4.0))
+}
+
+/// A menu whose sub-menus can be torn off (the wolf menu): they start with
+/// a heading that detaches them, and the row of one torn off raises its window.
+pub fn tearable(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
+    let before = TEAR.replace(Some(Tear {
+        scale: 1.0,
+        path: Vec::new(),
+        torn,
+        target: None,
+        found: false,
+    }));
+    body(ui);
+    TEAR.set(before);
+}
+
+/// The sub-menu `target` of the menu `body` draws, in a torn-off window:
+/// its rows, whose clicks leave the window open;
+/// its own sub-menus open beside it and can be torn off in turn. Returns
+/// whether the sub-menu was found (a sub-menu gone, or renamed by a change
+/// of language, closes its window).
+pub fn scoped(ui: &mut Ui, p: &Palette, target: &[String], body: impl FnOnce(&mut Ui)) -> bool {
+    use egui::containers::menu::MenuConfig;
+    let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
+    let before = TEAR.replace(Some(Tear {
+        // the bars' scale, as the menu it came from: a window's layer is
+        // never scaled by `bar_scale`, so its rows are sized by it
+        scale: crate::ui::bar_scale::ratio(ui.ctx()),
+        path: Vec::new(),
+        torn,
+        target: Some(target.to_vec()),
+        found: false,
+    }));
+    // a menu root for the sub-menus that open from it, which takes the
+    // `ui.close()` of a clicked entry instead of the window
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClick).style(style(p));
+    let builder = egui::UiBuilder::new()
+        .id_salt("aurora_torn_menu")
+        .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
+        .closable();
+    ui.scope_builder(builder, |ui| {
+        // the rows as close together as in the menu (`style`)
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        body(ui);
+    });
+    let found = TEAR.with_borrow(|t| t.as_ref().is_some_and(|t| t.found));
+    TEAR.set(before);
+    found
+}
+
 /// The query of the [`searchable`] menu being drawn, and where its rows
 /// stand: the sub-menus they are in, the path whose entries were drawn
 /// last, the paths whose heading was drawn, the entries shown; then the
@@ -2311,11 +2696,25 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 struct Filter {
     words: Vec<String>,
     path: Vec<String>,
-    /// The other names of the commands being drawn ([`keyed`]), the row's
-    /// own last.
-    keywords: Vec<Vec<String>>,
-    /// Words one letter off find entries too: nothing was found as typed.
+    /// The other names of the commands being drawn ([`keyed`]) and how many
+    /// sub-menus each is in, the row's own last.
+    keywords: Vec<(usize, Vec<String>)>,
+    /// Words one letter off and letters in order find entries too: nothing
+    /// was found as typed.
     typos: bool,
+    /// The query changed on this frame: what it finds if nothing is found as
+    /// typed is looked for already, for the next one.
+    new: bool,
+    /// The query as Quick Find reads it.
+    query: Query,
+    /// The row drawn above the others, and its place there until it is drawn.
+    top: Option<(RowKey, egui::Rect)>,
+    /// That place, once it is drawn too.
+    top_place: Option<egui::Rect>,
+    /// The best row found as typed, and the best guess.
+    best: [Option<Best>; 2],
+    /// A row was found as typed, and one by a guess.
+    any: [bool; 2],
     /// The entries found as typed.
     as_typed: usize,
     shown: Option<Vec<String>>,
@@ -2353,6 +2752,37 @@ struct RowKey {
     repeat: usize,
 }
 
+/// How well a query finds a row, the best the smallest.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Closeness {
+    /// It comes after every other row ([`comes_last`]).
+    last: bool,
+    /// Found by its letters in order: after what a letter off finds.
+    letters: bool,
+    /// Not found the way Quick Find finds, or by a letter off in another
+    /// name than its own.
+    aside: bool,
+    fit: Option<Fit>,
+}
+
+/// The closest row to the query so far; the menus' own order decides
+/// between equal ones.
+struct Best {
+    row: RowKey,
+    closeness: Closeness,
+    /// Its other names and those of its sub-menus.
+    keywords: Vec<String>,
+    /// It stands first already: the menus have no other found row before it.
+    first: bool,
+}
+
+/// The row drawn above the others, from frame to frame.
+#[derive(Clone)]
+struct Top {
+    row: RowKey,
+    keywords: Vec<String>,
+}
+
 /// The selected row: by its place after the query or the arrows changed
 /// it, else by what it is.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -2376,32 +2806,38 @@ fn culls() -> bool {
     FILTER.with_borrow(|f| f.as_ref().is_some_and(|f| f.prefer_exact))
 }
 
-/// The next selectable row of the filtered menu, `None` when not filtering.
-fn keyboard_row(label: &str) -> Option<KeyRow> {
-    FILTER.with_borrow_mut(|f| {
-        let f = f.as_mut()?;
-        let index = f.selectable;
-        f.selectable += 1;
+impl Filter {
+    /// What the next row `label` that can be selected is.
+    fn row_key(&mut self, label: &str) -> RowKey {
+        let mut key = RowKey {
+            path: self.path.clone(),
+            label: label.to_owned(),
+            asset: None,
+            repeat: 0,
+        };
+        let seen = self.repeats.entry(key.clone()).or_insert(0);
+        key.repeat = *seen;
+        *seen += 1;
+        key
+    }
+
+    /// The row `key` for the arrow keys; `on_top`: it is drawn above the
+    /// others, and is the first of them.
+    fn keyboard_row(&mut self, key: RowKey, on_top: bool) -> KeyRow {
+        let f = self;
+        let index = if on_top { 0 } else { f.selectable };
+        f.selectable += usize::from(!on_top);
         // where Enter takes the best name, a switch of Rendering types is
         // never it: "avatars" would hide every avatar
         if f.prefer_exact {
             let hides = aurora_i18n::tr!("render-types-menu");
             if !f.path.iter().any(|part| part == hides) {
                 f.first.get_or_insert(index);
-                if f.exact.is_none() && names(&f.words, label) {
+                if f.exact.is_none() && names(&f.words, &key.label) {
                     f.exact = Some(index);
                 }
             }
         }
-        let mut key = RowKey {
-            path: f.path.clone(),
-            label: label.to_owned(),
-            asset: None,
-            repeat: 0,
-        };
-        let seen = f.repeats.entry(key.clone()).or_insert(0);
-        key.repeat = *seen;
-        *seen += 1;
         let selected = f.found.is_none()
             && match &f.selected {
                 Selected::At(at) => index == *at,
@@ -2410,16 +2846,16 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
         if selected {
             f.found = Some(index);
             #[cfg(test)]
-            LIT.with_borrow_mut(|lit| *lit = Some(label.to_owned()));
+            LIT.with_borrow_mut(|lit| *lit = Some(key.label.clone()));
         }
         f.keys.insert(index, key);
-        Some(KeyRow {
+        KeyRow {
             index,
             selected,
             activate: f.activate,
             scroll: f.scroll,
-        })
-    })
+        }
+    }
 }
 
 /// The pointer moved onto the row `index`: it becomes the selected one.
@@ -2457,6 +2893,8 @@ struct SearchState {
     selected: usize,
     /// What the selected row was on the last frame.
     selected_row: Option<RowKey>,
+    /// The best row, where the menus have another one before it.
+    top: Option<Top>,
     /// Selectable rows drawn on the last frame.
     count: usize,
     /// Entries found as typed on the last frame: none, and the query
@@ -2596,7 +3034,7 @@ pub(crate) fn keyed<R>(key: &str, body: impl FnOnce() -> R) -> R {
         .iter()
         .map(|name| fold(name))
         .collect();
-    FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.push(names)));
+    FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.push((f.path.len(), names))));
     let result = body();
     FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.pop()));
     result
@@ -2633,43 +3071,127 @@ fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut std::col
     Above::Heading(path.join(" › "))
 }
 
-/// Whether the row `label` is drawn; while filtering, the heading of its
-/// path is drawn before the first entry found under it.
-fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
-    let lead = FILTER.with_borrow_mut(|f| {
-        let Some(f) = f.as_mut() else {
-            return Some(Above::Nothing);
+/// Rows that come after whatever else is found: Log out until its whole name
+/// is typed, and the switches of Rendering types, which take the ground or
+/// every avatar away (as in Quick Find, `Entry::leaves` and `Entry::hides`).
+fn comes_last(path: &[String], label: &str, fit: Option<Fit>) -> bool {
+    let whole = fit.is_some_and(|fit| fit.tier == Tier::Equals);
+    let hides = aurora_i18n::tr!("render-types-menu");
+    path.iter().any(|menu| menu == hides) || label == aurora_i18n::tr!("ui-bars-log-out") && !whole
+}
+
+impl Filter {
+    /// Whether the row `label` is listed, and how close it is to the query.
+    fn finds(&self, label: &str, keywords: &[String]) -> Option<(bool, Closeness)> {
+        let guesses = !self.prefer_exact && (self.typos || self.new);
+        let found = entry_matches(&self.words, &self.path, label, keywords, guesses);
+        if found == Found::No && !guesses {
+            return None;
+        }
+        let depth = self.path.len();
+        let (around, own): (Vec<_>, Vec<_>) = self.keywords.iter().partition(|(at, _)| *at < depth);
+        let names = |of: Vec<&(usize, Vec<String>)>| -> Vec<String> { of.into_iter().flat_map(|(_, names)| names.clone()).collect() };
+        let place: Vec<_> = self.path.iter().map(|menu| folded(menu)).collect();
+        let text = Text::folded(
+            &folded(label.trim()),
+            &folded(command_search::called(label)),
+            &place.join("\n"),
+            &names(own),
+            &names(around),
+        );
+        let (letters, aside, fit) = match found {
+            Found::Exact => {
+                let fit = self.query.fit(&text);
+                (false, fit.is_none(), fit)
+            }
+            Found::Typo => {
+                let own = entry_matches(&self.words, &[], label, &[], true) != Found::No;
+                (false, !own, None)
+            }
+            Found::No => (true, false, Some(self.query.letters_fit(&text)?)),
         };
-        let keywords: Vec<String> = f.keywords.iter().flatten().cloned().collect();
-        match entry_matches(&f.words, &f.path, label, &keywords, f.typos) {
-            Found::No => return None,
-            Found::Exact => f.as_typed += 1,
-            Found::Typo => {}
+        let last = comes_last(&self.path, label, fit);
+        // ("lgou" and Enter does not leave)
+        if letters && last {
+            return None;
         }
-        f.matches += 1;
-        #[cfg(test)]
-        LISTED.with_borrow_mut(|listed| listed.push((f.path.clone(), label.to_owned())));
-        Some(above(&f.path, &mut f.shown, &mut f.headed))
-    });
-    match lead {
-        None => false,
-        Some(Above::Nothing) => true,
-        Some(Above::Heading(path)) => {
-            heading_line(ui, p, &path);
-            true
-        }
-        Some(Above::Divider) => {
-            divider_line(ui, p);
-            true
-        }
+        let closeness = Closeness { last, letters, aside, fit };
+        Some((found == Found::Exact, closeness))
+    }
+
+    /// The row `row`, found so, may be the best one; none: it is greyed.
+    fn compare(&mut self, row: Option<&RowKey>, as_typed: bool, closeness: Closeness, keywords: Vec<String>) {
+        let guess = usize::from(!as_typed);
+        let first = !std::mem::replace(&mut self.any[guess], true);
+        let best = &mut self.best[guess];
+        let Some(row) = row.filter(|_| best.as_ref().is_none_or(|best| closeness < best.closeness)) else {
+            return;
+        };
+        *best = Some(Best {
+            row: row.clone(),
+            closeness,
+            keywords,
+            first,
+        });
+    }
+
+    /// The best row: what is found as typed comes before any guess.
+    fn take_best(&mut self) -> Option<Best> {
+        self.best[usize::from(self.as_typed == 0)].take()
     }
 }
 
+/// A row that is drawn: what the arrow keys need to know of it, and its place
+/// above the others where it has one.
+struct Kept {
+    keyed: Option<KeyRow>,
+    top: Option<egui::Rect>,
+}
+
+/// Whether the row `label` is drawn, `able`: it can be selected; while
+/// filtering, the heading of its path is drawn before the first entry found
+/// under it.
+fn filter_row(ui: &mut Ui, p: &Palette, label: &str, able: bool) -> Option<Kept> {
+    let (lead, kept) = FILTER.with_borrow_mut(|f| {
+        let Some(f) = f.as_mut() else {
+            return Some((Above::Nothing, Kept { keyed: None, top: None }));
+        };
+        let keywords: Vec<String> = f.keywords.iter().flat_map(|(_, names)| names).cloned().collect();
+        let (as_typed, closeness) = f.finds(label, &keywords)?;
+        let row = able.then(|| f.row_key(label));
+        if !f.prefer_exact {
+            f.compare(row.as_ref(), as_typed, closeness, keywords);
+        }
+        if !as_typed && !f.typos {
+            return None;
+        }
+        f.as_typed += usize::from(as_typed);
+        f.matches += 1;
+        #[cfg(test)]
+        LISTED.with_borrow_mut(|listed| listed.push((f.path.clone(), label.to_owned())));
+        let top = f.top.take_if(|(top, _)| row.as_ref() == Some(top)).map(|(_, place)| place);
+        let lead = if top.is_some() {
+            Above::Nothing
+        } else {
+            above(&f.path, &mut f.shown, &mut f.headed)
+        };
+        let keyed = row.map(|row| f.keyboard_row(row, top.is_some()));
+        Some((lead, Kept { keyed, top }))
+    })?;
+    match lead {
+        Above::Nothing => {}
+        Above::Heading(path) => heading_line(ui, p, &path),
+        Above::Divider => divider_line(ui, p),
+    }
+    Some(kept)
+}
+
 fn divider_line(ui: &mut Ui, p: &Palette) {
-    let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
+    let m = Metrics::now();
+    let w = if ui.is_sizing_pass() { m.min_w } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, m.of(7.0)), Sense::hover());
     ui.painter()
-        .hline(rect.x_range().shrink(4.0), rect.center().y, super::widgets::divider_stroke(p));
+        .hline(rect.x_range().shrink(m.of(4.0)), rect.center().y, super::widgets::divider_stroke(p));
 }
 
 /// The response of a row a search hides: it takes no room and is never
@@ -2682,7 +3204,10 @@ fn hidden(ui: &mut Ui) -> egui::Response {
 /// entries, those of the sub-menus listed in place under their path ("Me ›
 /// Avatar health"); a long list scrolls under the field. The field takes the keyboard when the menu opens and starts
 /// empty each time; a click in it leaves a menu that closes on any click
-/// open. While it filters, the first entry found is selected, the up and
+/// open. While it filters, the entry closest to the query comes first, by the
+/// same rules as in Quick Find (`command_search::rank`), and is selected; the
+/// others follow in the menus' own order. What is not found as typed is looked
+/// for a letter off, and by a few letters in order ("wmap"). The up and
 /// down arrows move the selection (wrapping around) and Enter clicks it.
 /// Aurora's own: the Legacy Viewer's menus have no search.
 pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
@@ -2772,6 +3297,11 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     LISTED.with_borrow_mut(Vec::clear);
     #[cfg(test)]
     LIT.set(None);
+    // while the query is typed, the row on top stays there as long as it fits
+    state.top = state
+        .top
+        .take()
+        .filter(|top| !query_changed || entry_matches(&words, &top.row.path, &top.row.label, &top.keywords, false) != Found::No);
     // forgiving a letter off only once nothing is found as typed keeps a
     // near word from adding entries to those the query finds; never where
     // Enter takes the best name (Quick Find): a guess is no best name
@@ -2781,6 +3311,12 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         path: Vec::new(),
         keywords: Vec::new(),
         typos,
+        new: query_changed,
+        query: Query::new(&state.query),
+        top: None,
+        top_place: None,
+        best: [None, None],
+        any: [false; 2],
         as_typed: 0,
         shown: None,
         headed: std::collections::HashSet::new(),
@@ -2809,11 +3345,17 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
-        .show(ui, body);
+        .show(ui, |ui| {
+            if let Some(top) = &state.top {
+                best_place(ui, p, &top.row);
+            }
+            body(ui);
+        });
     let filter = FILTER.take();
     let found = filter.as_ref().is_some_and(|f| f.matches > 0);
-    if let Some(f) = filter {
+    if let Some(mut f) = filter {
         state.count = f.selectable;
+        let best = f.take_best();
         // a lit destination (its asset) that is gone lights nothing:
         // the arrows start again from its place, and Enter clicks nothing
         // (not a place of the same name, nor the one that moved up) until
@@ -2834,6 +3376,16 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         if !lost {
             state.selected_row = f.keys.get(&state.selected).cloned();
         }
+        if query_changed && let Some(best) = &best {
+            state.selected = 0;
+            state.selected_row = Some(best.row.clone());
+            // (a guess is drawn on the next frame, and Enter there runs it)
+            state.count = state.count.max(1);
+        }
+        state.top = best.filter(|best| !best.first).map(|best| Top {
+            row: best.row,
+            keywords: best.keywords,
+        });
         state.as_typed = f.as_typed;
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
@@ -2844,6 +3396,33 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         let text = aurora_i18n::tr!("ui-bars-menu-no-match", query = state.query.trim().to_string());
         info(ui, p, "search-filled", &text);
     }
+}
+
+/// Whether the row drawn at `rect` is the closest one, above the others and
+/// not where its menu has it.
+pub(crate) fn out_of_place(rect: egui::Rect) -> bool {
+    FILTER.with_borrow(|f| {
+        let place = f.as_ref().and_then(|f| f.top_place);
+        place.is_some_and(|place| place.contains(rect.center()))
+    })
+}
+
+/// Keeps a place above the other rows for `row`, the best one, under its
+/// path; it is drawn there when its menu comes to it.
+fn best_place(ui: &mut Ui, p: &Palette, row: &RowKey) {
+    if !row.path.is_empty() {
+        heading_line(ui, p, &row.path.join(" › "));
+    }
+    let width = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
+    let (place, _) = ui.allocate_exact_size(Vec2::new(width, row_height(ui)), Sense::hover());
+    FILTER.with_borrow_mut(|f| {
+        if let Some(f) = f.as_mut() {
+            f.top = Some((row.clone(), place));
+            f.top_place = Some(place);
+            f.shown = Some(row.path.clone());
+            f.selectable = 1;
+        }
+    });
 }
 
 /// `AURORA_DEMO_MENU_SEARCH=<query>`: the wolf menu, wherever its button is
@@ -2883,6 +3462,9 @@ pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod best_tests;
 
 #[cfg(test)]
 mod long_list_tests;
@@ -2972,6 +3554,274 @@ mod tests {
 
     fn words(q: &str) -> Vec<String> {
         query_words(q)
+    }
+
+    fn path(labels: &[&str]) -> Vec<String> {
+        labels.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_menu_draws_every_sub_menu() {
+        assert_eq!(step(&[], None, "World"), Step::Draw);
+        assert_eq!(step(&path(&["World"]), None, "Sun"), Step::Draw);
+        assert!(drawn(&[], None));
+        assert!(drawn(&path(&["World", "Sun"]), None));
+    }
+
+    #[test]
+    fn a_torn_off_window_walks_down_to_its_sub_menu_only() {
+        let target = path(&["World", "Sun"]);
+        let t = Some(target.as_slice());
+        assert_eq!(step(&[], t, "World"), Step::Descend { reached: false });
+        assert_eq!(step(&[], t, "Me"), Step::Outside);
+        assert_eq!(step(&path(&["World"]), t, "Sun"), Step::Descend { reached: true });
+        assert_eq!(step(&path(&["World"]), t, "Map"), Step::Outside);
+        // the sub-menus of the torn-off one open as usual
+        assert_eq!(step(&target, t, "Presets"), Step::Draw);
+        // its entries only, not those of the menus above it
+        assert!(!drawn(&[], t));
+        assert!(!drawn(&path(&["World"]), t));
+        assert!(drawn(&target, t));
+        assert!(drawn(&path(&["World", "Sun", "Presets"]), t));
+    }
+
+    #[test]
+    fn torn_off_windows_have_one_id_per_path() {
+        assert_eq!(torn_window_id(&path(&["World", "Sun"])), "torn_menu:World › Sun");
+        assert_ne!(torn_window_id(&path(&["World"])), torn_window_id(&path(&["World", "Sun"])));
+    }
+
+    /// A small menu with two levels, as `main_menus` writes them.
+    fn sample_menu(ui: &mut Ui, p: &Palette, clicked: &mut Option<&'static str>) {
+        submenu(ui, p, "user-filled", "Me", true, |ui| {
+            if item(ui, p, "user-filled", "Profile") {
+                *clicked = Some("Profile");
+            }
+        });
+        submenu(ui, p, "world", "World", true, |ui| {
+            if item(ui, p, "map", "Map") {
+                *clicked = Some("Map");
+            }
+            separator(ui, p);
+            submenu(ui, p, "sun-filled", "Sun", true, |ui| {
+                if item(ui, p, "sun-filled", "Noon") {
+                    *clicked = Some("Noon");
+                }
+                if item(ui, p, "moon-filled", "Midnight") {
+                    *clicked = Some("Midnight");
+                }
+            });
+        });
+    }
+
+    /// The torn-off window of World › Sun shows Noon and Midnight, nothing
+    /// of the menus above; a click on Noon runs it and the window stays
+    /// open (LLMenuItemGL::onCommit).
+    #[test]
+    fn a_torn_off_window_shows_its_entries_and_stays_open_on_a_click() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let target = path(&["World", "Sun"]);
+        let mut open = true;
+        let mut found = false;
+        let mut clicked = None;
+        let draw =
+            |frames: &mut Frames, events: Vec<egui::Event>, open: &mut bool, found: &mut bool, clicked: &mut Option<&'static str>| {
+                frames.run(events, |ui| {
+                    Floater::new("torn_menu:test", "Sun", egui::pos2(100.0, 100.0), egui::vec2(220.0, 120.0))
+                        .silent()
+                        .auto_height()
+                        .show(ui.ctx(), &p, open, |ui| {
+                            *found = scoped(ui, &p, &target, |ui| sample_menu(ui, &p, clicked));
+                        });
+                })
+            };
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts = draw(&mut frames, Vec::new(), &mut open, &mut found, &mut clicked);
+        }
+        assert!(found);
+        let shown: Vec<&str> = texts.iter().map(|t| t.source.as_str()).collect();
+        assert!(shown.contains(&"Noon") && shown.contains(&"Midnight"), "{shown:?}");
+        for other in ["Me", "Profile", "World", "Map"] {
+            assert!(!shown.contains(&other), "{other} drawn in {shown:?}");
+        }
+        let noon = texts.iter().find(|t| t.source == "Noon").expect("Noon").rect.center();
+        draw(
+            &mut frames,
+            vec![egui::Event::PointerMoved(noon)],
+            &mut open,
+            &mut found,
+            &mut clicked,
+        );
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: noon,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(&mut frames, vec![click], &mut open, &mut found, &mut clicked);
+        }
+        for _ in 0..3 {
+            draw(&mut frames, Vec::new(), &mut open, &mut found, &mut clicked);
+        }
+        assert_eq!(clicked, Some("Noon"));
+        assert!(open, "the click closed the torn-off window");
+        let texts = draw(&mut frames, Vec::new(), &mut open, &mut found, &mut clicked);
+        assert!(texts.iter().any(|t| t.source == "Noon"), "the window lost its entries");
+    }
+
+    /// A path no longer in the menu (a sub-menu gone, another language) is
+    /// not found: its window closes.
+    #[test]
+    fn a_torn_off_window_of_a_path_gone_finds_nothing() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let mut found = true;
+        let texts = frames.run(Vec::new(), |ui| {
+            found = scoped(ui, &p, &path(&["World", "Weather"]), |ui| sample_menu(ui, &p, &mut None));
+        });
+        assert!(!found);
+        assert!(texts.is_empty(), "{:?}", texts.iter().map(|t| &t.source).collect::<Vec<_>>());
+    }
+
+    /// The entries of a torn-off window follow the bars' scale, as those of
+    /// the menu it came from.
+    #[test]
+    fn a_torn_off_window_follows_the_bars_scale() {
+        let p = crate::theme::Theme::default().palette();
+        // (the height of Noon's text, the distance to the row under it)
+        let sizes = |scale: f32| {
+            let mut frames = Frames::new();
+            crate::ui::bar_scale::set_ratio(&frames.ctx, scale);
+            let mut texts = Vec::new();
+            for _ in 0..4 {
+                texts = frames.run(Vec::new(), |ui| {
+                    scoped(ui, &p, &path(&["World", "Sun"]), |ui| sample_menu(ui, &p, &mut None));
+                });
+            }
+            let at = |name: &str| texts.iter().find(|t| t.source == name).expect("an entry").rect;
+            (at("Noon").height(), at("Midnight").center().y - at("Noon").center().y)
+        };
+        let (text, row) = sizes(1.0);
+        for scale in [0.75, 1.5, 2.0] {
+            let (scaled_text, scaled_row) = sizes(scale);
+            assert!(
+                (scaled_text / text - scale).abs() < 0.1,
+                "text {scaled_text} at {scale}, {text} at 1"
+            );
+            assert!((scaled_row / row - scale).abs() < 0.1, "row {scaled_row} at {scale}, {row} at 1");
+        }
+    }
+
+    /// A click on the tear-off row at the top of an opened sub-menu asks
+    /// for its window, with the menu's place and width, and closes the menu.
+    #[test]
+    fn the_tear_off_row_asks_for_a_window_and_closes_the_menu() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let mut open = false;
+        let mut run = |frames: &mut Frames, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                Floater::new("menu_host", "Host", egui::pos2(30.0, 100.0), egui::vec2(300.0, 260.0))
+                    .silent()
+                    .show(ui.ctx(), &p, &mut true, |ui| {
+                        let button = ui.button("Menu");
+                        open = dropdown(&button, &p, PopupCloseBehavior::CloseOnClick, |ui| {
+                            tearable(ui, |ui| sample_menu(ui, &p, &mut None));
+                        });
+                    });
+            })
+        };
+        let click = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        let button = texts.iter().find(|t| t.source == "Menu").expect("button").rect.center();
+        run(&mut frames, vec![egui::Event::PointerMoved(button)]);
+        run(&mut frames, vec![click(button, true)]);
+        run(&mut frames, vec![click(button, false)]);
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        let world = texts.iter().find(|t| t.source == "World").expect("World row").rect;
+        for _ in 0..30 {
+            texts = run(&mut frames, vec![egui::Event::PointerMoved(world.center())]);
+        }
+        let map = texts.iter().find(|t| t.source == "Map").expect("World opened").rect;
+        // the tear-off row sits just above the first entry
+        let tear = egui::pos2(map.center().x, map.top() - 7.0);
+        run(&mut frames, vec![egui::Event::PointerMoved(tear)]);
+        run(&mut frames, vec![click(tear, true)]);
+        run(&mut frames, vec![click(tear, false)]);
+        let request = take_tear_request(&frames.ctx).expect("a tear-off request");
+        assert_eq!(request.path, path(&["World"]));
+        assert!(request.rect.width() >= MIN_W, "{:?}", request.rect);
+        assert!(request.rect.bottom() <= map.top() + 0.5);
+        for _ in 0..3 {
+            run(&mut frames, Vec::new());
+        }
+        assert!(!open, "the menu stayed open");
+    }
+
+    /// In a tearable menu, the row of a sub-menu torn off raises its window
+    /// instead of opening it; the others still open with their tear-off row.
+    #[test]
+    fn the_row_of_a_torn_off_sub_menu_does_not_open_it() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        set_torn(&frames.ctx, vec![path(&["World"])]);
+        let mut texts = Vec::new();
+        let run = |frames: &mut Frames, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                Floater::new("menu_host", "Host", egui::pos2(30.0, 100.0), egui::vec2(300.0, 260.0))
+                    .silent()
+                    .show(ui.ctx(), &p, &mut true, |ui| {
+                        let button = ui.button("Menu");
+                        dropdown(&button, &p, PopupCloseBehavior::CloseOnClick, |ui| {
+                            tearable(ui, |ui| sample_menu(ui, &p, &mut None));
+                        });
+                    });
+            })
+        };
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        let button = texts.iter().find(|t| t.source == "Menu").expect("button").rect.center();
+        run(&mut frames, vec![egui::Event::PointerMoved(button)]);
+        for pressed in [true, false] {
+            run(
+                &mut frames,
+                vec![egui::Event::PointerButton {
+                    pos: button,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        // hovering World (torn off) shows nothing of its sub-menu
+        let world = texts.iter().find(|t| t.source == "World").expect("World row").rect.center();
+        for _ in 0..30 {
+            texts = run(&mut frames, vec![egui::Event::PointerMoved(world)]);
+        }
+        assert!(!texts.iter().any(|t| t.source == "Map"), "World opened");
+        // hovering Me opens it as usual
+        let me = texts.iter().find(|t| t.source == "Me").expect("Me row").rect.center();
+        for _ in 0..30 {
+            texts = run(&mut frames, vec![egui::Event::PointerMoved(me)]);
+        }
+        assert!(texts.iter().any(|t| t.source == "Profile"), "Me did not open");
     }
 
     #[test]

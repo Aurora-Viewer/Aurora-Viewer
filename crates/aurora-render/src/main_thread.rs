@@ -115,6 +115,11 @@ pub struct GpuInfo {
 }
 
 impl GpuInfo {
+    /// A discrete card with a known, small local heap.
+    pub fn small_discrete(&self) -> bool {
+        !self.integrated && self.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB)
+    }
+
     /// Both independently reported heaps, without counting a unified heap twice.
     pub fn memory_label(&self) -> String {
         gpu_memory_label(self.dedicated_mb, self.shared_mb, self.integrated, self.vram_mb)
@@ -337,6 +342,20 @@ impl AvatarWeather {
             None => body || o.flags & RIGGED != 0,
         }
     }
+
+    fn blend_class(&self, material: BlendMaterial, palettes: usize, needs_weather: bool) -> BlendClass {
+        use BlendMaterial::{Palette, Static};
+        // The draw always chooses the full shader for a weather run.
+        // Do not request extra pipelines for those faces, even in Split.
+        if needs_weather {
+            return BlendClass::Full;
+        }
+        match material {
+            Static(class) => class,
+            Palette(class, slot) if usize::from(slot) < palettes && self.marks.get(usize::from(slot)) == Some(&[false; 2]) => class,
+            _ => BlendClass::Full,
+        }
+    }
 }
 
 /// Handles of the scene's buffers (reference counted: no GPU work).
@@ -373,6 +392,8 @@ fn scene_gpu(
         textures: textures.bind_group.clone(),
         vertices: geometry.vertex_buffer.clone(),
         skin: geometry.skin_buffer.clone(),
+        skin_installed: geometry.skin_slots.installed(),
+        skin_slots: geometry.skin_slots.faces.clone(),
         indices: geometry.index_buffer.clone(),
     }
 }
@@ -486,6 +507,8 @@ pub struct Renderer {
     last_view: Mat4,
     /// Pixel to read the depth of in the next frame, and the last answer.
     hover_request: Option<(u32, u32)>,
+    /// The pixel last asked.
+    hover_asked: Option<(u32, u32)>,
     hover_latest: Option<Vec3>,
     /// The camera and the far terrain last drawn (`past_real_terrain`).
     far_pick: Option<(Vec3, crate::far_terrain::FarFrame)>,
@@ -507,6 +530,11 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// When unused targets were returned and when growth may resume.
+    /// The latter is also the cutoff for the tickets that can try early.
+    released_for_uploads: Option<(Instant, Instant)>,
+    /// Last measured order, across calls with multiple completed frames.
+    last_blend: BlendDraw,
     /// The GPU times the frames applied brought since the last call
     /// returned: two may be applied in one call (a photo's), and none is
     /// lost nor given twice.
@@ -518,6 +546,8 @@ pub struct Renderer {
     probe_slots_seen: u32,
     /// `RenderStats::probe_set` of that frame.
     probe_set_seen: u32,
+    /// First sky face skipped before the packet could be sent.
+    pending_sky_start: bool,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -1045,10 +1075,10 @@ impl Renderer {
         let slots = crate::textures::slot_capacity(std::env::var("AURORA_TEXTURE_SLOTS").ok().as_deref());
         let mut textures = TextureTable::new_with_integrated(&device, &mut writes, slots, max_textures, 8, info.integrated);
         // (an integrated card takes its textures from the memory of the PC)
-        if !info.integrated && info.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB) {
+        if info.small_discrete() {
             textures.start_small();
         }
-        let geometry = GeometryArena::open(&device);
+        let mut geometry = GeometryArena::open(&device);
         let records = RecordStore::new(&device);
         let hair = crate::hair_pose::Pool::new(&device);
         let cull = CullTables::new(&device);
@@ -1062,7 +1092,7 @@ impl Renderer {
         let mappable_mb = crate::vram::mappable_mb(&adapter);
         let pool_size =
             crate::upload::PoolSize::choose_for(info.integrated, crate::vram::unified_memory(&adapter), info.vram_mb, mappable_mb);
-        let uploads = UploadQueue::for_device(&device, pool_size);
+        let mut uploads = UploadQueue::for_device(&device, pool_size);
         log::info!(
             "staging pool: {} MB in {}, largest region {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
@@ -1071,6 +1101,8 @@ impl Renderer {
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
         );
         let gpu_cull = GpuCull::supported(&device);
+        let prepare_skin = gpu_cull && crate::renderer::skin_slots_supported(&ainfo, &device);
+        geometry.skin_slots.source = uploads.configure_skin_slots(crate::SkinSlotWeights::configure(prepare_skin));
         log::info!(
             "draw lists: {}",
             if gpu_cull {
@@ -1105,16 +1137,16 @@ impl Renderer {
             demo_renderer,
         )
         .map(|frame| (frame, queue.clone()));
-        // The six single texels are allocated in order, followed by a
-        // 256x256 ramp. If any allocation failed, the last single texel
-        // is missing or occupied by that ramp. Don't trust the reserved
-        // alpha values in a partially populated table, even before replay.
-        let missing_defaults = textures.size_of(crate::textures::MISSING) != Some((1, 1));
+        // The reserved slots are allocated in order. A failed allocation
+        // returns its slot for reuse. Only the last one (MATTE, after the
+        // terrain ramp) proves the table was complete before any replay.
+        let missing_defaults = textures.size_of(crate::textures::MATTE) != Some((1, 1));
         let backend = Backend::new(BackendInit {
             vr: vr.clone(),
             lost_fixed_alpha: Arc::new(missing_defaults.into()),
             gpu_frames: gpu_frames.clone(),
             small_mappable: mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB),
+            thin_budget: info.small_discrete().then(|| video_memory.ahead_budget(info.vram_mb.unwrap_or(0))),
             device: device.clone(),
             queue,
             surface: Some(Arc::new(surface)),
@@ -1233,6 +1265,7 @@ impl Renderer {
             last_inv_vp: Mat4::IDENTITY,
             last_view: Mat4::IDENTITY,
             hover_request: None,
+            hover_asked: None,
             hover_latest: None,
             far_pick: None,
             pick_requests: Vec::new(),
@@ -1244,11 +1277,14 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            released_for_uploads: None,
+            last_blend: BlendDraw::Unmeasured,
             gpu_new: Default::default(),
             gpu_outside: None,
             returned: 0,
             probe_slots_seen: 0,
             probe_set_seen: 0,
+            pending_sky_start: false,
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1332,6 +1368,22 @@ impl Renderer {
         device.create_buffer(&Self::skin_bind_desc(count))
     }
 
+    /// A growing crowd can require a second buffer while the first
+    /// is still in use. On small cards split each doubling above 16 MiB
+    /// into four growth steps. This leaves room for more uploads without
+    /// doubling a 16 MiB allocation for the first joint past its end.
+    fn skin_bind_ceiling(count: usize, small: bool) -> u64 {
+        let bytes = std::mem::size_of::<SkinBind>() as u64;
+        let needed = (count as u64).saturating_mul(bytes);
+        if !small || needed <= 16 << 20 {
+            return u64::MAX;
+        }
+        let Some(next) = needed.checked_next_power_of_two() else {
+            return u64::MAX;
+        };
+        needed.next_multiple_of(next / 8)
+    }
+
     fn skin_bind_desc(count: usize) -> wgpu::BufferDescriptor<'static> {
         wgpu::BufferDescriptor {
             label: Some("skin binds"),
@@ -1353,12 +1405,13 @@ impl Renderer {
         let bytes = std::mem::size_of_val(binds) as u64;
         self.binds_short = false;
         if bytes > self.skin_bind_buffer.size()
-            && crate::gpu_alloc::grow_upload_buffer(
+            && crate::gpu_alloc::grow_upload_buffer_to(
                 &self.device,
                 &mut self.skin_bind_buffer,
                 &mut self.skin_bind_backoff,
                 "skin binds",
                 bytes,
+                Self::skin_bind_ceiling(binds.len(), self.info.small_discrete()),
             )
         {
             self.bind_generation += 1;
@@ -1457,6 +1510,14 @@ impl Renderer {
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
         self.last_stats.traced
+    }
+
+    /// Tickets issued from the refusal until growth can resume
+    /// can use the space given back by the render thread. A new refusal
+    /// or the end of the grace period closes that opportunity.
+    pub fn upload_retry_window(&self, now: Instant) -> Option<(Instant, Instant)> {
+        let released = self.released_for_uploads?;
+        crate::shade_once::Reservation::retry_window(released, now, crate::gpu_alloc::full_since)
     }
 
     /// The frames come back so far: the same number twice means that
@@ -1670,6 +1731,12 @@ impl Renderer {
             return None;
         };
         self.stalled.then(|| owner.held_for()).flatten()
+    }
+
+    /// Whether the last frame handed over was dropped, the render thread still
+    /// holding the one before.
+    pub fn frame_dropped(&self) -> bool {
+        self.stalled
     }
 
     /// [`Renderer::stalled_for`] less the render thread's setup during the
@@ -2122,7 +2189,39 @@ impl Renderer {
         }
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        // A capture can finish two frames in one call. Log each order
+        // before combining the submissions delivered to the profiler.
+        let draw = r.stats.blend_draw;
+        if crate::renderer::profile() && draw != BlendDraw::Unmeasured && draw != self.last_blend {
+            self.last_blend = draw;
+            log::info!("blend draw changed to {:?}", draw);
+        }
+        if self.fresh {
+            r.stats.blend_draw.include(self.last_stats.blend_draw);
+        }
         self.last_stats = r.stats;
+        // The render thread reports the release through the grace
+        // period. Act on it only once. Never move the cutoff forward
+        // to include tickets from retries.
+        if let Some(released) = r.released_for_uploads
+            && self.released_for_uploads.is_none_or(|(last, _)| last < released)
+        {
+            let now = Instant::now();
+            let due = released + crate::gpu_alloc::Backoff::FIRST;
+            let ready = if now < due && self.geometry.targets_returned(now, released) {
+                now
+            } else {
+                due
+            };
+            self.released_for_uploads = Some((released, ready));
+            if crate::renderer::profile() {
+                log::info!(
+                    "shade once: mesh retry after target release, seen_ms={} ready_ms={}",
+                    now.saturating_duration_since(released).as_millis(),
+                    ready.saturating_duration_since(released).as_millis()
+                );
+            }
+        }
         self.gpu_new.merge(&r.stats.gpu_new);
         if let Some(outside) = &r.stats.gpu_outside {
             self.gpu_outside.get_or_insert_default().merge(outside);
@@ -2210,6 +2309,12 @@ impl Renderer {
         update: &mut dyn FnMut(&mut Self),
     ) -> RenderStats {
         self.render_output(params, lists, ui, None, update)
+    }
+
+    /// How many frames were built: one asked while the card still has the frame
+    /// before is not, and this stays.
+    pub fn frames_built(&self) -> u64 {
+        self.frames
     }
 
     /// A window of the interface outside the viewer's (outside.rs): a
@@ -2364,7 +2469,9 @@ impl Renderer {
                 ..Default::default()
             };
         }
-        if !self.failed && !self.render_thread_free() {
+        let held = !self.failed && !self.render_thread_free();
+        carry_sky_start(&mut self.pending_sky_start, &mut params.probes.capture, held);
+        if held {
             // the GPU still has the frame before: this one is not built,
             // the caller goes on (input, network, the stall notice)
             if let Some(ui) = ui.as_mut() {
@@ -2453,7 +2560,7 @@ impl Renderer {
         spent
             .lists
             .blend_coverage
-            .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
+            .extend(rigged.iter().map(|cmd| self.records.packet_coverage(cmd.record)));
         spent.lists.blend_weather.clear();
         if self.avatar_weather.marks().any() {
             let (faces, objects) = (&self.records.faces, &self.cull.objects);
@@ -2466,13 +2573,22 @@ impl Renderer {
             };
             spent.lists.blend_weather.extend(lists.blend.iter().map(shows));
         }
-        if lists.split_materials() && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
+        let exact = lists.blend_depth_mode == crate::types::RiggedBlendDepth::Exact;
+        if (lists.split_materials() || exact) && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
             let (slots, _) = self.records.gpu_slots();
-            spent.lists.blend_color_only.extend(
-                rigged.iter().map(|cmd| {
-                    (cmd.record as usize) < slots && self.records.get(cmd.record).is_some_and(|record| record.blend_color_only())
-                }),
-            );
+            let palettes = (self.palette_buffer.size() / (64 * u64::from(crate::types::PALETTE_STRIDE))) as usize;
+            let weather = &spent.lists.blend_weather;
+            spent.lists.blend_materials.extend(lists.blend.iter().enumerate().map(|(i, cmd)| {
+                let (material, texture) = self.records.packet_material(cmd.record);
+                let class = self
+                    .avatar_weather
+                    .blend_class(material, palettes, weather.get(i).copied().unwrap_or(false));
+                if class != BlendClass::Full && (cmd.record as usize) < slots && self.textures.ready_for_blend(texture) {
+                    class
+                } else {
+                    BlendClass::Full
+                }
+            }));
         }
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
@@ -2481,7 +2597,8 @@ impl Renderer {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
             // back for it, the next face can be asked at once
-            Some(s) if s.cube.is_some() => {
+            // (and so is a frame of a photo's sum before its last)
+            Some(s) if s.cube.is_some() || s.more => {
                 self.snapshot_request = None;
                 Some(crate::packet::Capture::Snapshot(s))
             }
@@ -2503,6 +2620,7 @@ impl Renderer {
                         huds: film.huds,
                         photo: (width, height),
                         cube: None,
+                        more: false,
                         id: 0,
                         preview: false,
                     });
@@ -2528,6 +2646,8 @@ impl Renderer {
         // the next frame gathered takes it, a moved world origin included.
         // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
         let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
+        let of_a_point = matches!(params.lens.map(|what| what.step), Some(crate::LensStep::Point(_)));
+        let whole_poses = params.strobe.is_some_and(|what| what.step.compared());
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2568,6 +2688,7 @@ impl Renderer {
                 rt_far,
                 rt_shifted,
                 crate::rt_shadows::posed_ceiling(&self.device.limits()),
+                whole_poses,
                 &mut self.rt_poses,
                 &mut faces,
             );
@@ -2626,7 +2747,7 @@ impl Renderer {
                 minimised: self.minimised,
             },
             settings: self.settings,
-            hover: self.hover_request.take(),
+            hover: hover_due(self.hover_request.take(), &mut self.hover_asked, of_a_point),
             picks: std::mem::take(&mut self.pick_requests),
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
@@ -2680,7 +2801,7 @@ impl Renderer {
                     Err(_) => gone = true,
                 }
                 // (nor a film's frame: its pixels come back with a later frame)
-                let cube_face = matches!(capture, Some(crate::packet::Capture::Snapshot(s)) if s.cube.is_some())
+                let cube_face = matches!(capture, Some(crate::packet::Capture::Snapshot(s)) if s.cube.is_some() || s.more)
                     || matches!(capture, Some(crate::packet::Capture::Film(..)));
                 if capture.is_some() && !cube_face && !gone {
                     // the capture is read right after this call; a GPU that
@@ -2778,6 +2899,18 @@ impl Renderer {
         stats.texture_page_bytes = main.texture_page_bytes;
         stats.geometry_bytes = main.geometry_bytes;
         stats.geometry_used = main.geometry_used;
+        if crate::renderer::profile() {
+            stats.skin_slots = self.geometry.skin_slot_counts().map(|uploads| {
+                let counted = &self.cull.last;
+                crate::SkinSlotCounts {
+                    sequence: counted.seq,
+                    draws: counted.skin_jobs,
+                    drawn_triangles: counted.skin_triangles,
+                    matrices: counted.skin_keys,
+                    ..uploads
+                }
+            });
+        }
         stats.records = main.records;
         stats.render_thread = main.render_thread;
         let ms = |d: Duration| d.as_secs_f32() * 1000.0;
@@ -3632,6 +3765,26 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
     })
 }
 
+/// Don't join the tail of one sky to the start of another. If the
+/// first packet was skipped, the next sky face starts the cycle for
+/// every view, even if the previous cycle's end was skipped too.
+pub(crate) fn carry_sky_start(pending: &mut bool, capture: &mut Option<ProbeCapture>, held: bool) {
+    if let Some(c) = capture
+        && c.slot == 0
+    {
+        c.first |= *pending;
+        *pending = held && c.first;
+    }
+}
+
+/// The pixel whose depth the frame is asked. A frame seen from a point of a lens is a
+/// hair beside the view: it is not asked for a pointer at rest again, whose answer would
+/// go to and fro, and the focus on it with it.
+fn hover_due(asked: Option<(u32, u32)>, last: &mut Option<(u32, u32)>, of_a_point: bool) -> Option<(u32, u32)> {
+    let again = std::mem::replace(last, asked) == asked;
+    asked.filter(|_| !(of_a_point && again))
+}
+
 /// The teleport's cut for the frame about to be sent, taken from `pending`:
 /// kept past a frame that draws no scene (`FrameParams::scene_paused`), whose
 /// picture is not the new place's, so the local exposure starts from the
@@ -3657,6 +3810,23 @@ fn memory_said(last: &RenderStats) -> RenderStats {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_crowd_can_use_a_smaller_joint_table_without_removing_a_joint() {
+        let first = (16 << 20) / std::mem::size_of::<SkinBind>();
+        assert_eq!(Renderer::skin_bind_ceiling(first, true), u64::MAX);
+        for n in [first + 1, 240_004, 250_071, 262_144] {
+            assert_eq!(Renderer::skin_bind_ceiling(n, true), 20 << 20);
+            assert_eq!(Renderer::skin_bind_ceiling(n, false), u64::MAX);
+        }
+        assert_eq!(Renderer::skin_bind_ceiling(262_145, true), 24 << 20);
+        for n in [300_000, 360_123, 419_431, 520_042, 800_034, 950_000] {
+            let needed = (n * std::mem::size_of::<SkinBind>()) as u64;
+            let cap = Renderer::skin_bind_ceiling(n, true);
+            assert!((needed..=needed + needed / 4).contains(&cap));
+            assert!(cap.is_multiple_of(4 << 20));
+        }
+    }
+
     /// A frame not built while the GPU stalls said that ray tracing was
     /// aside, but not that the world had no room either.
     #[test]
@@ -3675,6 +3845,20 @@ mod tests {
             assert_eq!(said(&kept), said(&last));
             assert_eq!(kept.gpu_ms, None, "no new measure");
         }
+    }
+
+    #[test]
+    fn a_pointer_at_rest_is_not_asked_of_the_points_of_a_lens() {
+        let mut last = None;
+        let mut due = |asked, point| hover_due(asked, &mut last, point);
+        // a window's frame reads it, at rest too: what is under it may move
+        assert_eq!(due(Some((5, 5)), false), Some((5, 5)));
+        assert_eq!(due(Some((5, 5)), false), Some((5, 5)));
+        assert_eq!(due(Some((5, 5)), true), None);
+        assert_eq!(due(Some((9, 5)), true), Some((9, 5)), "it moved");
+        assert_eq!(due(Some((9, 5)), true), None);
+        assert_eq!(due(None, true), None);
+        assert_eq!(due(Some((9, 5)), true), Some((9, 5)), "it comes back");
     }
 
     #[test]
@@ -3743,6 +3927,18 @@ mod tests {
         weather.write(&mats, water, water + 1);
         let snowy = AvatarMarks { water: false, snow: true };
         assert_eq!(weather.marks(), snowy, "another slot still carries snow");
+        use BlendClass::*;
+        use BlendMaterial::{Palette, Static};
+        assert_eq!(weather.blend_class(BlendMaterial::Full, 3, false), Full);
+        for class in [Diffuse, Pbr, Legacy] {
+            assert_eq!(weather.blend_class(Static(class), 0, false), class);
+            assert_eq!(weather.blend_class(Palette(class, 0), 3, false), Full, "snow on this palette");
+            assert_eq!(weather.blend_class(Palette(class, 1), 3, false), class);
+            assert_eq!(weather.blend_class(Palette(class, 1), 1, false), Full, "short buffer");
+            assert_eq!(weather.blend_class(Palette(class, 3), 4, false), Full, "untracked palette");
+            assert_eq!(weather.blend_class(Static(class), 0, true), Full, "weather run");
+            assert_eq!(weather.blend_class(Palette(class, 1), 3, true), Full, "weather run");
+        }
         weather.write(&mats, snow, snow + 1);
         assert_eq!(weather.marks(), AvatarMarks::DRY);
         mats[water][3][3] = AVATAR_SNOW_MARK;
@@ -3772,6 +3968,10 @@ mod tests {
             weather.shows(&object(RIGGED, 0, 0)) && weather.shows(&object(AVATAR, 0, 0)),
             "not known yet"
         );
+        for class in [Diffuse, Pbr, Legacy] {
+            assert_eq!(weather.blend_class(Palette(class, 1), 3, false), Full);
+            assert_eq!(weather.blend_class(Palette(class, 0), 3, false), class);
+        }
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.

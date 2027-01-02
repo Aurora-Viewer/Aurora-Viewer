@@ -43,6 +43,12 @@
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class1/deferred/shadowV.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] llrender/llrendertarget.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -2638,6 +2644,44 @@ fn vs_land_overlay(in: VsIn) -> VsOut {
     return out;
 }
 
+// The dry vertex has a spare flat waterline varying. A positive w
+// carries a constant linear colour. For a texture, a negative w carries
+// the glTF linear factor and zero leaves the usual sRGB face tint.
+fn diffuse_tint(rec: DrawRecord) -> vec4<f32> {
+    if ((rec.flags.x & FLAG_PBR) != 0u) {
+        return vec4<f32>(rec.base_color.rgb, select(-1.0, 1.0, rec.tex.x == 0u));
+    }
+    if (rec.tex.x == 0u) {
+        return vec4<f32>(srgb_to_linear(rec.base_color.rgb), 1.0);
+    }
+    return vec4<f32>(0.0);
+}
+
+// Rigged attachments with plain texture coordinates have no terrain
+// normals, lip morph, planar projection or texture animation. Both
+// the thin pass and dry diffuse blending need the same placed vertex.
+const SIMPLE_RIG: u32 = FLAG_SKINNED | FLAG_ANCHORED;
+const DEPTH_DEFORM: u32 = FLAG_LIP_SYNC | FLAG_TERRAIN;
+const COMPLEX_POSE: u32 = DEPTH_DEFORM | FLAG_TEX_ANIM | FLAG_PLANAR;
+
+fn plain_rig(flags: u32) -> bool {
+    return (flags & (SIMPLE_RIG | COMPLEX_POSE)) == SIMPLE_RIG;
+}
+
+struct RigVertex {
+    clip: vec4<f32>,
+    eye: vec3<f32>,
+    normal: vec3<f32>,
+};
+
+fn rig_vertex(in: VsIn, rec: DrawRecord) -> RigVertex {
+    let skin = skin_matrix(rec, in.joints, in.weights, true);
+    let model = from_eye(palettes[rec.flags.y + SKELETON_ANCHOR], frame.eye.xyz) * skin;
+    let rest = vec4<f32>(in.pos + vec3<f32>(0.0), 1.0);
+    let ep = eye_vertex(rec, in, model, rest);
+    return RigVertex(eye_clip(rec, in, model, ep), ep.xyz, eye_normal(rec, in, model, in.normal.xyz + vec3<f32>(0.0)));
+}
+
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     let rec = records[in.instance];
@@ -2646,6 +2690,18 @@ fn vs_main(in: VsIn) -> VsOut {
         var none: VsOut;
         none.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
         return none;
+    }
+    if (BLEND_DIFFUSE && plain_rig(rec.flags.x)) {
+        let v = rig_vertex(in, rec);
+        var posed: VsOut;
+        posed.clip = v.clip;
+        posed.world_pos = v.eye + frame.eye.xyz;
+        posed.normal = v.normal;
+        posed.uv = te_uv(in.uv, rec);
+        posed.record = in.instance;
+        posed.waterline = diffuse_tint(rec);
+        posed.view_depth = distance(v.eye, frame.camera_pos.xyz - frame.eye.xyz);
+        return posed;
     }
     let model = eye_model(rec, in);
     // Share one sparse morph walk with the normal, wet memory and snow.
@@ -2658,6 +2714,15 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = wp.xyz;
     out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
+    // Only the dry diffuse blend pipelines use this module for the
+    // vertex stage. No map frame, snow or wetness is read there.
+    if (BLEND_DIFFUSE) {
+        out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+        out.record = in.instance;
+        out.waterline = diffuse_tint(rec);
+        out.view_depth = distance(ep.xyz, frame.camera_pos.xyz - frame.eye.xyz);
+        return out;
+    }
     // enhanced water on avatars: the water line around it and its wet
     // memory (avatar_water: the entry after the snow's block)
     let water = avatar_water(rec);
@@ -2790,9 +2855,62 @@ fn fs_hud(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     return vec4<f32>(rgb, select(1.0, mat.color.a, blended));
 }
 
+// Position and motion do not need texture coordinates. Planar or
+// animated faces can take these paths too. Keep their flags and the
+// animation rate for normal_composition. As in vs_thin, spell out
+// the known bits at each call so the unused vertex work can drop out.
+const DEPTH_STATIC_EXCLUDE: u32 = SIMPLE_RIG | DEPTH_DEFORM | FLAG_ALPHA_BLEND;
+
+struct DepthVertex {
+    clip: vec4<f32>,
+    normal: vec3<f32>,
+    rest: vec4<f32>,
+    ep: vec4<f32>,
+};
+
+// Neither terrain normals nor lip deltas apply here. Keep the zero
+// additions and the order of the prepass and scene position math.
+fn depth_vertex(in: VsIn, pose: DrawRecord) -> DepthVertex {
+    let model = eye_model(pose, in);
+    let rest = vec4<f32>(in.pos + vec3<f32>(0.0), 1.0);
+    let ep = eye_vertex(pose, in, model, rest);
+    let clip = eye_clip(pose, in, model, ep);
+    let normal = eye_normal(pose, in, model, in.normal.xyz + vec3<f32>(0.0));
+    return DepthVertex(clip, normal, rest, ep);
+}
+
+// Only an anchored skin or a static object without sheet_lead gets
+// here. The former uses its skin data instead of a model matrix.
+fn depth_pose(slot: u32, flags: vec4<u32>) -> DrawRecord {
+    var pose: DrawRecord;
+    pose.flags = flags;
+    if ((flags.x & SIMPLE_RIG) == SIMPLE_RIG) {
+        pose.identity.z = records[slot].identity.z;
+        pose.hair = records[slot].hair;
+    } else {
+        pose.model = records[slot].model;
+    }
+    pose.anim.w = records[slot].anim.w;
+    return pose;
+}
+
+fn plain_depth(in: VsIn, flags: vec4<u32>) -> DepthOut {
+    let pose = depth_pose(in.instance, flags);
+    let v = depth_vertex(in, pose);
+    return DepthOut(v.clip, v.ep.xyz + frame.eye.xyz, in.instance);
+}
+
 // Depth prepass (opaque geometry and terrain): position only.
 @vertex
 fn vs_depth(in: VsIn) -> DepthOut {
+    let flags = records[in.instance].flags;
+    if ((flags.x & (SIMPLE_RIG | DEPTH_DEFORM)) == SIMPLE_RIG) {
+        let bits = (flags.x & ~DEPTH_DEFORM) | SIMPLE_RIG;
+        return plain_depth(in, vec4<u32>(bits, flags.yzw));
+    }
+    if ((flags.x & DEPTH_STATIC_EXCLUDE) == 0u) {
+        return plain_depth(in, vec4<u32>(flags.x & ~DEPTH_STATIC_EXCLUDE, flags.yzw));
+    }
     let rec = records[in.instance];
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
@@ -2801,6 +2919,24 @@ fn vs_depth(in: VsIn) -> DepthOut {
     var out: DepthOut;
     out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
+    out.record = in.instance;
+    return out;
+}
+
+// Use the same position and texture animation at a cutout edge as in
+// vs_main. The depth of a rigged face uses the base alpha without
+// lighting, normals or motion (LAYER_BEHIND is zero).
+@vertex
+fn vs_coverage(in: VsIn) -> VsOut {
+    let rec = records[in.instance];
+    let model = eye_model(rec, in);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = eye_vertex(rec, in, model, rest);
+    var out: VsOut;
+    out.clip = eye_clip(rec, in, model, ep);
+    out.world_pos = ep.xyz + frame.eye.xyz;
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     return out;
 }
@@ -2861,8 +2997,23 @@ fn normal_composition(rec: DrawRecord) -> f32 {
     return select(0.0, NORMAL_COMPOSITION, animated);
 }
 
+fn plain_depth_normal(in: VsIn, flags: vec4<u32>) -> DepthNormalOut {
+    let pose = depth_pose(in.instance, flags);
+    let v = depth_vertex(in, pose);
+    let motion = motion_clips(pose, in, v.rest, v.ep);
+    return DepthNormalOut(v.clip, v.normal, motion[0], motion[1], normal_composition(pose));
+}
+
 @vertex
 fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
+    let flags = records[in.instance].flags;
+    if ((flags.x & (SIMPLE_RIG | DEPTH_DEFORM)) == SIMPLE_RIG) {
+        let bits = (flags.x & ~DEPTH_DEFORM) | SIMPLE_RIG;
+        return plain_depth_normal(in, vec4<u32>(bits, flags.yzw));
+    }
+    if ((flags.x & DEPTH_STATIC_EXCLUDE) == 0u) {
+        return plain_depth_normal(in, vec4<u32>(flags.x & ~DEPTH_STATIC_EXCLUDE, flags.yzw));
+    }
     let rec = records[in.instance];
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
@@ -3147,9 +3298,8 @@ fn water_clip_camera_under() -> bool {
 // Whether `world_pos` is on the camera's side (above) of the water for the
 // split.
 fn water_clip_above(world_pos: vec3<f32>) -> bool {
-    var above = world_pos.z >= water_clip_level(world_pos);
-    // and where the water is drawn at its pixel, by that surface itself
-    // (water_drawn_over): the waves worked out again here leave out the
+    // The drawn water takes precedence. Reconstruct the waves only where
+    // that depth is missing. The waves worked out again here leave out the
     // chop's sway, and far off the water's mesh is straight across cells
     // metres wide, so a face just under the waves by them could stand in
     // front of the water as drawn, drawn before it with no fog and kept by
@@ -3157,9 +3307,9 @@ fn water_clip_above(world_pos: vec3<f32>) -> bool {
     // the waves at a grazing view (the human, 2026-12-01)
     let drawn = water_drawn_over(world_pos);
     if (drawn >= 0) {
-        above = drawn == 0;
+        return drawn == 0;
     }
-    return above;
+    return world_pos.z >= water_clip_level(world_pos);
 }
 
 fn water_clip(world_pos: vec3<f32>) {
@@ -3294,12 +3444,12 @@ fn depth_contact(record: u32, uv: vec2<f32>, world_pos: vec3<f32>) -> f32 {
         return 1.0;
     }
     portal_clip(rec, world_pos);
-    water_clip(world_pos);
     var alpha = sample_tex(rec.tex.x, uv).a * rec.base_color.a;
     if (TRACE_RECEIVER_PASS) { alpha = receiver_coverage(rec, uv, alpha); }
     if (alpha < DEPTH_CONTACT_ALPHA) {
         discard;
     }
+    water_clip(world_pos);
     return alpha;
 }
 
@@ -3473,10 +3623,10 @@ fn fs_depth_opaque(in: VsOut, @builtin(front_facing) front: bool) {
     let rec = records[in.record];
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     portal_clip(rec, in.world_pos);
-    water_clip(in.world_pos);
     if (sample_tex(rec.tex.x, in.uv).a * rec.base_color.a < 0.95) {
         discard;
     }
+    water_clip(in.world_pos);
 }
 
 struct Material {
@@ -4459,7 +4609,78 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     return m;
 }
 
+// Keep the derivatives in their original place, before a layer can
+// discard a texel. The lighting only needs the result if screen_ao
+// will actually use it.
+var<private> diffuse_dx: vec3<f32>;
+var<private> diffuse_dy: vec3<f32>;
+var<private> pending_ao: bool = false;
+
+fn diffuse_ao_gradients(p: vec3<f32>) {
+    if (SCREEN_PATH && frame_misc().x >= 0.5 && frame_misc().x <= 1.5 && !in_reflection_pass()) {
+        diffuse_dx = dpdx(p);
+        diffuse_dy = dpdy(p);
+        pending_ao = true;
+    }
+}
+
+fn diffuse_shadow_surface(clip: vec4<f32>, p: vec3<f32>, normal: vec3<f32>, n: vec3<f32>, covered: bool) {
+    // When the direct sun is behind the surface, shade_material omits
+    // the shadow lookup. The water, studio lights and debug views can
+    // still ask for its plane, independently of the direct sunlight.
+    let auxiliary = (DEBUG_PATH && covered) || (SOFTBOX_PATH && covered) || (WATER_FX_PATH && covered);
+    let away = is_classic_sky() && light_skip() && dot(n, frame.sun_dir.xyz) <= 0.0;
+    set_shadow_surface_for(clip, p, normal, auxiliary || (covered && !away));
+}
+
+// Leave the diffuse texel in sRGB until shade_material. Rejected
+// fragments need neither colour conversion nor lighting.
+fn diffuse_material(in: VsOut, front: bool) -> Material {
+    let rec = records[in.record];
+    var m: Material;
+    // An untiled glass pane often has only a face tint. Slot zero is
+    // the reserved white texel, including its alpha (textures::WHITE).
+    m.color = rec.base_color;
+    if (rec.tex.x != 0u) {
+        let texel = sample_tex(rec.tex.x, in.uv);
+        let tinted = texel * rec.base_color;
+        m.color = vec4<f32>(select(tinted.rgb, texel.rgb, in.waterline.w < 0.0), tinted.a);
+    }
+    blend_raw_alpha = m.color.a;
+    let n = normalize(in.normal);
+    m.n = select(-n, n, front);
+    m.geo_n = m.n;
+    // Take all derivatives before discard. The other half needs no
+    // receiver plane and can bypass its construction.
+    let other_half = BLEND_SPLIT != 0u && (BLEND_SPLIT == 1u) != (m.color.a >= 0.5);
+    diffuse_shadow_surface(in.clip, in.world_pos, in.normal, m.n, !other_half);
+    // The packet excludes clipped faces, rez effects and loading textures.
+    diffuse_ao_gradients(in.world_pos);
+    m.emissive = rec.emissive.rgb;
+    // Under a sky with probe ambiance even a legacy surface takes the
+    // metallic-roughness highlights from local lights.
+    if (!is_classic_sky()) {
+        m.ao = 1.0;
+        m.metallic = clamp(rec.params.y, 0.0, 1.0);
+        m.roughness = clamp(rec.params.z, 0.03, 1.0);
+        m.own_roughness = m.roughness;
+        if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
+            m.roughness = specular_aa_roughness(m.roughness, normal_variance(m.n));
+        }
+    }
+    // Split on the unfaded coverage, as in fs_blend. Do this after
+    // normal_variance so even texels in the other half give derivatives.
+    if (other_half) {
+        discard;
+    }
+    m.color.a *= edge_alpha(in.record);
+    return m;
+}
+
 fn eval_material(in: VsOut, front: bool) -> Material {
+    if (BLEND_DIFFUSE) {
+        return diffuse_material(in, front);
+    }
     // Each effect returns the material it is given where no palette carries
     // its mark: a scene with one alone is not drawn with the other's code.
     // snow_glint starts at zero for each fragment.
@@ -4478,6 +4699,18 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
 }
 
+// Fragment override for dry Exact and sorted colour draws. Zero keeps all
+// record tests. FLAG_PBR (legacy.w >= 0) and FLAG_LEGACY_MAT are exclusive,
+// blended, without terrain, portals, emissive masks or rez effects.
+// Keep the original vertex shader, map transforms, TBN and coverage.
+override BLEND_CLASS: u32 = 0u;
+
+fn blend_class() -> u32 {
+    // Wet Split must still fold as generic even before the backend
+    // supplies the default value of the override.
+    return select(0u, BLEND_CLASS, FOLD_AVATAR_NO_WATER && FOLD_AVATAR_NO_SNOW);
+}
+
 // The roughness a face's traced reflection is chosen by, widened by the grain
 // of its normal map (`eval_material_base` says why). `across`, `down`: the
 // map's coordinates from a pixel to the next.
@@ -4493,11 +4726,18 @@ fn grain_roughness(rec: DrawRecord, roughness: f32, uv: vec2<f32>, across: vec2<
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
     set_shadow_surface(in.clip, in.world_pos, in.normal);
-    portal_clip(records[in.record], in.world_pos);
-    rez_fw = fwidth(in.world_pos);
+    let kind = blend_class();
+    if (kind == 0u) {
+        portal_clip(records[in.record], in.world_pos);
+        rez_fw = fwidth(in.world_pos);
+    }
     let rec = records[in.record];
     var m: Material;
-    let base_s = sample_tex(rec.tex.x, in.uv);
+    var base_s = vec4<f32>(1.0);
+    if (kind == 0u || rec.tex.x != 0u) {
+        base_s = sample_tex(rec.tex.x, in.uv);
+    }
+    blend_raw_alpha = base_s.a * rec.base_color.a;
     // each map with its own transform (legacy and PBR materials). A map the
     // face does not have is the one texel of its reserved texture
     // (textures.rs: WHITE 0, and FLAT_NORMAL 1, which nothing below uses
@@ -4523,7 +4763,14 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     if (!front) {
         n = -n;
     }
-    if ((rec.flags.x & FLAG_PBR) != 0u) {
+    let pbr = select((rec.flags.x & FLAG_PBR) != 0u, kind == FLAG_PBR, kind != 0u);
+    let legacy = select((rec.flags.x & FLAG_LEGACY_MAT) != 0u, kind == FLAG_LEGACY_MAT, kind != 0u);
+    if (kind != 0u) {
+        // Exact dry classes need only alpha until after the list's depth
+        // cut. Keep the unconverted texel for shade_material. Sample every
+        // real map here with its own UV and the original implicit gradients.
+        m.color = vec4<f32>(base_s.rgb, base_s.a * rec.base_color.a);
+    } else if (pbr) {
         m.color = vec4<f32>(srgb_to_linear(base_s.rgb), base_s.a) * rec.base_color;
     } else {
         // SL multiplies texture and face color in sRGB, then linearizes
@@ -4537,34 +4784,53 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
             m.n = mapped;
         }
     }
-    m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
+    // Only the dry path keeps these exact normals until shade_material.
+    // Keep the gradients here, where all four fragments still have them.
+    if (FOLD_AVATAR_NO_WATER && FOLD_AVATAR_NO_SNOW) {
+        diffuse_ao_gradients(in.world_pos);
+    } else {
+        m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
+    }
     // glTF: G = roughness, B = metallic
     m.metallic = clamp(rec.params.y * mr_s.b, 0.0, 1.0);
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
     // a PBR face without a metallic-roughness map reads the white texture:
     // no occlusion. AURORA_PBR_OCCLUSION=0 (sky_ll.z = 0) leaves it out.
-    m.ao = select(1.0, mr_s.r, (rec.flags.x & FLAG_PBR) != 0u && frame_sky_ll().z > 0.5);
+    m.ao = select(1.0, mr_s.r, pbr && frame_sky_ll().z > 0.5);
     // TE glow is not emissive: it only feeds the glow pass (fs_glow)
-    m.emissive = rec.emissive.rgb * srgb_to_linear(em_s.rgb);
-    if (deferred_emissive_off() && !hud_pass && (rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR) {
+    m.emissive = rec.emissive.rgb;
+    if (kind == 0u || rec.tex.w != 0u) {
+        m.emissive *= srgb_to_linear(em_s.rgb);
+    }
+    if (kind == 0u && deferred_emissive_off() && !hud_pass && (rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR) {
         m.emissive = vec3<f32>(0.0);
     }
     m.legacy_spec = vec4<f32>(0.0);
     m.legacy_env = 0.0;
-    if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
+    if (legacy) {
         // LLMaterial as materialF.glsl: specular = specular map x specular
         // color, glossiness = exponent x normal map alpha, environment =
         // intensity x specular map alpha; lit with Blinn-Phong (legacy_light)
         // on a diffuse base
         let gloss = rec.legacy.z * select(nrm_s.a, 1.0, rec.tex.y == 1u);
-        m.legacy_spec = vec4<f32>(srgb_to_linear(mr_s.rgb) * rec.spec_color.rgb, gloss);
+        if (kind == FLAG_LEGACY_MAT) {
+            // The possible glare test uses gloss and environment only.
+            m.legacy_spec = vec4<f32>(mr_s.rgb, gloss);
+        } else {
+            m.legacy_spec = vec4<f32>(srgb_to_linear(mr_s.rgb) * rec.spec_color.rgb, gloss);
+        }
         m.legacy_env = rec.legacy.w * mr_s.a;
         m.metallic = 0.0;
         m.roughness = 1.0;
     }
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
-    let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    // Only the exponent of the whole draw can rule out gloss here.
+    // Individual normal-map alphas may vary within a derivative group.
+    var n_var = 0.0;
+    if (kind != FLAG_LEGACY_MAT || rec.legacy.z != 0.0) {
+        n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    }
     // The traced reflections' roughness. A normal map whose texels are no
     // larger than a pixel (a glitter finish, a pebbled leather, a fine
     // weave, seen from a few metres) gives each pixel a normal of its own:
@@ -4608,7 +4874,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
-        if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
+        if (legacy) {
             if (m.legacy_spec.a > 0.0) {
                 m.legacy_spec.a = specular_aa_gloss(m.legacy_spec.a, n_var);
             }
@@ -4617,7 +4883,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         }
     }
     m.unlit = 0.0;
-    if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
+    if (kind == 0u && (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {
         // "emissive mask": the texture alpha says how much of the face
         // shows its own color instead of the lit one (materialF.glsl
         // getEmissive, mixed in softenLightF.glsl), not an added light
@@ -4733,16 +4999,11 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
         return mix(col, base, unlit);
     }
     let r = reflect(-v, n);
-    // (and the traced probes' sight of the sky where no reflection probe
-    // gives the place's reflection, common.wgsl `screen_sky`)
-    let sky = sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * sky_scale * (0.35 + 0.65 * shadow) * screen_sky(frag);
-    // sampleReflectionProbesLegacy: glossy environment at the glossiness mip,
-    // legacy environment at the sharpest one
-    var gloss_sky = sky;
-    var env_sky = sky;
+    // The glossy and sharp lookups can each replace the reflected sky.
+    // Keep both validity checks, including when a probe misses.
+    var both: ProbePair;
     if (probes_on()) {
-        // (both in one walk of the probes)
-        let both = sample_probes_pair(
+        both = sample_probes_pair(
             probe_point(world_pos, n),
             frag,
             ProbeLookup(r, (1.0 - spec.a) * probe_max_lod(), false),
@@ -4751,17 +5012,17 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
             true,
             vec3<f32>(0.0),
         );
-        let g = both.a;
-        if (g.w > 0.0) {
-            gloss_sky = g.rgb * probe_pass_radiance();
-        }
-        if (env > 0.0) {
-            let e = both.b;
-            if (e.w > 0.0) {
-                env_sky = e.rgb * probe_pass_radiance();
-            }
-        }
     }
+    let glossy = both.a.w > 0.0;
+    let sharp = env > 0.0 && both.b.w > 0.0;
+    // The NaN diagnostic also checks the unused sharp lobe when env is zero.
+    let check = DEBUG_PATH && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u;
+    var sky = vec3<f32>(0.0);
+    if (!read_skip() || check || !glossy || (env > 0.0 && !sharp)) {
+        sky = sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * sky_scale * (0.35 + 0.65 * shadow) * screen_sky(frag);
+    }
+    var gloss_sky = select(sky, both.a.rgb * probe_pass_radiance(), glossy);
+    var env_sky = select(sky, both.b.rgb * probe_pass_radiance(), sharp);
     // and both take the mirror, the environment as fully glossy
     let gm = mirror_tap(world_pos, r, spec.a);
     gloss_sky = mix(gloss_sky, gm.rgb, gm.a);
@@ -4805,7 +5066,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
 // projector over it (the sun's highlight never glares). A glossy hair far
 // from any local light keeps leaving before the lighting (fs_blend).
 fn legacy_may_glare(rec: DrawRecord, m: Material, world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
-    if ((rec.flags.x & FLAG_LEGACY_MAT) == 0u || !legacy_glare_on()) {
+    if (blend_class() == FLAG_PBR || (rec.flags.x & FLAG_LEGACY_MAT) == 0u || !legacy_glare_on()) {
         return false;
     }
     if (m.legacy_env > 0.0) {
@@ -4882,23 +5143,25 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             }
         }
     }
-    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        let at = projector_at(i, world_pos, n, frag);
-        if (at.atten <= 0.0) {
-            continue;
-        }
-        spots.at += beam_counts(spots.at, at.beam);
-        if (spec.a > 0.0) {
-            let s = ll_spec(n, v, at.l, spec.a) * at.atten;
-            let sc = clamp(s * at.color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-            col += sc;
-            add_light_glare(sc, 1.0);
-        }
-        if (env > 0.0) {
-            let place = projector_image_at(i, world_pos, reflect(-v, n));
-            if (place.z > 0.0) {
-                let image = projector_specular(frame_projector(i).tex.x, place.xy, (1.0 - spec.a) * 0.6);
-                col += max(frame_light(i).color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
+    if (!FOLD_BLEND_POINTS) {
+        for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+            let at = projector_at(i, world_pos, n, frag);
+            if (at.atten <= 0.0) {
+                continue;
+            }
+            spots.at += beam_counts(spots.at, at.beam);
+            if (spec.a > 0.0) {
+                let s = ll_spec(n, v, at.l, spec.a) * at.atten;
+                let sc = clamp(s * at.color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+                col += sc;
+                add_light_glare(sc, 1.0);
+            }
+            if (env > 0.0) {
+                let place = projector_image_at(i, world_pos, reflect(-v, n));
+                if (place.z > 0.0) {
+                    let image = projector_specular(frame_projector(i).tex.x, place.xy, (1.0 - spec.a) * 0.6);
+                    col += max(frame_light(i).color_falloff.rgb, vec3<f32>(0.0)) / 3.25 * image.rgb * at.shadow * env;
+                }
             }
         }
     }
@@ -4968,11 +5231,13 @@ fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec
             }
         }
     }
-    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        let at = projector_at(i, world_pos, n, frag);
-        spots.at += beam_counts(spots.at, at.beam);
-        local += lamp_given(ll_diffuse_light(at, n, base));
-        add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
+    if (!FOLD_BLEND_POINTS) {
+        for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+            let at = projector_at(i, world_pos, n, frag);
+            spots.at += beam_counts(spots.at, at.beam);
+            local += lamp_given(ll_diffuse_light(at, n, base));
+            add_projector_highlight(&col, i, at, spec, env, n, v, world_pos);
+        }
     }
     lamps_taken *= ll_local_scale();
     return local * ll_local_scale() + col * ll_local_scale();
@@ -5123,6 +5388,9 @@ fn rez_fade_front(rec: DrawRecord, elapsed: f32) -> f32 {
 // Opacity of a derezzing face (drawn blended while it lasts: rez.rs): the
 // grid goes from the top down. 1 for every other face.
 fn rez_alpha(rec: DrawRecord, in: VsOut) -> f32 {
+    if (BLEND_DIFFUSE || blend_class() != 0u) {
+        return 1.0;
+    }
     if ((rec.rez.y & 0xffu) != REZ_DEREZ) {
         return 1.0;
     }
@@ -5158,6 +5426,9 @@ fn rez_height(rec: DrawRecord, in: VsOut) -> f32 {
 }
 
 fn rez_apply(rec: DrawRecord, in: VsOut, n: vec3<f32>, col: vec3<f32>) -> vec3<f32> {
+    if (BLEND_DIFFUSE) {
+        return col;
+    }
     var mode = rec.rez.y & 0xffu;
     if (mode == 0u) {
         // with the effect on (frame.rez_gradient[1].w), a face still
@@ -5243,6 +5514,9 @@ fn rez_level(n: vec3<f32>) -> f32 {
 // What the effect adds to the glow pass (fs_glow): the line and, softly,
 // the lines of the grid.
 fn rez_glow(rec: DrawRecord, in: VsOut) -> f32 {
+    if (BLEND_DIFFUSE || blend_class() != 0u) {
+        return 0.0;
+    }
     let mode = rec.rez.y & 0xffu;
     if (mode == 0u) {
         return 0.0;
@@ -5282,7 +5556,33 @@ fn face_glow(emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3
 // may be discarded between `eval_material` and this (fs_blend).
 fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     var m = m_in;
+    if (BLEND_DIFFUSE) {
+        var linear = in.waterline.rgb;
+        if (in.waterline.w <= 0.0) {
+            linear = srgb_to_linear(m.color.rgb);
+            if (in.waterline.w < 0.0) {
+                linear *= in.waterline.rgb;
+            }
+        }
+        m.color = vec4<f32>(linear, m.color.a);
+    }
     let rec = records[in.record];
+    let kind = blend_class();
+    if (kind == FLAG_PBR) {
+        var base = rec.base_color.rgb;
+        if (rec.tex.x != 0u) {
+            base = srgb_to_linear(m.color.rgb) * base;
+        }
+        m.color = vec4<f32>(base, m.color.a);
+    } else if (kind == FLAG_LEGACY_MAT) {
+        m.color = vec4<f32>(srgb_to_linear(m.color.rgb * rec.base_color.rgb), m.color.a);
+        // Keep gloss unmodified even for an environment-only projector.
+        var spec = rec.spec_color.rgb;
+        if (m.legacy_spec.a > 0.0 && rec.tex.z != 0u) {
+            spec = srgb_to_linear(m.legacy_spec.rgb) * spec;
+        }
+        m.legacy_spec = vec4<f32>(spec, m.legacy_spec.a);
+    }
     legacy_glare = 0.0;
     legacy_nan = false;
     surface_occlusion = m.occlusion;
@@ -5317,9 +5617,15 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     fiber_direct = false;
     layer_confidence = 0.0;
     layer_lamp_share = 0.0;
-    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
+    if (BLEND_DIFFUSE || kind != 0u || (rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
-        let coverage = receiver_coverage(rec, in.uv, m.color.a);
+        var coverage = m.color.a;
+        // A fibre guide can only reduce the alpha. Below the threshold
+        // both shares are zero, and tracing alone reads the coverage again.
+        // receiver_coverage leaves every alpha below 0.5 unchanged.
+        if (coverage >= SCREEN_BLEND_ALPHA || (TRACE_PATH && coverage >= 0.5)) {
+            coverage = receiver_coverage(rec, in.uv, coverage);
+        }
         let share = blend_screen_share(coverage);
         let screen = frame_misc().x > 0.5;
         let contact = SHADOW_PATH && frame_contact().x > 0.5 && frame_contact().y > 0.5;
@@ -5381,6 +5687,14 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             }
         }
     }
+    if (SCREEN_PATH && (BLEND_DIFFUSE || (FOLD_AVATAR_NO_WATER && FOLD_AVATAR_NO_SNOW)) && pending_ao) {
+        // screen_ao reads the relief on the solid surface and on a
+        // traced foreground layer. A deep translucent stack can have
+        // just one such layer at a pixel.
+        if (screen_terms() > 0.0 || (has_layer_direct && !fiber_direct)) {
+            surface_occlusion = normal_map_occlusion_of(m.geo_n, m.n, diffuse_dx, diffuse_dy, 1.0 / in.clip.w);
+        }
+    }
     // What the lighting below leaves out with the same result (common.wgsl
     // `light_skip`). `plain`: a legacy face without highlights nor
     // environment, which takes the sun, the sky and the local lights on its
@@ -5390,7 +5704,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // those terms is a product by zero whatever its emissive mask (it mixes
     // black with black). Under a sky that is not classic the local lights
     // also give both a highlight, which does not take the colour (`shade_pbr`).
-    let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
+    let pbr_lit = !BLEND_DIFFUSE && (kind == FLAG_PBR || (kind == 0u && (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0));
     let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
     if (SOFTBOX_PATH && softbox_counts(black, (rec.flags.x & FLAG_FULLBRIGHT) != 0u)) {
@@ -5399,7 +5713,9 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // the wet look's highlights from the local lights, kept by avatar_wet_on:
     // here, once the layer's own share of the lamps is set above (a wet
     // strand takes its own, not the skin's behind it)
-    m.emissive += avatar_wet_local_light(in);
+    if (!BLEND_DIFFUSE && kind == 0u) {
+        m.emissive += avatar_wet_local_light(in);
+    }
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
@@ -5426,7 +5742,14 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // of the shadow map per layer of a stack of blended faces)
         var shadow = 1.0;
         if (!(black || (plain && dot(m.n, frame.sun_dir.xyz) <= 0.0))) {
-            shadow = sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
+            // In ll_classic_pbr only final_sun uses this shadow. Keep
+            // it for snow glints and for a traced reflection, whose
+            // normal can differ from m.n at the terminator.
+            let away = pbr_lit && light_skip() && !traced_mode(TRACED_REFLECTIONS) &&
+                all(snow_glint == vec3<f32>(0.0)) && dot(m.n, normalize(frame.sun_dir.xyz)) < -1e-5;
+            if (!away) {
+                shadow = sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
+            }
         }
         let sh = max(shadow, m.unlit);
         let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
@@ -5444,8 +5767,12 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             local = vec3<f32>(0.0);
         } else {
             col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, a);
-            col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
-            local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
+            if (BLEND_DIFFUSE) {
+                local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy);
+            } else {
+                col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
+                local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
+            }
         }
         // (and the snow's glints on an avatar, in the sun only: avatar_snow_on)
         col = (col + m.emissive) * ll_final_scale() + local + snow_glint * sh + caustic_light;
@@ -5469,7 +5796,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         let seen = seen_as_traced(m, in.clip, in.world_pos);
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
         var lamps = shade_pbr_local;
-        if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
+        if (!BLEND_DIFFUSE && kind != FLAG_PBR && (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0)) {
             // legacy_light mixes the local lights' share toward the
             // emissive mask and the environment as the rest
             // its highlights in the sunlight (sunlit_linear) and its
@@ -5496,7 +5823,10 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     if(water_fx_on(256u) && in.world_pos.z<water_level_over(in.world_pos.xy) && (rec.flags.x & FLAG_FULLBRIGHT) == 0u) {
         col = water_scene_lit(col, own, in.world_pos);
     }
-    col = rez_apply(rec, in, m.n, col);
+    // Specialized packets have no rez effect and their base map is ready.
+    if (kind == 0u) {
+        col = rez_apply(rec, in, m.n, col);
+    }
     let in_water = water_fogs_source(in.world_pos);
     shaded_in_water = in_water;
     if (!hazed || in_water) {
@@ -5517,7 +5847,9 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // the vertex alpha being the face color's (a fullbright face takes the
     // other branch and has no glare, as emissive_brightness 1 there)
     var alpha = m.color.a;
-    if ((rec.flags.x & (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) == (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) {
+    let glare = select((rec.flags.x & (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) == (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND),
+                       kind == FLAG_LEGACY_MAT, kind != 0u);
+    if (!BLEND_DIFFUSE && glare) {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
@@ -5759,33 +6091,28 @@ override BLEND_WRITES_DEPTH: bool = true;
 
 @fragment
 fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
     // The batch mixes material sidedness: reject single-sided backs before
     // texture samples, keeping glTF doubleSided backs and their flipped normals.
-    if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
-    if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
-        let surface = portal_surface(records[in.record], in.uv, portal_aa);
+    if (!BLEND_DIFFUSE && blend_class() == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
+        let surface = portal_surface(rec, in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
         let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
-    // (not the portal surfaces above: they are not split by the water, and
-    // stay drawn whole after it, as before. The ban lines are clipped to the
-    // camera's side: the Legacy Viewer draws them after the scene, behind
-    // the water's depth)
-    water_clip(in.world_pos);
     // RiggedBlendDepth::Split: the texels at least half covered, then the
     // fainter ones, by the alpha of fs_depth_contact; tested before the
     // material, which the other pass's texels then never evaluate
-    if (BLEND_SPLIT != 0u) {
-        let rec = records[in.record];
+    // diffuse_material uses its single colour read for this test.
+    if (!BLEND_DIFFUSE && BLEND_SPLIT != 0u) {
         let half = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;
         if ((BLEND_SPLIT == 1u) != half) {
             discard;
         }
     }
     let m = eval_material(in, front);
-    let rec = records[in.record];
     var c = vec4<f32>(0.0);
     // Blended and alpha-tested: the hair, eyelashes and skirt of a system
     // avatar (LLDrawPoolAvatar::beginPostDeferredPass, minimum alpha).
@@ -5793,7 +6120,12 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // a legacy material's empty texels may still glare (materialF.glsl has
     // no early test): lit first, their alpha is known after shade_material
     if (BLEND_EARLY_DISCARD && shows && m.color.a < 0.004) {
-        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+        shows = !BLEND_DIFFUSE && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+    }
+    // Portals have already returned. Test the water only for surviving
+    // texels, without a nested discard after the material.
+    if (shows && WATER_CLIP != 0u && !water_clip_camera_under()) {
+        shows = (WATER_CLIP == 1u) == water_clip_above(in.world_pos);
     }
     if (shows) {
         c = shade_material(in, m).color;
@@ -6094,9 +6426,8 @@ fn fs_st_glow(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
 // what is of this one. After the planes, the pool: a word that counts the
 // pages given out, emptied before each view too, and the pages, sixteen
 // words each: the places of its slots, their lights, two words of glows,
-// and the pages before it. The places and the glows of a page are emptied
-// by the fragment that takes it from the pool, before any other may see
-// it.
+// and the pages before it. Lists::clear empties all reserved pages before
+// the next view starts. No fragment clears a page another could already use.
 
 struct BlendOrderInfo {
     // the view, in pixels
@@ -6114,7 +6445,13 @@ struct BlendOrderInfo {
     // an alpha of this many 255ths or less takes no slot (`BLEND_FAINT` or
     // more: `blend_exact::Precision`)
     faint: u32,
+    // Preserve the unmodified half-coverage mask of the rigged prefix.
+    contact: u32,
 };
+
+// The base alpha as sampled by depth_contact, before a material, the
+// arrival fade or a rez effect changes it. Live only in fs_blend_once.
+var<private> blend_raw_alpha: f32;
 
 @group(3) @binding(8) var<uniform> blend_order: BlendOrderInfo;
 @group(3) @binding(9) var<storage, read_write> blend_front: array<atomic<u32>>;
@@ -6201,8 +6538,8 @@ fn blend_page_at(link: u32) -> u32 {
 }
 
 // The page of rank `want` of a pixel (0: its first), taken from the pool
-// if the pixel has not that many yet: its first word, or 0 when the pool is
-// empty or the pixel has all the pages it may.
+// if the pixel has not that many yet. Return 0 for the haze when out of
+// space or when the link is still unavailable on the final attempt.
 //
 // The head of a pixel names its newest page and how many it has, and each
 // page says the same of those before it: a fragment mostly wants the
@@ -6212,8 +6549,8 @@ fn blend_page_at(link: u32) -> u32 {
 // taking one from the pool, the pixel would keep one and the others be
 // lost to the view: where many small faces cover a pixel, most of the
 // pool.) One that waited in vain adds it all the same, and the pages
-// before it if they are still to come: every strong fragment has its slot,
-// however many the device lights at the same time.
+// before it if they are still to come. The search is bounded even when
+// the fragment that owns the next link has yet to run.
 fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
     if (want >= BLEND_CHAIN) {
         return 0u;
@@ -6224,12 +6561,17 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
         let word = atomicLoad(&blend_front[head + BLEND_HEAD_PAGE]);
         let have = word >> BLEND_LINK_BITS;
         if (have > want) {
-            // (the newest, or one before it for a fragment that comes late)
-            var page = blend_page_at(word & BLEND_LINK_MASK);
+            // A head can be visible before the link to its predecessor.
+            // Every page starts empty and can belong to just this pixel.
+            // A stale link skips at least one rank and cannot catch up.
+            var link = word;
             for (var b = have - 1u; b > want; b--) {
-                page = blend_page_at(atomicLoad(&blend_front[page + BLEND_PAGE_NEXT]) & BLEND_LINK_MASK);
+                link = atomicLoad(&blend_front[blend_page_at(link & BLEND_LINK_MASK) + BLEND_PAGE_NEXT]);
             }
-            return page;
+            if ((link >> BLEND_LINK_BITS) == want + 1u) {
+                return blend_page_at(link & BLEND_LINK_MASK);
+            }
+            continue;
         }
         if (spare == 0u && atomicLoad(&blend_front[blend_order.pool]) >= blend_order.pages) {
             return 0u;
@@ -6243,22 +6585,17 @@ fn blend_page(head: u32, want: u32, opens: bool) -> u32 {
             if (got > blend_order.pages) {
                 return 0u;
             }
-            // emptied before the pixel has it: it holds what another view
-            // left (the lights of its slots may keep it)
-            let fresh = blend_page_at(got);
-            for (var i = 0u; i < BLEND_SLOTS; i++) {
-                atomicStore(&blend_front[fresh + i], 0u);
-            }
-            atomicStore(&blend_front[fresh + BLEND_PAGE_GLOWS], 0u);
-            atomicStore(&blend_front[fresh + BLEND_PAGE_GLOWS + 1u], 0u);
             spare = got;
         }
-        // added if the pixel still has what was read; looked at again
-        // either way (all within the turn: the fragments the device runs
-        // with this one see the page in their next)
+        // Publish only if the head still matches. After a successful
+        // exchange the owner already knows the address of the new page.
         atomicStore(&blend_front[blend_page_at(spare) + BLEND_PAGE_NEXT], word);
         let added = atomicCompareExchangeWeak(&blend_front[head + BLEND_HEAD_PAGE], word, ((have + 1u) << BLEND_LINK_BITS) | spare);
         if (added.exchanged) {
+            // Preserve the fallback on the final attempt.
+            if (have == want && step + 1u < BLEND_PAGE_STEPS) {
+                return blend_page_at(spare);
+            }
             spare = 0u;
         }
     }
@@ -6313,14 +6650,11 @@ fn blend_stops(cover: f32) -> f32 {
 // twice, a face its creator doubled): they share the light as one layer.
 fn blend_place(rec: DrawRecord, z: f32) -> u32 {
     let bits = bitcast<u32>(clamp(z, 0.0, 1.0));
-    // exponent of z in [2^-31, 1]: 127 down to 96
-    let e = clamp(bits >> 23u, 96u, 127u) - 96u;
-    var m = (bits >> 7u) & 0xffffu;
-    if ((bits >> 23u) < 96u) {
-        m = 0u;
-    }
+    // The biased exponent and high sixteen fraction bits are contiguous.
+    // The 2^-31 floor also maps all smaller depths to mantissa zero.
+    let depth = clamp(bits >> 7u, 96u << 16u, 127u << 16u) - (96u << 16u);
     let rank = (rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX;
-    return (e << 19u) | (m << 3u) | rank;
+    return (depth << 3u) | rank;
 }
 
 // A light in one word: 9 bits for each of its three parts and the 5 of the
@@ -6328,18 +6662,18 @@ fn blend_place(rec: DrawRecord, z: f32) -> u32 {
 fn blend_pack(light: vec3<f32>) -> u32 {
     let v = clamp(light, vec3<f32>(0.0), vec3<f32>(65408.0));
     let top = max(v.r, max(v.g, v.b));
-    var e = max(-16.0, floor(log2(max(top, 1.0e-12)))) + 16.0;
-    var scale = exp2(24.0 - e);
-    if (floor(top * scale + 0.5) >= 512.0) {
-        e += 1.0;
-        scale *= 0.5;
-    }
-    let s = vec3<u32>(floor(v * scale + 0.5));
-    return s.r | (s.g << 9u) | (s.b << 18u) | (u32(e) << 27u);
+    // The mantissa overflows at 511.5 * 2^(e-24). Adding half a step
+    // (2^(23-9) float bits) carries into the exponent at just that point.
+    // Bias 127 becomes 16. The clamp above keeps e within five bits.
+    let rounded = (bitcast<u32>(abs(top)) + 0x4000u) >> 23u;
+    let e = max(rounded, 111u) - 111u;
+    let scale = bitcast<f32>((151u - e) << 23u); // 2^(24-e)
+    let s = vec3<u32>(v * scale + 0.5);
+    return s.r | (s.g << 9u) | (s.b << 18u) | (e << 27u);
 }
 
 fn blend_unpack(word: u32) -> vec3<f32> {
-    let scale = exp2(f32(word >> 27u) - 24.0);
+    let scale = bitcast<f32>((103u + (word >> 27u)) << 23u); // 2^(e-24)
     return vec3<f32>(f32(word & 0x1ffu), f32((word >> 9u) & 0x1ffu), f32((word >> 18u) & 0x1ffu)) * scale;
 }
 
@@ -6365,6 +6699,22 @@ fn blend_sort_six(a: vec4<u32>, b: vec2<u32>) -> array<vec3<u32>, 2> {
         vec3<u32>(min(right.x, left.y), right.y, o.z));
 }
 
+// Combine the pixel's own sorted slots with one sorted page. Pairing
+// opposite ranks puts the six largest in the maxima. Sort each half
+// separately, then pack into vectors so indexing uses the low two bits.
+fn blend_merge_six(a: array<vec3<u32>, 2>, b: array<vec3<u32>, 2>) -> array<vec4<u32>, 3> {
+    let high0 = max(a[0], b[1].zyx);
+    let high1 = max(a[1], b[0].zyx);
+    let low0 = min(a[0], b[1].zyx);
+    let low1 = min(a[1], b[0].zyx);
+    let high = blend_sort_six(vec4<u32>(high0, high1.x), high1.yz);
+    let low = blend_sort_six(vec4<u32>(low0, low1.x), low1.yz);
+    return array<vec4<u32>, 3>(
+        vec4<u32>(high[0], high[1].x),
+        vec4<u32>(high[1].yz, low[0].xy),
+        vec4<u32>(low[0].z, low[1]));
+}
+
 // `sample_tex` with the derivatives of `uv` given: the texture is read
 // after the fragments under the cut left, and a fragment that left gives
 // its neighbours no derivative.
@@ -6376,20 +6726,26 @@ fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
 
 // The glow of a blended fragment (`glow_amount`, which leaves where this
 // gives 0).
-fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>, m: Material) -> f32 {
     let rec = records[in.record];
-    if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
+    let kind = blend_class();
+    if (!BLEND_DIFFUSE && kind == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
         let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
         return max(portal_surface(rec, in.uv, portal_aa).glow, 0.0);
     }
     var a = 0.0;
     if (rec.emissive.w > 0.0) {
-        if ((rec.flags.x & FLAG_PBR) != 0u) {
+        if (kind == FLAG_PBR) {
+            // Dry PBR has no avatar coating, emissive mask or rez effect.
+            // Its glow uses exactly the emissive colour already sampled.
+            a = max(m.emissive.r, max(m.emissive.g, m.emissive.b)) * rec.emissive.w;
+        } else if (!BLEND_DIFFUSE && kind == 0u && (rec.flags.x & FLAG_PBR) != 0u) {
             if (rec.legacy.w >= 0.0) {
                 let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
                 a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
             }
-        } else {
+        } else if ((rec.flags.x & FLAG_PBR) == 0u) {
+            // Simplified glTF has no emissive glow, even with TE glow set.
             a = blend_sample(rec.tex.x, in.uv, dx, dy).a * rec.emissive.w;
         }
     }
@@ -6411,14 +6767,19 @@ struct BlendOnce {
 @fragment
 @early_depth_test(force)
 fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
-    // (a fragment that leaves says so and returns: `discard` alone lets the
-    // rest of the shader run, for nothing)
+    // No depth write. Zero leaves both targets untouched (sums and
+    // non-negative maxima). Keep any contact in range.z. At the three
+    // marked exits, colour and glow are hidden or already stored. Only
+    // NVIDIA Vulkan may skip both zero writes when there is no contact
+    // to keep (renderer.rs, BLEND_WRITES_DEPTH).
     var out: BlendOnce;
     out.haze = vec4<f32>(0.0);
     out.range = vec4<f32>(0.0);
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
-    rez_fw = fwidth(in.world_pos);
+    if (blend_class() == 0u) {
+        rez_fw = fwidth(in.world_pos);
+    }
     let rec = records[in.record];
     // (the batch mixes material sidedness)
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
@@ -6427,49 +6788,74 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     }
     // its material and its alpha, as fs_blend: an empty texel, which most
     // are, leaves here unless it may glare or glow
-    let portal = (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u;
+    let portal = !BLEND_DIFFUSE && blend_class() == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u;
     var m: Material;
     var a: f32;
     var glare = false;
+    var contact_only = false;
     let rez = rez_alpha(rec, in);
     if (portal) {
         let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
         a = portal_surface(rec, in.uv, portal_aa).alpha;
+        if (blend_order.contact != 0u && !(length((in.uv * 2.0 - vec2<f32>(1.0)) * PORTAL_SURFACE_SCALE) > 1.0)) {
+            out.range.z = in.clip.z;
+        }
     } else {
-        water_clip(in.world_pos);
         m = eval_material(in, front);
+        if (blend_order.contact != 0u && !(blend_raw_alpha < DEPTH_CONTACT_ALPHA)) {
+            out.range.z = in.clip.z;
+        }
         if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
-            discard;
-            return out;
+            if (out.range.z == 0.0) {
+                return out;
+            }
+            contact_only = true;
         }
         a = m.color.a * rez;
-        glare = m.color.a < 0.004 && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+        glare = !BLEND_DIFFUSE && m.color.a < 0.004 && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
     }
     var a8 = u32(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
     let shows = (a >= 0.004 && a8 != 0u) || glare;
     // its glow (LLDrawPoolAlpha's emissives): what is in front of it dims
     // it, its own alpha does not
     var glow = 0.0;
-    if (rec.emissive.w > 0.0 || (rec.rez.y & 0xffu) != 0u || portal) {
-        glow = blend_finite1(blend_glow(in, dx, dy));
+    if (!contact_only && (rec.emissive.w > 0.0 || (rec.rez.y & 0xffu) != 0u || portal)) {
+        glow = blend_finite1(blend_glow(in, dx, dy, m));
     }
     let glow8 = blend_glow_pack(glow);
     if (!shows) {
         if (glow8 == 0u) {
-            discard;
-            return out;
+            if (out.range.z == 0.0) {
+                return out;
+            }
+            contact_only = true;
         }
         // (a glow alone: it stops nothing)
         a8 = 0u;
+    }
+    // Water hides the contact as well as glow and colour. Test it
+    // before returning a contact or reading the pixel's list.
+    if (!portal && WATER_CLIP != 0u && !water_clip_camera_under()) {
+        if ((WATER_CLIP == 1u) != water_clip_above(in.world_pos)) {
+            return BlendOnce();
+        }
+    }
+    if (contact_only) {
+        return out;
     }
     let pixel = blend_pixel(in.clip);
     let head = pixel * 4u;
     let place = blend_place(rec, in.clip.z);
     let key = place << 8u;
     // Ignore the count under the cut, including on an exact depth tie.
-    if (place < (atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) >> 8u)) {
+    let prior = atomicLoad(&blend_front[head + BLEND_HEAD_CUT]);
+    // Rank zero at the depth floor writes no cut. Higher ranks in
+    // this bin reject depths below 2^-31 after the first cut of one
+    // of them, including on a rank tie.
+    let latched = prior >= 256u && (prior & 255u) != 0u;
+    if (place < (prior >> 8u) || (prior < 2048u && latched && in.clip.z < bitcast<f32>(96u << 23u))) {
         // under the cut: nothing of it shows
-        discard;
+        // BLEND_SKIP_STORED
         return out;
     }
     // its light: its colour by the alpha its lighting gives it, which is
@@ -6491,7 +6877,12 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     let cover = f32(a8) / 255.0;
     if (shows && 1.0 - cover < BLEND_CULL && atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) < key) {
         // opaque: it hides all that lies under it
-        atomicMax(&blend_front[head + BLEND_HEAD_CUT], key);
+        // An opaque contact can publish its depth at the next cut:
+        // zero marks it until then. Otherwise memoise one. With one
+        // slot no stack can raise this cut. In the first depth bin
+        // carry only whether the floor already rejected fragments.
+        let memo = select(latched, !(out.range.z > 0.0), key >= 2048u);
+        atomicMax(&blend_front[head + BLEND_HEAD_CUT], key | u32(memo));
     }
     // of the front: one that shows enough or glows (a halo is a glow with
     // next to no alpha). Its slot is that of its rank of arrival: one of
@@ -6511,7 +6902,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             }
             atomicStore(&blend_front[at + blend_slot_light(rank)], blend_pack(light));
             atomicStore(&blend_front[at], filed);
-            discard;
+            // BLEND_SKIP_STORED
             return out;
         }
         let page = blend_page(head, rank / BLEND_SLOTS - 1u, rank % BLEND_SLOTS == 0u);
@@ -6522,7 +6913,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             }
             atomicStore(&blend_front[page + BLEND_PAGE_LIGHTS + slot], blend_pack(light));
             atomicStore(&blend_front[page + slot], filed);
-            discard;
+            // BLEND_SKIP_STORED
             return out;
         }
         // (no page was left for it: of the haze, as the faint ones)
@@ -6538,7 +6929,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     }
     // (no more than the target holds: past it the sum would be infinite)
     out.haze = vec4<f32>(min(light * share, vec3<f32>(HDR_MAX)), select(0.0, glow, glow8 != 0u));
-    out.range = vec4<f32>(f32(place >> blend_order.shift), f32((0x00ffffffu - place) >> blend_order.shift), 0.0, stops);
+    out.range = vec4<f32>(f32(place >> blend_order.shift), f32((0x00ffffffu - place) >> blend_order.shift), out.range.z, stops);
     return out;
 }
 
@@ -6556,7 +6947,11 @@ fn blend_through_six(t: f32, a: vec4<u32>, b: vec2<u32>) -> f32 {
 // fragments only: its cut is then no nearer than it should be.)
 fn blend_cut_deep(pixel: u32, head: u32, cut: u32) -> u32 {
     // the places of its fragments, and what they let through together
+    // Seven sorted runs of six. Keep each run's leader in a vector,
+    // the other five keys and a zero terminator in consecutive words.
     var keys: array<u32, 42>;
+    var lower = vec4<u32>(0u);
+    var upper = vec4<u32>(0u);
     var word = atomicLoad(&blend_front[head + BLEND_HEAD_PAGE]);
     let have = min(word >> BLEND_LINK_BITS, BLEND_PAGES);
     let n = (have + 1u) * BLEND_SLOTS;
@@ -6567,6 +6962,9 @@ fn blend_cut_deep(pixel: u32, head: u32, cut: u32) -> u32 {
         var at = blend_slot(pixel, 0u);
         var extra = blend_slot(pixel, 4u);
         if (b != 0u) {
+            // A concurrent deposit can publish the head before its next link.
+            // Keep the earlier cut instead of treating the pool count as a key.
+            if (word == 0u) { return cut; }
             at = blend_page_at(word & BLEND_LINK_MASK);
             extra = at + 4u;
             word = atomicLoad(&blend_front[at + BLEND_PAGE_NEXT]);
@@ -6574,36 +6972,52 @@ fn blend_cut_deep(pixel: u32, head: u32, cut: u32) -> u32 {
         let a = vec4<u32>(atomicLoad(&blend_front[at]), atomicLoad(&blend_front[at + 1u]),
                           atomicLoad(&blend_front[at + 2u]), atomicLoad(&blend_front[at + 3u]));
         let z = vec2<u32>(atomicLoad(&blend_front[extra]), atomicLoad(&blend_front[extra + 1u]));
+        let six = blend_sort_six(a, z);
+        if (b < 4u) {
+            lower[b] = six[0].x;
+        } else {
+            upper[b - 4u] = six[0].x;
+        }
         let offset = b * BLEND_SLOTS;
-        keys[offset] = a.x;
-        keys[offset + 1u] = a.y;
-        keys[offset + 2u] = a.z;
-        keys[offset + 3u] = a.w;
-        keys[offset + 4u] = z.x;
-        keys[offset + 5u] = z.y;
+        keys[offset] = six[0].y;
+        keys[offset + 1u] = six[0].z;
+        keys[offset + 2u] = six[1].x;
+        keys[offset + 3u] = six[1].y;
+        keys[offset + 4u] = six[1].z;
+        keys[offset + 5u] = 0u;
         through = blend_through_six(through, a, z);
     }
     if (through >= BLEND_CULL) {
         return cut;
     }
     var t = 1.0;
+    // Three bits per run index the next key (at most six removals).
+    var cursors = 0u;
     for (var left = n; left > 0u; left--) {
-        var best = 0u;
-        var at = 0u;
-        for (var i = 0u; i < left; i++) {
-            if (keys[i] > best) {
-                best = keys[i];
-                at = i;
-            }
-        }
+        let lanes = max(lower, upper);
+        let pair = max(lanes.xy, lanes.zw);
+        let best = max(pair.x, pair.y);
         if ((best & 0xffffff00u) <= cut) { return cut; }
-        keys[at] = keys[left - 1u];
+        // Equal keys can head several runs. Advance only one of them.
+        let side = select(1u, 0u, pair.x == best);
+        let lane = select(side + 2u, side, lanes[side] == best);
+        let run = select(lane + 4u, lane, lower[lane] == best);
+        let shift = run * 3u;
+        let next = keys[run * BLEND_SLOTS + ((cursors >> shift) & 7u)];
+        cursors += 1u << shift;
+        lower = select(lower, vec4<u32>(next), vec4<u32>(run) == vec4<u32>(0u, 1u, 2u, 3u));
+        upper = select(upper, vec4<u32>(next), vec4<u32>(run) == vec4<u32>(4u, 5u, 6u, 7u));
         t *= 1.0 - f32(best & 0xffu) / 255.0;
         if (t < BLEND_CULL) {
             return best & 0xffffff00u;
         }
     }
     return cut;
+}
+
+// The far end of a place (`blend_place`), also for a deferred cut.
+fn blend_cut_depth(cut: u32) -> f32 {
+    return bitcast<f32>((((cut >> 19u) + 96u) << 23u) | (((cut >> 3u) & 0xffffu) << 7u));
 }
 
 // The cut of each pixel into the depth of the pass, between runs of blended
@@ -6619,17 +7033,28 @@ fn fs_blend_cut(@builtin(position) clip: vec4<f32>) -> @builtin(frag_depth) f32 
     let pixel = blend_pixel(clip);
     let head = pixel * 4u;
     let count = atomicLoad(&blend_front[head + BLEND_HEAD_COUNT]) & BLEND_COUNT_MASK;
+    if (count == 0u) {
+        discard;
+        return 0.0;
+    }
     let previous = atomicLoad(&blend_front[head + BLEND_HEAD_CUT]);
-    // Slots are append-only and the depth attachment survives all runs.
-    // No new slot since the last cut means the same depth is already there.
-    // A nearer opaque fragment resets the low byte with its atomicMax.
-    if (count == (previous & 0xffu) || (count <= 1u && previous == 0u)) {
+    // The full memo byte is needed even on a very deep stack.
+    // After the prefix restore any deferred cut. Greater ignores
+    // a duplicate depth already written by a previous cut.
+    if (count == (previous & 255u) || (count <= 1u && previous == 0u)) {
+        if (blend_order.contact == 0u && previous >= 256u) {
+            return blend_cut_depth(previous >> 8u);
+        }
         discard;
         return 0.0;
     }
     let was = previous & 0xffffff00u;
     var cut = was;
+    var link = 0u;
     if (count > BLEND_SLOTS) {
+        link = atomicLoad(&blend_front[head + BLEND_HEAD_PAGE]);
+    }
+    if ((link >> BLEND_LINK_BITS) > 1u) {
         cut = blend_cut_deep(pixel, head, cut);
     } else if (count > 1u) {
         // the places of its fragments, and what they let through together
@@ -6643,13 +7068,38 @@ fn fs_blend_cut(@builtin(position) clip: vec4<f32>) -> @builtin(frag_depth) f32 
             b.x = atomicLoad(&blend_front[extra]);
             if (count > 5u) { b.y = atomicLoad(&blend_front[extra + 1u]); }
         }
-        if (blend_through_six(1.0, a, b) < BLEND_CULL) {
+        var through = blend_through_six(1.0, a, b);
+        var slots = min(count, BLEND_SLOTS);
+        var x = vec4<u32>(0u);
+        var y = vec2<u32>(0u);
+        if ((link >> BLEND_LINK_BITS) != 0u) {
+            let page = blend_page_at(link & BLEND_LINK_MASK);
+            x = vec4<u32>(atomicLoad(&blend_front[page]), atomicLoad(&blend_front[page + 1u]),
+                          atomicLoad(&blend_front[page + 2u]), atomicLoad(&blend_front[page + 3u]));
+            y = vec2<u32>(atomicLoad(&blend_front[page + 4u]), atomicLoad(&blend_front[page + 5u]));
+            through = blend_through_six(through, x, y);
+            slots = 2u * BLEND_SLOTS;
+        }
+        if (through < BLEND_CULL) {
             // from the nearest, until they let nothing through: all that
             // lies under the last of them is hidden
             let sorted = blend_sort_six(a, b);
+            var top = vec4<u32>(sorted[0], sorted[1].x);
+            var mid = vec4<u32>(sorted[1].yz, 0u, 0u);
+            var low = vec4<u32>(0u);
+            if ((link >> BLEND_LINK_BITS) != 0u) {
+                let twelve = blend_merge_six(sorted, blend_sort_six(x, y));
+                top = twelve[0];
+                mid = twelve[1];
+                low = twelve[2];
+            }
             var t = 1.0;
-            for (var step = 0u; step < count; step++) {
-                let best = select(sorted[0], sorted[1], step >= 3u)[step % 3u];
+            for (var step = 0u; step < slots; step++) {
+                let best = top.x;
+                if ((best & 0xffffff00u) <= cut) { break; }
+                top = vec4<u32>(top.yzw, mid.x);
+                mid = vec4<u32>(mid.yzw, low.x);
+                low = vec4<u32>(low.yzw, 0u);
                 t *= 1.0 - f32(best & 0xffu) / 255.0;
                 if (t < BLEND_CULL) {
                     cut = max(cut, best & 0xffffff00u);
@@ -6659,17 +7109,20 @@ fn fs_blend_cut(@builtin(position) clip: vec4<f32>) -> @builtin(frag_depth) f32 
         }
     }
     // Saturate, never wrap: a longer stack always gets a fresh scan.
+    // A stack can extinguish all light with every alpha below 1/2.
+    // Keep the colour cut in full. Until the last rigged face, only a
+    // proven contact can raise hardware depth, and only to its far edge.
+    let hardware = select(0u, was, (previous & 255u) == 0u && was >= 2048u);
     let saved = cut | min(count, 255u);
     if (saved != previous) {
         atomicMax(&blend_front[head + BLEND_HEAD_CUT], saved);
     }
-    cut = cut >> 8u;
+    cut = select(cut, hardware, blend_order.contact != 0u) >> 8u;
     if (cut == 0u) {
         discard;
         return 0.0;
     }
-    // the far end of its place (`blend_place`)
-    return bitcast<f32>((((cut >> 19u) + 96u) << 23u) | (((cut >> 3u) & 0xffffu) << 7u));
+    return blend_cut_depth(cut);
 }
 
 // What a layer that stops `stops` in all lets out of the part of its depth
@@ -6727,14 +7180,6 @@ fn blend_kept(pixel: u32, code: u32, lit: bool) -> vec3<u32> {
     return vec3<u32>(blend_word(at), packed, (blend_word(glow_at) >> shift) & 0xffu);
 }
 
-// As blend_kept, but from the pixel's own planes already in registers.
-fn blend_own(code: u32, head: vec4<u32>, k: vec4<u32>, l: vec4<u32>, more: vec4<u32>) -> vec3<u32> {
-    if (code < 4u) {
-        return vec3<u32>(k[code], l[code], head.z >> (code * 8u));
-    }
-    return vec3<u32>(more[code - 4u], more[code - 2u], head.x >> (code * 8u - 16u));
-}
-
 // The fragments of a pixel that has some, composed with its haze `mixed`
 // (`blend_compose`, with the `range` of the haze). The nearest of them, as
 // many as the view keeps
@@ -6746,10 +7191,11 @@ fn blend_own(code: u32, head: vec4<u32>, k: vec4<u32>, l: vec4<u32>, more: vec4<
 fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, lit: bool) -> BlendPixel {
     let pixels = blend_order.width * blend_order.height;
     let most = clamp(blend_order.most, 1u, BLEND_MOST);
-    // the fragments kept, from the nearest to the farthest, a word each:
-    // its place over its rank in `codes`, which holds its code. Each is put
-    // in its place as it is read: the faces are drawn nearest first, their
-    // fragments come nearly sorted, and few move.
+    // With no tail, each run is a page, with one base address per run.
+    // Otherwise keep the selected keys in fixed slots. Each run tracks
+    // its farthest key. Only the run that lost a key needs a new minimum.
+    // Every replacement reuses the evicted key's index. On a depth tie
+    // that index still breaks ties in exactly the insertion sort's order.
     var sorted: array<u32, 42>;
     var codes: array<u32, 42>;
     var n = 0u;
@@ -6768,22 +7214,57 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
     if (own > 4u) {
         more = blend_front_r[2u * pixels + pixel];
     }
+    // Only the covers survive the sort. Keep their six bytes in two
+    // words rather than keeping all the original places live.
+    let alpha = vec2<u32>((k.x & 255u) | ((k.y & 255u) << 8u) |
+                          ((k.z & 255u) << 16u) | (k.w << 24u),
+                          (more.x & 255u) | (more.y << 8u));
+    let glows = vec2<u32>(head.z, head.x >> 16u);
     // its own slots, then its pages from the newest
     var link = head.w;
     let have = link >> BLEND_LINK_BITS;
+    let merge_runs = have != 0u && (have + 1u) * BLEND_SLOTS <= most;
+    var lower = vec4<u32>(0u);
+    var upper = vec4<u32>(0u);
     for (var g = 0u; g <= have; g++) {
-        var keys = array<u32, 6>(k.x, k.y, k.z, k.w, more.x, more.y);
+        var a = k;
+        var b = more.xy;
         var base = 0u;
         var slots = own;
         if (g != 0u) {
             let page = blend_page_at(link & BLEND_LINK_MASK);
             let p0 = blend_front_r[page >> 2u];
             let p1 = blend_front_r[(page >> 2u) + 1u];
-            keys = array<u32, 6>(p0.x, p0.y, p0.z, p0.w, p1.x, p1.y);
+            a = p0;
+            b = p1.xy;
             base = page;
             slots = BLEND_SLOTS;
             link = blend_front_r[(page >> 2u) + 3u].z;
         }
+        if (merge_runs) {
+            // The run index above a one-based slot breaks ties in
+            // reverse visit order. A hole sorts after any actual key.
+            let prefix = g << 3u;
+            let x = (a & vec4<u32>(0xffffff00u)) | vec4<u32>(prefix) | vec4<u32>(1u, 2u, 3u, 4u);
+            let y = (b & vec2<u32>(0xffffff00u)) | vec2<u32>(prefix) | vec2<u32>(5u, 6u);
+            let six = blend_sort_six(select(vec4<u32>(0u), x, a != vec4<u32>(0u)),
+                                     select(vec2<u32>(0u), y, b != vec2<u32>(0u)));
+            codes[g] = base;
+            if (g < 4u) {
+                lower[g] = six[0].x;
+            } else {
+                upper[g - 4u] = six[0].x;
+            }
+            sorted[n] = six[0].y;
+            sorted[n + 1u] = six[0].z;
+            sorted[n + 2u] = six[1].x;
+            sorted[n + 3u] = six[1].y;
+            sorted[n + 4u] = six[1].z;
+            sorted[n + 5u] = 0u;
+            n += BLEND_SLOTS;
+            continue;
+        }
+        var keys = array<u32, 6>(a.x, a.y, a.z, a.w, b.x, b.y);
         for (var i = 0u; i < slots; i++) {
             let key = keys[i];
             let place = key >> 8u;
@@ -6797,11 +7278,12 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
                 // the tail, this one or the last of those kept
                 var left = base + i;
                 j = 64u;
-                let farthest = sorted[n - 1u];
-                if (place > (farthest >> 6u)) {
-                    j = farthest & 63u;
+                let lanes = max(lower, upper);
+                let pair = max(lanes.xy, lanes.zw);
+                let farthest = 0u - max(pair.x, pair.y);
+                if (place > (farthest >> 8u)) {
+                    j = ((farthest >> 3u) & 7u) * BLEND_SLOTS + (farthest & 7u) - 1u;
                     left = codes[j];
-                    n--;
                 }
                 let f = blend_kept(pixel, left, lit);
                 let cover = f32(f.x & 0xffu) / 255.0;
@@ -6818,17 +7300,49 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
                 }
             }
             codes[j] = base + i;
-            let word = (place << 6u) | j;
-            var at = n;
-            for (; at > 0u; at--) {
-                let above = sorted[at - 1u];
-                if (above >= word) {
-                    break;
-                }
-                sorted[at] = above;
+            // The one-based slot suffix increases with j, even across runs.
+            let run = j / BLEND_SLOTS;
+            let word = (place << 8u) | (run << 3u) | (1u + j % BLEND_SLOTS);
+            sorted[j] = word;
+            if (n < most) {
+                n++;
+                if (n != most && n % BLEND_SLOTS != 0u) { continue; }
             }
-            sorted[at] = word;
-            n++;
+            // Negating each unsigned key reverses the order of the non-zero
+            // keys. Zero stays zero, so a missing slot is never the minimum.
+            let r = run * BLEND_SLOTS;
+            let x = vec3<u32>(sorted[r], sorted[r + 1u], sorted[r + 2u]);
+            let y = vec3<u32>(sorted[r + 3u], sorted[r + 4u], sorted[r + 5u]);
+            let pair = max(vec3<u32>(0u) - x, vec3<u32>(0u) - y);
+            let least = max(pair.x, max(pair.y, pair.z));
+            if (run < 4u) {
+                lower[run] = least;
+            } else {
+                upper[run - 4u] = least;
+            }
+        }
+    }
+    if (!merge_runs) {
+        // The tail was mixed in visit order. Sort the survivors once,
+        // reusing the two minimum vectors for the leaders of the runs.
+        lower = vec4<u32>(0u);
+        upper = lower;
+        for (var base_slot = 0u; base_slot < n; base_slot += BLEND_SLOTS) {
+            let run = base_slot / BLEND_SLOTS;
+            let x = vec4<u32>(sorted[base_slot], sorted[base_slot + 1u], sorted[base_slot + 2u], sorted[base_slot + 3u]);
+            let y = vec2<u32>(sorted[base_slot + 4u], sorted[base_slot + 5u]);
+            let six = blend_sort_six(x, y);
+            if (run < 4u) {
+                lower[run] = six[0].x;
+            } else {
+                upper[run - 4u] = six[0].x;
+            }
+            sorted[base_slot] = six[0].y;
+            sorted[base_slot + 1u] = six[0].z;
+            sorted[base_slot + 2u] = six[1].x;
+            sorted[base_slot + 3u] = six[1].y;
+            sorted[base_slot + 4u] = six[1].z;
+            sorted[base_slot + 5u] = 0u;
         }
     }
     // the haze: a layer from its nearest fragment to its farthest, in which
@@ -6852,49 +7366,35 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
     // the fragments lying at one place, one or several on one another:
     // together they let `tie_t` through, their alphas sum to `tie_a`; they
     // share the light they stop together
-    var place = 0xfffffffeu;
     var tie_t = 1.0;
     var tie_a = 0.0;
     var sum = vec3<f32>(0.0);
     var glow = 0.0;
-    for (var i = 0u; i <= n; i++) {
-        // (past the last: no place)
-        var word = 0u;
-        var here = 0xffffffffu;
-        if (i < n) {
-            word = sorted[i];
-            here = word >> 6u;
-        }
-        if (here != place) {
-            if (i != 0u) {
-                // those of the place before: dimmed by the fragments before
-                // them and by the part of the haze before them
-                let upto = clamp((near - f32(place)) / width, 0.0, 1.0);
-                shown += t * blend_slab(stops, done, upto);
-                done = upto;
-                let before = t * exp(-stops * upto);
-                out.light += sum * (before * (1.0 - tie_t) / max(tie_a, 1.0e-6));
-                out.glow += glow * before;
-                t *= tie_t;
-                if (t < BLEND_CULL) {
-                    // (nothing shows of what lies under them: the cut)
-                    break;
-                }
-            }
-            if (here == 0xffffffffu) {
-                break;
-            }
-            place = here;
-            tie_t = 1.0;
-            tie_a = 0.0;
-            sum = vec3<f32>(0.0);
-            glow = 0.0;
-        }
+    // Three bits per run index the next key. The terminator replaces
+    // the last leader, so there is no seventh read of any run.
+    var cursors = 0u;
+    let first = max(lower, upper);
+    let front = max(first.xy, first.zw);
+    var word = max(front.x, front.y);
+    for (var i = 0u; i < n; i++) {
+        let place = word >> 8u;
+        if (word == 0u || place < under) { break; }
+        let run = (word >> 3u) & 7u;
+        let slot = (word & 7u) - 1u;
+        let ix = select(run * BLEND_SLOTS + slot, run, merge_runs);
+        let code = codes[ix] + select(0u, slot, merge_runs);
+        let shift = run * 3u;
+        let next = sorted[run * BLEND_SLOTS + ((cursors >> shift) & 7u)];
+        cursors += 1u << shift;
+        lower = select(lower, vec4<u32>(next), lower == vec4<u32>(word));
+        upper = select(upper, vec4<u32>(next), upper == vec4<u32>(word));
         // the fragment: its alpha, its light, its glow
-        let code = codes[word & 63u];
         var f: vec3<u32>;
         if (code < BLEND_SLOTS) {
-            f = blend_own(code, head, k, l, more);
+            let lane = code & 3u;
+            let block = code >> 2u;
+            let light = select(l[lane], more.zw[code & 1u], block != 0u);
+            f = vec3<u32>(alpha[block] >> (8u * lane), light, glows[block] >> (8u * lane));
         } else {
             f = blend_kept(pixel, code, lit);
         }
@@ -6903,6 +7403,28 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
         tie_a += a;
         sum += blend_unpack(f.y);
         glow += blend_glow_unpack(f.z);
+        // The next leader ends this depth if it is absent or at
+        // another place. Stop at a cut before popping a further slot.
+        let lanes = max(lower, upper);
+        let pair = max(lanes.xy, lanes.zw);
+        word = max(pair.x, pair.y);
+        if (word == 0u || (word >> 8u) != place) {
+            let upto = clamp((near - f32(place)) / width, 0.0, 1.0);
+            shown += t * blend_slab(stops, done, upto);
+            done = upto;
+            let before = t * exp(-stops * upto);
+            out.light += sum * (before * (1.0 - tie_t) / max(tie_a, 1.0e-6));
+            out.glow += glow * before;
+            t *= tie_t;
+            if (t < BLEND_CULL) {
+                // (nothing shows of what lies under them: the cut)
+                break;
+            }
+            tie_t = 1.0;
+            tie_a = 0.0;
+            sum = vec3<f32>(0.0);
+            glow = 0.0;
+        }
     }
     shown += t * blend_slab(stops, done, 1.0);
     out.light += mixed.rgb * shown;
@@ -6917,10 +7439,10 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
     return out;
 }
 
-// Without a page the whole front fits in registers. The low
+// With at most one page the whole front fits in registers. The low
 // bits break depth ties in the same order as blend_walk (last slot first).
 // Use one-based indices so even place zero sorts above the stale slots.
-fn blend_local(pixel: u32, head: vec4<u32>, count: u32, lit: bool, mixed: vec4<f32>, range: vec4<f32>) -> BlendPixel {
+fn blend_local(pixel: u32, head: vec4<u32>, count: u32, lit: bool, mixed: vec4<f32>, range: vec4<f32>, page: u32) -> BlendPixel {
     let pixels = blend_order.width * blend_order.height;
     let k = blend_front_r[pixels + pixel];
     var l = vec4<u32>(0u);
@@ -6936,6 +7458,39 @@ fn blend_local(pixel: u32, head: vec4<u32>, count: u32, lit: bool, mixed: vec4<f
     let a = select(vec4<u32>(0u), (k & vec4<u32>(0xffffff00u)) | first, first <= vec4<u32>(count));
     let b = select(vec2<u32>(0u), (more.xy & vec2<u32>(0xffffff00u)) | last, last <= vec2<u32>(count));
     let six = blend_sort_six(a, b);
+    var top = vec4<u32>(six[0], six[1].x);
+    var mid = vec4<u32>(six[1].yz, 0u, 0u);
+    var low = vec4<u32>(0u);
+    // A sorted word retains the index of its original slot. Keep
+    // just the covers and glows, four bytes to a word, and the lights.
+    // The middle group spans the pixel and the beginning of the page.
+    var alpha = vec3<u32>((k.x & 255u) | ((k.y & 255u) << 8u) |
+                          ((k.z & 255u) << 16u) | (k.w << 24u),
+                          (more.x & 255u) | ((more.y & 255u) << 8u), 0u);
+    var glows = vec3<u32>(head.z, head.x >> 16u, 0u);
+    var center = vec4<u32>(more.zw, 0u, 0u);
+    var end = vec4<u32>(0u);
+    if (page != 0u) {
+        let at = page >> 2u;
+        let p0 = blend_front_r[at];
+        let p1 = blend_front_r[at + 1u];
+        let p2 = blend_front_r[at + 2u];
+        let p3 = blend_front_r[at + 3u];
+        alpha.y |= ((p0.x & 255u) << 16u) | (p0.y << 24u);
+        alpha.z = (p0.z & 255u) | ((p0.w & 255u) << 8u) |
+                  ((p1.x & 255u) << 16u) | (p1.y << 24u);
+        glows.y |= p3.x << 16u;
+        glows.z = (p3.x >> 16u) | (p3.y << 16u);
+        center = vec4<u32>(more.zw, p1.zw);
+        end = p2;
+        // An empty slot has key zero even in a partly filed page.
+        let x = select(vec4<u32>(0u), (p0 & vec4<u32>(0xffffff00u)) | vec4<u32>(7u, 8u, 9u, 10u), p0 != vec4<u32>(0u));
+        let y = select(vec2<u32>(0u), (p1.xy & vec2<u32>(0xffffff00u)) | vec2<u32>(11u, 12u), p1.xy != vec2<u32>(0u));
+        let twelve = blend_merge_six(six, blend_sort_six(x, y));
+        top = twelve[0];
+        mid = twelve[1];
+        low = twelve[2];
+    }
     let hazy = range.x + range.y != 0.0;
     let step = f32(1u << blend_order.shift);
     let near = (range.x + 1.0) * step - 1.0;
@@ -6949,17 +7504,22 @@ fn blend_local(pixel: u32, head: vec4<u32>, count: u32, lit: bool, mixed: vec4<f
     var sum = vec3<f32>(0.0);
     var glow = 0.0;
     for (var i = 0u; i < count; i++) {
-        let word = select(six[0], six[1], i >= 3u)[i % 3u];
-        if ((word >> 8u) < (head.y >> 8u)) { break; }
-        let code = (word & 7u) - 1u;
-        let f = blend_own(code, head, k, l, more);
+        let word = top.x;
+        if (word == 0u || (word >> 8u) < (head.y >> 8u)) { break; }
+        let code = (word & 15u) - 1u;
+        let block = code >> 2u;
+        let lane = code & 3u;
+        let light = select(select(l, center, block != 0u), end, block == 2u);
+        let f = vec3<u32>(alpha[block] >> (8u * lane), light[lane], glows[block] >> (8u * lane));
         let cover = f32(f.x & 0xffu) / 255.0;
         tie_t *= 1.0 - cover;
         tie_a += cover;
         sum += blend_unpack(f.y);
         glow += blend_glow_unpack(f.z);
-        let next = select(six[0], six[1], i >= 2u)[(i + 1u) % 3u];
-        if (i + 1u == count || (next >> 8u) != (word >> 8u)) {
+        top = vec4<u32>(top.yzw, mid.x);
+        mid = vec4<u32>(mid.yzw, low.x);
+        low = vec4<u32>(low.yzw, 0u);
+        if (top.x == 0u || (top.x >> 8u) != (word >> 8u)) {
             var before = out.through;
             if (hazy) {
                 let upto = clamp((near - f32(word >> 8u)) / width, 0.0, 1.0);
@@ -7018,14 +7578,20 @@ fn blend_compose(clip: vec4<f32>, lit: bool) -> BlendPixel {
     }
     let stops = blend_finite1(range.w);
     let no_pages = head.w == 0u;
+    let one_page = (head.w >> BLEND_LINK_BITS) == 1u;
     if (count == 0u && no_pages) {
         // Only haze: integrate it once, without fetching any slots.
         let shown = blend_slab(stops, 0.0, 1.0);
         out.light = mixed.rgb * shown;
         out.glow = mixed.a * shown;
         out.through = exp(-stops);
-    } else if (no_pages && count <= BLEND_SLOTS && count <= blend_order.most) {
-        out = blend_local(pixel, head, count, lit, mixed, vec4<f32>(range.xyz, stops));
+    } else if ((no_pages && min(count, BLEND_SLOTS) <= blend_order.most) ||
+               (one_page && 2u * BLEND_SLOTS <= blend_order.most)) {
+        // Even when the pool ran out, the page link says exactly how
+        // many slots can be present. The rest are already in the haze.
+        let page = select(0u, blend_page_at(head.w & BLEND_LINK_MASK), one_page);
+        let slots = select(min(count, BLEND_SLOTS), 2u * BLEND_SLOTS, one_page);
+        out = blend_local(pixel, head, slots, lit, mixed, vec4<f32>(range.xyz, stops), page);
     } else {
         out = blend_walk(pixel, head, mixed, vec4<f32>(range.xyz, stops), lit);
     }
@@ -7055,6 +7621,18 @@ fn fs_blend_glow(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(0.0, 0.0, 0.0, glow);
+}
+
+// Only the wide range stores depth at its native precision. The other
+// formats and multisampled depth retain the geometry pass.
+@fragment
+fn fs_blend_contact(@builtin(position) clip: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let z = textureLoad(blend_range, vec2<i32>(clip.xy), 0).z;
+    if (z <= 0.0) {
+        discard;
+        return 0.0;
+    }
+    return z;
 }
 
 // Glow amount into the scene alpha (additive, alpha channel only), drawn
@@ -7678,6 +8256,26 @@ struct ShadowParams {
 @group(3) @binding(0) var<uniform> shadow_params: ShadowParams;
 @group(3) @binding(1) var shadow_clamp: sampler;
 
+// The opaque bins of the cascades need only a position (Second Life
+// viewer, LLPipeline::renderShadow and shadowV.glsl). With no fragment
+// stage a driver can drop the UV output, but it cannot know layer_push
+// is always zero. Keep the world-space skin products, live morphs and
+// matrix order of vs_shadow, even high above the region.
+@vertex
+fn vs_shadow_depth(
+    @location(0) pos: vec3<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @builtin(instance_index) instance: u32,
+    @builtin(vertex_index) vertex: u32,
+) -> @builtin(position) vec4<f32> {
+    let rec = records[instance];
+    let in = VsIn(pos, vec4<f32>(), vec2<f32>(), joints, weights, instance, vertex);
+    let model = skinned_model(rec, in);
+    let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    return shadow_params.vp * wp;
+}
+
 // How far, as a depth, a masked or blended face is drawn behind its place in
 // the sun's cascades: the margins the shadow lookup had for every surface
 // before it knew the receiver's plane (shadow_cull.rs `layer_push`), wider
@@ -7890,6 +8488,7 @@ const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
 const PART_PILLAR: u32 = 64u;
+const PART_DOT: u32 = 256u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -7991,7 +8590,6 @@ fn vs_particle(in: PartIn) -> PartOut {
 
 @fragment
 fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
-    // slot 0 is white: the default particle is a soft round dot
     let ts = sample_tex(in.texture, in.uv);
     var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
     var opacity = in.color.a;
@@ -8016,7 +8614,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
         tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
         opacity = 1.0;
-    } else if (in.texture == 0u) {
+    } else if ((in.flags & PART_DOT) != 0u) {
+        // the default particle, a soft round dot (pixiesmall.j2c in the
+        // Second Life viewer). Slot 0 does not mean it: a "Blank" particle
+        // is that white, solid to its edges, and as a dot per link its
+        // ribbon was a row of dashes instead of a line.
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
@@ -8060,7 +8662,7 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
 @group(3) @binding(4) var impostor_atlas: texture_2d_array<f32>;
 @group(3) @binding(5) var impostor_sampler: sampler;
 
-override impostor_tiles_per_row: f32 = 8.0;
+override impostor_tiles_per_row: f32 = 4.0;
 
 struct SpriteIn {
     @location(0) center: vec3<f32>,
@@ -8327,24 +8929,63 @@ struct ThinPlaced {
     rest: vec4<f32>,
 };
 
-fn thin_vertex(in: VsIn, rec: DrawRecord) -> ThinPlaced {
-    let model = eye_model(rec, in);
-    let morph = lip_delta(rec, in);
+// Keep material fields out of the pose calculation. In particular a
+// rigged attachment gets its placement from the skeleton, so there is
+// no model matrix to fetch from its own record. Previous placement
+// reads prev_models rather than this frame's model.
+fn thin_pose(slot: u32, flags: vec4<u32>, skin_info: u32) -> DrawRecord {
+    var pose: DrawRecord;
+    pose.flags = flags;
+    let bits = pose.flags.x;
+    if ((bits & SIMPLE_RIG) != SIMPLE_RIG) {
+        pose.model = records[slot].model;
+    }
+    pose.identity.z = skin_info;
+    // Both rigid and rigged hair can use the thin pass. Keep the card
+    // mapping and soft contact exclusion for current and previous poses.
+    if ((bits & FLAG_ANCHORED) != 0u) {
+        pose.hair = records[slot].hair;
+    }
+    if ((bits & (FLAG_LIP_SYNC | FLAG_TEX_ANIM)) != 0u) {
+        pose.anim = records[slot].anim;
+    }
+    return pose;
+}
+
+fn thin_vertex(in: VsIn, pose: DrawRecord, normal_mapped: bool) -> ThinPlaced {
+    let model = eye_model(pose, in);
+    let morph = lip_delta(pose, in);
+    return thin_at(in, pose, model, morph, normal_mapped);
+}
+
+fn thin_at(in: VsIn, rec: DrawRecord, model: mat4x4<f32>, morph: mat2x3<f32>, normal_mapped: bool) -> ThinPlaced {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = eye_vertex(rec, in, model, rest);
     var out: ThinVs;
     out.clip = eye_clip(rec, in, model, ep);
     out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
-    var st = face_st(in, rec);
+    // No normal map, planar mapping or animation. The diffuse transform
+    // and mask are evaluated from the original record in the fragment.
+    if ((rec.flags.x & (FLAG_PLANAR | FLAG_TEX_ANIM)) == 0u && !normal_mapped) {
+        out.st = in.uv;
+        out.word = in.instance & ONCE_RECORD;
+        return ThinPlaced(out, ep, rest);
+    }
+    // Use the original record for planar coordinates and animation.
+    // The pose of a rigged attachment can omit the model matrix.
+    var st = in.uv;
     let animated = has_tex_anim(rec);
+    if ((rec.flags.x & FLAG_PLANAR) != 0u) {
+        st = face_st(in, records[in.instance]);
+    }
     let pbr = (rec.flags.x & FLAG_PBR) != 0u;
     if (animated) {
-        st = tex_anim_st(st, rec, frame.anim_clock.zw);
+        st = tex_anim_st(st, records[in.instance], frame.anim_clock.zw);
     }
     out.st = st;
     out.tangent = vec3<f32>(0.0);
     var hand = 0u;
-    if (rec.tex.y != 1u) {
+    if (normal_mapped) {
         hand = ONCE_HAND_PIXEL;
         if ((frame_light_mode_z() & TANGENT_VERTEX) != 0u && !(pbr && animated)) {
             let vt = vertex_tangent(in);
@@ -8352,7 +8993,9 @@ fn thin_vertex(in: VsIn, rec: DrawRecord) -> ThinPlaced {
                 let t = eye_tangent(rec, model, vt.xyz, out.normal);
                 var tw = vec4<f32>(t, vt.w);
                 if (pbr) {
-                    tw = tangent_space_transform(t, vt.w, normalize(out.normal), rec.mat_uv.xy, rec.legacy.x);
+                    tw = tangent_space_transform(
+                        t, vt.w, normalize(out.normal),
+                        records[in.instance].mat_uv.xy, records[in.instance].legacy.x);
                 }
                 if (dot(tw.xyz, tw.xyz) > 1e-20) {
                     out.tangent = normalize(tw.xyz);
@@ -8364,7 +9007,11 @@ fn thin_vertex(in: VsIn, rec: DrawRecord) -> ThinPlaced {
             // (vs_main's uv_t)
             var uv_t = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
             if (pbr) {
-                uv_t = select(once_uv(st, rec), pbr_uv(st, rec.mat_uv, rec.legacy.x), rec.legacy.w >= 0.0);
+                // once_uv on a PBR face uses the base color transform.
+                uv_t = select(
+                    pbr_uv(st, records[in.instance].uv_st, records[in.instance].params.x),
+                    pbr_uv(st, records[in.instance].mat_uv, records[in.instance].legacy.x),
+                    records[in.instance].legacy.w >= 0.0);
             }
             out.tangent = vec3<f32>(uv_t, 0.0);
         }
@@ -8373,16 +9020,43 @@ fn thin_vertex(in: VsIn, rec: DrawRecord) -> ThinPlaced {
     return ThinPlaced(out, ep, rest);
 }
 
+// A translucent static surface still needs sheet_lead in eye_clip.
+const THIN_STATIC_EXCLUDE: u32 = DEPTH_STATIC_EXCLUDE | FLAG_TEX_ANIM | FLAG_PLANAR;
+
+// Keep the rigged, static and general calls separate in both entry points.
+// Each mask restates bits already checked, so the compiler can discard
+// unrelated pose, tangent and UV work inside thin_vertex and motion_clips.
+// The other bits (including PBR and the layer rank) pass through unchanged.
+
+fn thin_scene_vertex(in: VsIn) -> ThinVs {
+    let normal_mapped = records[in.instance].tex.y != 1u;
+    let flags = records[in.instance].flags;
+    let skin_info = records[in.instance].identity.z;
+    if (plain_rig(flags.x)) {
+        let bits = (flags.x & ~COMPLEX_POSE) | SIMPLE_RIG;
+        let pose = thin_pose(in.instance, vec4<u32>(bits, flags.yzw), skin_info);
+        if (!normal_mapped) {
+            return thin_vertex(in, pose, false).out;
+        }
+        return thin_vertex(in, pose, true).out;
+    }
+    if ((flags.x & THIN_STATIC_EXCLUDE) == 0u) {
+        let pose = thin_pose(in.instance, vec4<u32>(flags.x & ~THIN_STATIC_EXCLUDE, flags.yzw), skin_info);
+        return thin_vertex(in, pose, normal_mapped).out;
+    }
+    return thin_vertex(in, thin_pose(in.instance, flags, skin_info), normal_mapped).out;
+}
+
 @vertex
 fn vs_thin(in: VsIn) -> ThinVs {
-    return thin_vertex(in, records[in.instance]).out;
+    return thin_scene_vertex(in);
 }
 
 // The same where the vertices may read what the culling said of each face
 // (renderer.rs `weather_vertices`).
 @vertex
 fn vs_thin_weather(in: VsIn) -> ThinVs {
-    var out = thin_vertex(in, records[in.instance]).out;
+    var out = thin_scene_vertex(in);
     out.word |= once_weather(in.instance);
     return out;
 }
@@ -8400,13 +9074,31 @@ struct ThinNormalVs {
     @location(5) @interpolate(flat) word: u32,
 };
 
-fn thin_normal_vertex(in: VsIn) -> ThinNormalVs {
-    let rec = records[in.instance];
-    let placed = thin_vertex(in, rec);
+fn thin_motion(in: VsIn, rec: DrawRecord, normal_mapped: bool) -> ThinNormalVs {
+    let placed = thin_vertex(in, rec, normal_mapped);
     let t = placed.out;
     let motion = motion_clips(rec, in, placed.rest, placed.ep);
     let word = t.word | select(0u, ONCE_COMPOSITION, normal_composition(rec) != 0.0);
     return ThinNormalVs(t.clip, t.normal, t.tangent, t.st, motion[0].xy, motion[1].xyw, word);
+}
+
+fn thin_normal_vertex(in: VsIn) -> ThinNormalVs {
+    let normal_mapped = records[in.instance].tex.y != 1u;
+    let flags = records[in.instance].flags;
+    let skin_info = records[in.instance].identity.z;
+    if (plain_rig(flags.x)) {
+        let bits = (flags.x & ~COMPLEX_POSE) | SIMPLE_RIG;
+        let pose = thin_pose(in.instance, vec4<u32>(bits, flags.yzw), skin_info);
+        if (!normal_mapped) {
+            return thin_motion(in, pose, false);
+        }
+        return thin_motion(in, pose, true);
+    }
+    if ((flags.x & THIN_STATIC_EXCLUDE) == 0u) {
+        let pose = thin_pose(in.instance, vec4<u32>(flags.x & ~THIN_STATIC_EXCLUDE, flags.yzw), skin_info);
+        return thin_motion(in, pose, normal_mapped);
+    }
+    return thin_motion(in, thin_pose(in.instance, flags, skin_info), normal_mapped);
 }
 
 @vertex

@@ -94,8 +94,10 @@ impl App {
         if system {
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(url));
         } else if marketplace_url {
+            self.photo_window_waits();
             self.marketplace_ui.open(Some(url));
         } else {
+            self.photo_window_waits();
             self.web_browser_ui.go_to(&url);
             let window = ui::web_browser::WINDOW;
             ui::widgets::open_floater(&self.egui_ctx, window, &mut self.panels.web_browser);
@@ -113,6 +115,33 @@ impl App {
     /// A web link whose text names another site, `says`.
     fn open_named_link(&mut self, url: String, says: String) {
         self.gate_web_link(url, None, false, Some(says));
+    }
+
+    /// The question a link asks before it opens (`gate_web_link`), and its
+    /// answer: over the world, and over the photo mode, where a scripted
+    /// object's "Open link" is clicked too.
+    pub(super) fn link_question(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        if let Some(ask) = self.url_confirm.as_mut()
+            && let Some(yes) =
+                ui::context::external_link_confirm(ctx, p, &ask.url, &mut ask.dont_warn, ask.danger, ask.launch, ask.says.as_deref())
+            && let Some(ask) = self.url_confirm.take()
+        {
+            let UrlConfirm {
+                url,
+                dont_warn,
+                entry,
+                launch,
+                ..
+            } = ask;
+            if yes {
+                // (the system browser's question has no such box)
+                if dont_warn && !launch {
+                    self.settings.warn_external_links = false;
+                    self.settings.save();
+                }
+                self.route_web_link(url, entry);
+            }
+        }
     }
 
     /// A link a built-in browser's page opened in a new window after a press
@@ -1115,7 +1144,10 @@ impl App {
                     self.flush_build();
                 }
             }
-            CtxAction::Inspect(id) => self.inspect_object(id),
+            CtxAction::Inspect(id) => {
+                self.photo_window_waits();
+                self.inspect_object(id);
+            }
             CtxAction::InspectAvatar(id) => self.inspect_avatar(id),
             CtxAction::Derender { id, permanent } => self.derender(id, permanent),
 
@@ -1284,6 +1316,7 @@ impl App {
             }
             CtxAction::ShowPlaceInfo(region, pos) => {
                 if let Some(region) = self.grid_region(&region) {
+                    self.photo_window_waits();
                     self.show_place_profile(crate::world::place_details::Source::Link { region, pos });
                 }
             }
@@ -1293,14 +1326,23 @@ impl App {
                 };
                 // LLWorldMapHandler::handle: trackURL, then the map opens
                 // centred on the place ("center")
+                self.photo_window_waits();
                 self.world.map.show_region(&region, pos);
                 self.show_world_map();
             }
-            CtxAction::TeleportToPlace(region, pos) if self.settings.confirm_teleports => self.place_confirm = Some((region, pos, false)),
+            CtxAction::TeleportToPlace(region, pos) if self.settings.confirm_teleports => {
+                self.photo_window_waits();
+                self.place_confirm = Some((region, pos, false));
+            }
             CtxAction::TeleportToPlace(region, pos) => {
                 self.teleport_to_location(region, pos);
             }
-            CtxAction::AppLink(link) => self.run_app_link(link),
+            CtxAction::AppLink(link) => {
+                if link.opens_window() {
+                    self.photo_window_waits();
+                }
+                self.run_app_link(link);
+            }
             CtxAction::PageChat { channel, text } => self.ask_page_chat(channel, &text),
             CtxAction::OpenUrl(url) => self.open_web_link(url, None),
             CtxAction::OpenNamedLink { url, says } => self.open_named_link(url, says),

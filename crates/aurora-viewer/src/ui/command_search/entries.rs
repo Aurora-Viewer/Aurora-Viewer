@@ -69,8 +69,11 @@ impl Entry {
 /// Log Out, by the end of its id.
 const LOG_OUT: &str = "/ui-bars-log-out";
 
+/// Set home to here, by the end of its id.
+const SET_HOME: &str = "/world-set-home-here";
+
 /// Commands that change at once how others see the avatar, where it lives or
-/// the whole interface, without asking; by the end of their ids.
+/// the whole interface, without a window that asks; by the end of their ids.
 const ACTS: [&str; 17] = [
     "/ui-bars-invisible",
     "/common-do-not-disturb",
@@ -84,7 +87,7 @@ const ACTS: [&str; 17] = [
     "/immersive_item",
     "/ui-bars-immersive-hide-tags",
     "/world-hide-particles",
-    "/world-set-home-here",
+    SET_HOME,
     "/ui-context-reset-skeleton",
     "/ui-context-reset-skeleton-and-animations",
     "/avatar-health-undeform",
@@ -101,6 +104,12 @@ impl Entry {
     /// It changes something at once that is not seen in the palette ([`ACTS`]).
     pub(super) fn acts(&self) -> bool {
         matches!(&self.run, Run::Menu(id) if ACTS.iter().any(|act| id.ends_with(act)))
+    }
+
+    /// What it asks in its row before it runs: the home there was before is
+    /// lost.
+    pub(super) fn asks(&self) -> Option<&'static str> {
+        matches!(&self.run, Run::Menu(id) if id.ends_with(SET_HOME)).then(|| tr!("command-search-asks-home"))
     }
 
     /// A command right in a menu, or a page of Preferences and not one of its
@@ -124,7 +133,7 @@ impl Entry {
 
 /// What a command is called, without what its menu writes behind it: "…" when
 /// it opens a window, its key ("Mouselook (M)").
-pub(super) fn called(label: &str) -> &str {
+pub(crate) fn called(label: &str) -> &str {
     let label = label.trim();
     let name = label.trim_end_matches(['…', '.']);
     let name = match name.strip_suffix([')', '）']).and_then(|open| open.rfind(['(', '（'])) {

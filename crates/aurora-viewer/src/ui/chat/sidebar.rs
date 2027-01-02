@@ -754,12 +754,14 @@ fn local_sub(world: &World, st: &ChatUi) -> String {
 }
 
 /// The last message of a conversation in a few words: "Name: text", ours
-/// "You: text", an emote as it reads; its links by their labels, as in the
-/// conversation (#947), the entry eliding the result.
+/// "You: text", an emote as it reads, an answer without what it quotes; its
+/// links by their labels, as in the conversation (#947), the entry eliding
+/// the result.
 fn preview(world: &World, scope: NameScope, line: &crate::world::ChatLine, named: bool) -> String {
     let own = world.own_name();
     let name = super::sender_name(world, &own, line);
     let (text, _) = super::line_body(line, &name);
+    let text = super::quote::answer(line.kind, &text);
     let text = super::resolved_text_in(world, line.wording(scope), &text);
     let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");

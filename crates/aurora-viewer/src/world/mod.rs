@@ -257,6 +257,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod sent_copies;
 pub mod session_echo;
 pub mod sim_console;
 pub mod social;
@@ -1093,6 +1094,9 @@ pub struct World {
     /// The photo's isolation (`snapshot::isolate`): read with the parcel
     /// filter by `parcel_object_visibility`.
     pub photo_isolation: crate::snapshot::isolate::Isolation,
+    /// Where the avatars of a strobe's recording are drawn in the frame, in
+    /// render space (`scene::replay`).
+    pub replayed: HashMap<Uuid, (Vec3, glam::Quat)>,
     /// Inventory item of the Aurora bridge while its factory sets it up
     /// (`bridge::Bridge::update`), nil otherwise: its worn object is the
     /// Library container until the simulator applies its new look, and the
@@ -1655,6 +1659,7 @@ impl World {
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
+            replayed: HashMap::new(),
             concealed_attachment: Uuid::nil(),
             kept_huds: None,
             avatar_studio: false,
@@ -4631,7 +4636,10 @@ impl World {
                 self.listed_worn.insert(id, a.attachments.clone());
                 let own = id == self.agent_id;
                 let received = if own {
-                    self.appearance_cof_version(&id).max(self.outfit.stepped_cof_version())
+                    // older than the version a rebake stepped to is stale;
+                    // that version itself is the bake we asked for
+                    self.appearance_cof_version(&id)
+                        .max(self.outfit.stepped_cof_version().saturating_sub(1))
                 } else {
                     -1
                 };
@@ -4646,7 +4654,10 @@ impl World {
                     }
                     AppearanceVerdict::Empty { refresh } => {
                         // no reliable basis to know where the bakes are
-                        if refresh {
+                        // not for the answer to our own rebake: that
+                        // would step and ask again for as long as it is empty
+                        let stepped = self.outfit.stepped_cof_version();
+                        if refresh && !(stepped >= 0 && a.cof_version == stepped) {
                             log::info!("empty own appearance: forcing a refresh");
                             self.notifications.push(
                                 notifications::Kind::Info,
@@ -5188,6 +5199,7 @@ impl World {
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
                 self.refresh_inventory_offer_names(&who);
+                self.resolve_history_senders(&who);
                 self.refresh_link_offer_owners(Some(&who));
                 None
             }
@@ -5195,6 +5207,7 @@ impl World {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
                 let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
                 self.refresh_inventory_offer_names(&who);
+                self.resolve_history_senders(&who);
                 self.refresh_link_offer_owners(Some(&who));
                 None
             }
@@ -5205,6 +5218,7 @@ impl World {
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
                 self.refresh_inventory_offer_names(&[name.id]);
+                self.resolve_history_senders(&[name.id]);
                 self.refresh_link_offer_owners(Some(&[name.id]));
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
@@ -6409,6 +6423,7 @@ impl World {
             }
             return;
         }
+        self.own_session_copy(&im);
         if self.im_blocked(&im) {
             return;
         }
@@ -7646,9 +7661,39 @@ impl World {
     pub fn record_notification_history(&mut self) {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
+        self.file_departures();
+    }
+
+    fn file_departures(&mut self) {
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
         }
+    }
+
+    /// A song of the radio starts, shown as a notification: in "To do"
+    /// (`Notifications::play_song`), and no longer in the history if it is
+    /// the last one there, the music stopped and started again.
+    pub fn play_song(&mut self, song: &str) {
+        self.file_song_before(song);
+        self.notifications.play_song(aurora_i18n::tr!("app-stream-title-toast"), song);
+    }
+
+    /// The song of the last silence (`Notifications::pause_song`) is heard
+    /// again: back in "To do" without being announced twice. Nothing happens
+    /// when none was put away.
+    pub fn resume_song(&mut self) {
+        if let Some(song) = self.notifications.take_paused_song() {
+            self.file_song_before(&song);
+            self.notifications.resume_song(aurora_i18n::tr!("app-stream-title-toast"), song);
+        }
+    }
+
+    /// The song before `song` is filed first: it says whether `song` is new
+    /// in the history.
+    fn file_song_before(&mut self, song: &str) {
+        self.notifications.end_song();
+        self.file_departures();
+        self.notification_history.song_again(song);
     }
 
     /// The message entries whose conversation has been read leave the bell.
@@ -8531,7 +8576,8 @@ impl World {
 #[derive(Debug, PartialEq, Eq)]
 enum AppearanceVerdict {
     Apply,
-    /// Our own, for a COF version we already have (or stepped past).
+    /// Our own, for a COF version we already have, or one older than a rebake
+    /// stepped to.
     Stale,
     /// One visual parameter or none; `refresh` for our own once one was
     /// received (we may show as a cloud).
@@ -8543,7 +8589,8 @@ enum AppearanceVerdict {
 /// The checks of LLVOAvatar::processAvatarAppearance
 /// (indra/newview/llvoavatar.cpp, originally LGPL 2.1): our own appearance
 /// never rolls back to a COF version already received (`received` also
-/// counts the version the IncrementCOFVersion answer slammed), server bakes
+/// covers the versions before the one IncrementCOFVersion answered), server
+/// bakes
 /// only; a message with one parameter or none says nothing reliable and is
 /// dropped for everyone, with a forced refresh for ours.
 fn appearance_verdict(a: &AvatarAppearance, own: bool, received: i32) -> AppearanceVerdict {
@@ -8667,6 +8714,30 @@ mod appearance_tests {
             ..appearance(5, 253)
         };
         assert_eq!(appearance_verdict(&legacy, true, 7), AppearanceVerdict::Apply);
+    }
+
+    #[test]
+    fn the_bake_of_a_rebaked_version_is_applied() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.apply(NetEvent::Appearance(appearance(8, 253)));
+        world.apply(NetEvent::CofVersionIncremented(Some(10)));
+        // older than the stepped version: the region sends what it had again
+        world.apply(NetEvent::Appearance(appearance(9, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
+        world.apply(NetEvent::Appearance(appearance(10, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 10);
+    }
+
+    /// The step's answer is a number from the network: the lowest one must not
+    /// overflow the stale threshold.
+    #[test]
+    fn the_lowest_stepped_version_leaves_bakes_applied() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.apply(NetEvent::CofVersionIncremented(Some(i32::MIN)));
+        world.apply(NetEvent::Appearance(appearance(8, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
     }
 
     #[test]

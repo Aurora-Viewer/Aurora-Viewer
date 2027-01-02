@@ -692,6 +692,19 @@ pub fn hidden(text: &str) {
     });
 }
 
+/// Text of the line that nothing draws and that belongs to no piece: the sign
+/// of a quoted line and the line breaks around it (`quote.rs`). A selection
+/// that goes over it copies it; one that ends at the piece before it does
+/// not, unlike [`hidden`].
+pub fn unseen(text: &str) {
+    CURRENT.with_borrow_mut(|c| {
+        if let Some(c) = c.as_mut() {
+            c.chars += text.chars().count();
+            c.text.push_str(text);
+        }
+    });
+}
+
 /// [`atom_end`] for a piece that may wrap (a link, [`row_rects`]): selected,
 /// its background is under each of its rows, not under their union, which
 /// covered the sender's name before a link that started on the name's row
