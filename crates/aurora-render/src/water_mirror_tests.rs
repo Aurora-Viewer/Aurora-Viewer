@@ -45,6 +45,12 @@ fn picture_colour(uv: vec2<f32>, level: f32) -> vec4<f32> {
     return vec4<f32>(picture(px).y);
 }
 fn sky_color(dir: vec3<f32>) -> vec3<f32> { return vec3<f32>(0.0); }
+// Stand ins for the fog helpers water_mirror calls (common.wgsl), with no
+// fog, so the extracted function compiles on its own.
+const FOG_MODE_OFF: u32 = 0u;
+fn camera_underwater() -> bool { return false; }
+fn fog_mode() -> u32 { return FOG_MODE_OFF; }
+fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> { return col_in; }
 "#;
 
 const CASES: &str = r#"

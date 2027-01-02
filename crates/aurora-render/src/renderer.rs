@@ -20175,13 +20175,14 @@ impl Backend {
         // Its shadows are the main view's cascades (shadow_factor picks them
         // from the real camera); without the probes its surfaces took the
         // sky's light, pale skin and black latex turned blue (#3479)
-        let refl_frame = |this: &Self, n: Vec3, d: f32, keep_offset: f32, lit: bool| {
+        // `water`: planar water sets misc.w to 3 (`water_reflection_pass`);
+        // hero mirrors and other mirrored views stay at 2 (`mirrored_pass`).
+        let refl_frame = |this: &Self, n: Vec3, d: f32, keep_offset: f32, lit: bool, water: bool| {
             let m = reflection_matrix(n, d);
             let mut rf = f.clone();
             rf.shadows = lit && f.shadows;
             let mut u = this.frame_uniforms(&rf, f.view * m, None, &cascades, &splits, &sky_air);
-            // 2: a reflection pass whose view is mirrored (mirrored_pass, common.wgsl)
-            u.misc = [0.0, 0.0, 0.0, 2.0];
+            u.misc = [0.0, 0.0, 0.0, if water { 3.0 } else { 2.0 }];
             u.clip_plane = n.extend(d + keep_offset).to_array();
             if lit {
                 u.light_sets.mode[2] |= crate::probes::capture_lighting::LIT;
@@ -20203,7 +20204,7 @@ impl Backend {
         // `gi_points`, common.wgsl `reflection_open`; TRACED_SKY tells them)
         let mut gi_points: [Option<Vec3>; 2] = [None; 2];
         if do_water_refl {
-            let mut u = refl_frame(self, Vec3::Z, -f.water_height, 0.05, false);
+            let mut u = refl_frame(self, Vec3::Z, -f.water_height, 0.05, false, true);
             // The mirror flips z after the bend: a point bent down by the
             // drop would come out raised by it, its reflection twice the
             // drop too high. Bent up, it comes out as the reflection of the
@@ -20218,7 +20219,7 @@ impl Backend {
         }
         if let Some(m) = &mirror {
             let n = m.normal.normalize_or(Vec3::Z);
-            let mut u = refl_frame(self, n, -n.dot(m.point), 0.01, true);
+            let mut u = refl_frame(self, n, -n.dot(m.point), 0.01, true, false);
             u.sky_star_pass = star_pass(&self.targets.mirror);
             // (half a metre in front of it, on the camera's side: on its
             // plane the place is the mirror's own panel)

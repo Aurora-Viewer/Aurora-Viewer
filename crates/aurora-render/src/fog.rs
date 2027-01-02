@@ -1659,4 +1659,178 @@ mod tests {
         // the fine octave repeats on the tile too
         assert!(include_str!("shaders/fog.wgsl").contains("q / (FOG_NOISE_PERIOD * 0.25)"));
     }
+
+    /// Legacy water scales reflection by `df2.y`. Scaling a fog-saturated
+    /// colour pulls it below the fog light; keeping the fog light and scaling
+    /// only the remainder does not.
+    #[test]
+    fn legacy_reflection_scale_keeps_fog_saturated_colour() {
+        let fog_light = 0.6_f32;
+        let radiance = 0.6_f32;
+        let scale = 0.63_f32;
+        let scaled_whole = radiance * scale;
+        let scaled_scene = (radiance - fog_light) * scale + fog_light;
+        assert!(
+            scaled_whole < fog_light - 0.05,
+            "scaling the whole colour darkens fog-saturated reflection"
+        );
+        assert!(
+            (scaled_scene - fog_light).abs() < 1e-5,
+            "scaling only the scene term must leave fog light intact"
+        );
+    }
+
+    /// Affine fog `c * t + light * (1 - t)` applied twice to a dark colour
+    /// moves it further toward the fog's light than a single pass: that is
+    /// what washed dark water reflections when the planar reflection and
+    /// `water_pixel` both fogged them.
+    #[test]
+    fn fogging_a_dark_colour_twice_lightens_it_more_than_once() {
+        let t = 0.55_f32;
+        let light = 0.85_f32;
+        let dark = 0.04_f32;
+        let once = dark * t + light * (1.0 - t);
+        let twice = once * t + light * (1.0 - t);
+        assert!(twice > once, "second pass must lift a dark colour further: {once} -> {twice}");
+        assert!(
+            (twice - dark) > (once - dark) * 1.25,
+            "double fog must add clear extra light over a single pass"
+        );
+    }
+
+    /// Rust twin of common.wgsl `water_reflection_pass` / `mirrored_pass`.
+    fn is_water_reflection_pass(misc_w: f32) -> bool {
+        misc_w > 2.5
+    }
+
+    fn is_mirrored_pass(misc_w: f32) -> bool {
+        misc_w > 1.5
+    }
+
+    #[test]
+    fn water_reflection_pass_matches_misc_w_not_the_clip_plane() {
+        assert!(is_water_reflection_pass(3.0), "planar water sets misc.w to 3");
+        assert!(!is_water_reflection_pass(2.0), "hero mirrors stay at misc.w 2");
+        assert!(
+            is_mirrored_pass(2.0) && is_mirrored_pass(3.0),
+            "water and mirrors are both mirrored views"
+        );
+        assert!(!is_water_reflection_pass(1.0), "non-mirrored reflection is not water");
+        assert!(!is_water_reflection_pass(0.0), "main view is not water");
+        // An upward-facing hero mirror shares the water's clip plane shape:
+        // misc.w, not the plane, must decide.
+        let horizontal_mirror_clip = [0.0_f32, 0.0, 1.0, 12.0];
+        assert!(horizontal_mirror_clip[2] > 0.9 && horizontal_mirror_clip[0].abs() + horizontal_mirror_clip[1].abs() < 0.05);
+        assert!(!is_water_reflection_pass(2.0), "horizontal hero mirrors must keep fog (misc.w 2)");
+    }
+
+    #[test]
+    fn weather_fog_keeps_mirrored_water_path_and_water_pixel_avoids_double_fog() {
+        let common = crate::common_wgsl();
+        let weather = {
+            let start = common.find("fn weather_fog(").expect("weather_fog");
+            let rest = &common[start + 1..];
+            let end = rest.find("\nfn ").expect("function after weather_fog");
+            &common[start..start + 1 + end]
+        };
+        assert!(
+            !weather.contains("water_reflection_pass()"),
+            "weather fog must run on the planar water reflection so distant hits stay fogged"
+        );
+        let detector = {
+            let start = common.find("fn water_reflection_pass(").expect("water_reflection_pass");
+            let rest = &common[start + 1..];
+            let end = rest.find("\nfn ").expect("function after water_reflection_pass");
+            &common[start..start + 1 + end]
+        };
+        assert!(
+            detector.contains("frame_misc().w > 2.5"),
+            "water pass is misc.w 3, not a horizontal clip heuristic"
+        );
+        assert!(
+            !detector.contains("clip_plane"),
+            "clip plane shape must not classify hero mirrors as water"
+        );
+        let env = crate::env_wgsl();
+        assert!(
+            env.contains("lit_fb = weather_fog(fb, surface_fog_pos)"),
+            "water_pixel fogs refraction at the water point"
+        );
+        assert!(
+            env.contains("mix(lit_fb, radiance, reflectance)"),
+            "reflection radiance is mixed in after its own fog, not fogged again"
+        );
+        assert!(
+            !env.contains("weather_fog(color, vec3<f32>(in.world_pos.xy, in.level))"),
+            "the mixed surface colour must not take a second weather fog pass"
+        );
+        // Plain sky has no weather fog; fog that fallback before probes / SSR.
+        // Presence alone is not enough: a reordered copy that fogs after
+        // probes/SSR must fail (it would fog composed radiance).
+        let sky_fallback = {
+            let start = env.find("Plain sky has no weather fog").expect("sky fallback fog comment");
+            let slice = &env[start..start + 1400];
+            let fog_at = slice
+                .find("radiance = weather_fog(radiance, vec3<f32>(in.world_pos.xy, in.level))")
+                .expect("non-planar sky reflection must take weather fog at the water");
+            let probes_at = slice.find("if (probes_on())").expect("probes follow the sky fallback");
+            let ssr_at = slice.find("ssr_trace").expect("SSR follows the sky fallback");
+            assert!(
+                fog_at < probes_at && fog_at < ssr_at,
+                "sky fog must run before probes or SSR can replace or mix radiance"
+            );
+            // A copy with the fog call moved after probes and SSR must fail.
+            let mut reordered = slice.to_string();
+            let fog_line = "radiance = weather_fog(radiance, vec3<f32>(in.world_pos.xy, in.level));";
+            reordered = reordered.replacen(fog_line, "", 1);
+            let ssr_line_at = reordered.find("ssr_trace").expect("ssr_trace in reordered copy");
+            let insert_at = reordered[ssr_line_at..]
+                .find('\n')
+                .map(|n| ssr_line_at + n + 1)
+                .expect("line after ssr_trace");
+            reordered.insert_str(insert_at, &format!("        {fog_line}\n"));
+            let fog_moved = reordered.find(fog_line).expect("moved fog call in reordered copy");
+            let probes_moved = reordered.find("if (probes_on())").expect("probes in reordered copy");
+            let ssr_moved = reordered.find("ssr_trace").expect("ssr in reordered copy");
+            assert!(
+                !(fog_moved < probes_moved && fog_moved < ssr_moved),
+                "reordered sky fog after probes/SSR must fail the order check"
+            );
+            slice
+        };
+        let _ = sky_fallback;
+        assert!(
+            env.contains("sky = weather_fog(sky, vec3<f32>(surface.xy, frame.params.y))"),
+            "water_mirror fogs its sky_color fallback at the still water height"
+        );
+        assert!(
+            env.contains("glow = weather_fog(glow, vec3<f32>(surface.xy, frame.params.y))"),
+            "water_meniscus fogs its sky and sun glow at the still water height"
+        );
+        assert!(
+            env.contains("foam_light = weather_fog(foam_light, surface_fog_pos)"),
+            "foam is fogged at the water point before it mixes in"
+        );
+        assert!(
+            env.contains("hidden_radiance = weather_fog(hidden_radiance, vec3<f32>(in.world_pos.xy, in.level))"),
+            "enhanced water fogs the hidden-wave replacement at the still water height"
+        );
+        {
+            let planar = {
+                let start = env
+                    .find("the planar reflection stands for the sky and the probes")
+                    .expect("classic planar reflection branch");
+                &env[start..start + 1200]
+            };
+            assert!(
+                planar.contains("refl_depth <= 0.0")
+                    && planar.contains("radiance = weather_fog(radiance, vec3<f32>(in.world_pos.xy, in.level))"),
+                "classic planar sky pixels (cleared reflection depth) take weather fog"
+            );
+        }
+        assert!(
+            env.contains("(radiance - fog_light) * df2.y + fog_light"),
+            "legacy reflectance scales reflected light without darkening fog light"
+        );
+    }
 }

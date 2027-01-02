@@ -134,7 +134,7 @@ struct Frame {
     params: vec4<f32>,          // x exposure, y water height, z shadows enabled, w light count
     cascade_splits: vec4<f32>,  // view-space distances
     screen: vec4<f32>,          // width, height, 1/w, 1/h
-    misc: vec4<f32>,            // x ssao, y ssr, z water reflection texture, w reflection pass (2: mirrored)
+    misc: vec4<f32>,            // x ssao, y ssr, z water reflection texture, w reflection pass (2: mirrored, 3: planar water)
     clip_plane: vec4<f32>,      // reflection passes: keep dot(n, p) + w >= 0
     cam_right: vec4<f32>,       // camera right axis, w 1 when the distant rain is drawn (env.wgsl `rain_far_drawn`)
     cam_up: vec4<f32>,          // camera up axis, camera-local macro waterline
@@ -1247,6 +1247,12 @@ fn in_reflection_pass() -> bool {
 /// the faces of a probe (probes::face_view).
 fn mirrored_pass() -> bool {
     return frame_misc().w > 1.5;
+}
+
+// Planar water reflection only (`renderer.rs` sets misc.w to 3). Hero mirrors
+// and probe faces stay at 2 so they keep weather fog in their own pass.
+fn water_reflection_pass() -> bool {
+    return frame_misc().w > 2.5;
 }
 
 // frame.light_mode.z, the capture of a probe that lights its surfaces with
@@ -2497,6 +2503,9 @@ fn fog_ign(p: vec2<f32>) -> f32 {
 fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     let mode = fog_mode();
     if (mode == FOG_MODE_OFF) { return col_in; }
+    // Planar water reflections keep fog here: the mirrored camera path is the
+    // full optical path (eye to water to object). `water_pixel` must not fog
+    // that radiance again, or dark docks wash toward the fog light.
     // (a surface's colour below zero, as the void sea's far off at night,
     // would come out darker than the fog in front of it)
     let col = max(col_in, vec3<f32>(0.0));

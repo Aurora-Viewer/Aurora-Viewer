@@ -1639,6 +1639,13 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
         let h=normalize(normalize(frame.sun_dir.xyz)+v);
         glow+=frame.sun_color.rgb*frame.sun_dir.w*pow(max(dot(curve,h),0.0),80.0)*0.8;
     }
+    // The line mixes plain sky and sun into an already fogged surface colour.
+    // Fog the glow alone so the water edge does not stay bright through dense
+    // fog, without fogging `color` again. Still water height, not the waves':
+    // crest and trough fog must stay the same.
+    if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+        glow = weather_fog(glow, vec3<f32>(surface.xy, frame.params.y));
+    }
     return mix(color,glow,line*0.6);
 }
 
@@ -1764,7 +1771,17 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     // far past it.
     let far = clamp(along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
     let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
-    if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
+    if (depth * 2000.0 * max(along.w, 0.5) > start.z) {
+        // sky_color has no weather fog; the planar texture's sky pixels are
+        // drawn without fog.draw_sky. Fog this fallback at the still water
+        // height, and leave texture hits alone (they already hold the
+        // mirrored camera's fog).
+        var sky = sky_color(dir);
+        if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+            sky = weather_fog(sky, vec3<f32>(surface.xy, frame.params.y));
+        }
+        return sky;
+    }
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
@@ -2326,16 +2343,40 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = water_mirror(in.world_pos, normalize(vec3<f32>(ray.xy, max(ray.z, 0.001))));
             }
             // (the next wave's near face: mostly the water's own colour,
-            // with a little of the sky)
-            radiance = mix(radiance, mix(fb, frame.sky_horizon.rgb * 0.3, 0.25), hidden);
+            // with a little of the sky). Unfogged fb/horizon; fog it at the
+            // still water height so sloping facets do not stay clear through
+            // dense fog while nearby mirror hits are fogged.
+            var hidden_radiance = mix(fb, frame.sky_horizon.rgb * 0.3, 0.25);
+            if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+                hidden_radiance = weather_fog(hidden_radiance, vec3<f32>(in.world_pos.xy, in.level));
+            }
+            radiance = mix(radiance, hidden_radiance, hidden);
         } else {
             // the planar reflection stands for the sky and the probes:
-            // neither is read under it
+            // neither is read under it. Geometry hits already hold the
+            // mirrored camera's weather fog; sky was drawn without
+            // fog.draw_sky and left depth cleared at 0, so fog only those.
             let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
             radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+            let refl_size = vec2<f32>(textureDimensions(water_refl_depth));
+            let refl_depth = textureLoad(
+                water_refl_depth,
+                min(vec2<i32>(ruv * refl_size), vec2<i32>(refl_size) - 1),
+                0,
+            );
+            if (refl_depth <= 0.0 && !camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+                radiance = weather_fog(radiance, vec3<f32>(in.world_pos.xy, in.level));
+            }
         }
     } else {
+        // Plain sky has no weather fog (common.wgsl sky_color). Fog it at the
+        // still water height before probes or SSR replace or mix it: those
+        // already carry the main view's fog, and fogging the mixed colour
+        // again washed dark reflections.
         radiance = sky_color(vec3<f32>(sky_dir.x, sky_dir.y, abs(sky_dir.z)));
+        if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+            radiance = weather_fog(radiance, vec3<f32>(in.world_pos.xy, in.level));
+        }
         if (probes_on()) {
             // without a planar reflection the water reflects its probes
             // as blurred as the EEP asks (doProbeSample: lod = (1 - gloss) x
@@ -2355,7 +2396,17 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // a downpour's rough surface takes the colour and contrast out of the
     // reflection
     radiance = rain_dull(radiance, rain.z * 0.3);
-    if (!water_fx_on(512u)) { radiance *= df2.y; }
+    if (!water_fx_on(512u)) {
+        // Legacy reflectance scales the reflected scene, not the weather fog
+        // light already in radiance. Scaling the whole colour darkened dense
+        // fog on the water.
+        if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+            let fog_light = weather_fog(vec3<f32>(0.0), vec3<f32>(in.world_pos.xy, in.level));
+            radiance = (radiance - fog_light) * df2.y + fog_light;
+        } else {
+            radiance *= df2.y;
+        }
+    }
     if (!legacy_reflects) { radiance = vec3<f32>(0.0); }
 
     // sun glint (punctual light, roughness = blur multiplier)
@@ -2546,8 +2597,24 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         let cos_i = clamp(dot(n,vv),0.0,1.0);
         reflectance = 0.02037+0.97963*pow(1.0-cos_i,5.0);
     }
-    var color = mix(fb, radiance, reflectance) + glint;
-    color = mix(fb, color, min(1.0, fade * 60.0));
+    // Weather fog on refraction and glint at the water point only. Planar
+    // reflection radiance already holds the full optical path (mirrored
+    // camera fog). Probes and SSR already hold the main view's fog. Fogging
+    // the mixed colour again washed dark reflections toward the fog light
+    // (planar houseboats, and Medium's probe path).
+    let surface_fog_pos = vec3<f32>(in.world_pos.xy, in.level);
+    var lit_fb = fb;
+    var lit_glint = glint;
+    if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+        lit_fb = weather_fog(fb, surface_fog_pos);
+        // Additive glint: transmittance only, as apply_fog_additive does.
+        lit_glint = max(
+            weather_fog(glint, surface_fog_pos) - weather_fog(vec3<f32>(0.0), surface_fog_pos),
+            vec3<f32>(0.0),
+        );
+    }
+    var color = mix(lit_fb, radiance, reflectance) + lit_glint;
+    color = mix(lit_fb, color, min(1.0, fade * 60.0));
     if(foam>0.0 || foam_body>0.02) {
         // Foam lies on the waves: lit by the slope of the wave under it, a
         // little wrapped (a heap of bubbles, not a flat sheet), so the
@@ -2569,6 +2636,9 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             foam_light=lit/max(1.0,peak/1.15);
         }
         foam_light=max(foam_light,vec3<f32>(0.0));
+        if (!camera_underwater() && fog_mode() != FOG_MODE_OFF) {
+            foam_light = weather_fog(foam_light, surface_fog_pos);
+        }
         // The bubbles a breaking crest drives under the surface scatter the
         // light back up through the water: a pale glow round and under the
         // foam, in the water's own hue lifted toward white (the turquoise
@@ -2618,15 +2688,11 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // the AV plan), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
-        // the weather's fog over the surface, once: what is seen through it
-        // took the water's fog alone (apply_fog). Measured at the still
-        // water's height (`in.level`), not the waves': the fog thins with the
-        // height over the water it pools on (6 m to a third by default), so
-        // a trough below the still water took it at full density all the
-        // way and a crest's top metres above it far less, and in a gale the
-        // crests' tops showed dark through a fog bank as dashes that moved
-        // with the waves (the human, 2026-11-29)
-        color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
+        // Weather fog was applied to refraction, foam, glint and the plain
+        // sky reflection fallback above, at the still water height
+        // (`in.level`). Planar texture hits, probes and SSR keep the fog they
+        // already hold. ll_haze is the Second Life viewer's air haze after
+        // that, not a second weather fog pass.
     }
     return vec4<f32>(color, 1.0);
 }
