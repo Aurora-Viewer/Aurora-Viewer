@@ -1416,7 +1416,9 @@ same. At 780 they are aimed at the subject: with `viewfinder-point-focus`, the p
 focus instead of the head (the last place of each light in the line).
 `open` shows the photo window at frame 600;
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
-those proportions, to see the mask and the guide; `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
+those proportions, to see the mask and the guide, `full-custom` with a custom
+size of 3840 x 2160, its proportions locked (a format chosen in the strip
+changes the size written at the top left: 3840 x 3840 for 1:1); `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
 also takes a photo of that size at `AURORA_DEMO_SNAPSHOT_FRAME` and saves
 it (in the photo folder, or `<folder>`), from the viewfinder with
 `save-viewfinder[-<words>]:…`, whose words are those of `viewfinder`. The log gives `photo: <W> x <H>

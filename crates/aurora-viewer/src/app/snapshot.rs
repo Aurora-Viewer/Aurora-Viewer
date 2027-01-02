@@ -992,6 +992,14 @@ struct DemoTight {
     base: Option<u64>,
 }
 
+/// The demo's typed size: 3840 x 2160 in 16:9, its proportions locked.
+fn demo_custom_size(s: &mut snapshot::Settings) {
+    s.resolution = snapshot::Resolution::Custom;
+    s.keep_ratio = true;
+    s.custom = [3840, 2160];
+    s.set_aspect(snapshot::Aspect::R16x9, (1920, 1080));
+}
+
 struct DemoPhoto {
     frame: u64,
     /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
@@ -1001,6 +1009,9 @@ struct DemoPhoto {
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
     aspect: Option<snapshot::Aspect>,
+    /// AURORA_DEMO_SNAPSHOT=full-custom: the full-frame view with a typed
+    /// size, its proportions locked.
+    custom: bool,
     inventory: Option<DemoInventory>,
     /// AURORA_DEMO_SNAPSHOT=profile | profile-fail: posted to the demo's
     /// web profile (which refuses it with -fail).
@@ -4004,6 +4015,7 @@ LUT_3D_SIZE {n}
                 &mut self.settings.camera.fov,
                 crate::camera::DEFAULT_FOV,
                 photo,
+                window,
             ));
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
@@ -5025,6 +5037,7 @@ LUT_3D_SIZE {n}
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
+                custom: kind == "full-custom",
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
@@ -5066,8 +5079,12 @@ LUT_3D_SIZE {n}
             self.panels.people = false;
             self.panels.perf = false;
             self.snapshots.ui.full_frame = demo.full_frame;
+            // (the window's size counts for its own proportions only)
             if let Some(a) = demo.aspect {
-                self.settings.snapshot.aspect = a;
+                self.settings.snapshot.set_aspect(a, (1920, 1080));
+            }
+            if demo.custom {
+                demo_custom_size(&mut self.settings.snapshot);
             }
             if let Some(inv) = &demo.inventory {
                 self.snapshots.ui.destination = Destination::Inventory;
@@ -5136,13 +5153,9 @@ LUT_3D_SIZE {n}
                 s.viewfinder.timer = if v.timer { 2 } else { 0 };
                 s.viewfinder.controls = v.controls;
                 if let Some(flip) = v.custom {
-                    let window = (1920, 1080);
-                    s.resolution = snapshot::Resolution::Custom;
-                    s.keep_ratio = true;
-                    s.custom = [3840, 2160];
-                    s.set_aspect(snapshot::Aspect::R16x9, window);
+                    demo_custom_size(s);
                     if flip {
-                        s.flip_custom(window);
+                        s.flip_custom((1920, 1080));
                     }
                 }
                 if v.tilt != 0.0 {
