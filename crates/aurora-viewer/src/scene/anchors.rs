@@ -1078,7 +1078,7 @@ impl Scene {
             }
         }
         // Upload active-avatar Channel-0 body and Channel-1 unquantized collider/plane blocks into binding 11.
-        let st_gpu_on = self.soft_tissue.tier == super::soft_tissue::SoftTissueTier::ModalRom && self.soft_tissue.active();
+        let st_gpu_on = self.soft_tissue.tier == super::soft_tissue::SoftTissueTier::ModalRom && !self.soft_tissue_states.is_empty();
         let mut phys_blocks = Vec::new();
         let mut phys_extra_blocks = Vec::new();
         if st_gpu_on {

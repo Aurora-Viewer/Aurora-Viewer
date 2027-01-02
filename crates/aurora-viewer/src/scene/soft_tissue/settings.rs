@@ -10,11 +10,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftTissueScope {
-    /// Use Aurora's standard SL-compatible 1D spring solver.
+    /// Use Aurora's standard SL-compatible 1D spring solver unless overridden per-avatar.
     #[default]
     Off,
     /// Apply enhanced physics only to our own avatar (and preview copies).
     SelfOnly,
+    /// Apply enhanced physics to our avatar and nearby friends.
+    #[serde(alias = "friends")]
+    FriendsOnly,
     /// Apply enhanced physics to our avatar and nearby non-impostor avatars.
     AllAvatars,
 }
@@ -25,17 +28,63 @@ impl SoftTissueScope {
         match self {
             Self::Off => 0,
             Self::SelfOnly => 1,
-            Self::AllAvatars => 2,
+            Self::FriendsOnly => 2,
+            Self::AllAvatars => 3,
         }
     }
 
     pub fn from_index(i: usize) -> Self {
         match i {
             1 => Self::SelfOnly,
-            2 => Self::AllAvatars,
+            2 => Self::FriendsOnly,
+            3 => Self::AllAvatars,
             _ => Self::Off,
         }
     }
+
+    pub fn includes_others(self) -> bool {
+        matches!(self, Self::FriendsOnly | Self::AllAvatars)
+    }
+}
+
+/// Per-avatar physics override (`Settings::physics_exceptions`, compatible with PR #7600):
+/// `0` = follow viewer preferences, `1` = Always Enhanced, `2` = Always Legacy, `3` = Off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AvatarPhysicsOverride {
+    #[default]
+    Preferences,
+    AlwaysEnhanced,
+    AlwaysLegacy,
+    Off,
+}
+
+impl AvatarPhysicsOverride {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::AlwaysEnhanced,
+            2 => Self::AlwaysLegacy,
+            3 => Self::Off,
+            _ => Self::Preferences,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Preferences => 0,
+            Self::AlwaysEnhanced => 1,
+            Self::AlwaysLegacy => 2,
+            Self::Off => 3,
+        }
+    }
+}
+
+/// Resolved body-physics solver choice for a single avatar before worn-layer check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolvedAvatarPhysics {
+    Off,
+    Legacy,
+    Enhanced,
 }
 
 /// Deformation fidelity tier.
@@ -769,11 +818,51 @@ impl SoftTissueSettings {
         self.scope != SoftTissueScope::Off
     }
 
-    pub fn applies_to(&self, own: bool, distance: f32, slot_index: usize) -> bool {
+    pub fn applies_to(&self, own: bool, friend: bool, distance: f32, slot_index: usize) -> bool {
+        let in_budget = distance <= self.max_distance && slot_index < self.max_avatars as usize;
         match self.scope {
             SoftTissueScope::Off => false,
             SoftTissueScope::SelfOnly => own,
-            SoftTissueScope::AllAvatars => own || (distance <= self.max_distance && slot_index < self.max_avatars as usize),
+            SoftTissueScope::FriendsOnly => own || (friend && in_budget),
+            SoftTissueScope::AllAvatars => own || in_budget,
+        }
+    }
+
+    /// Cohesive per-avatar solver resolution combining master `body_physics_on`,
+    /// per-avatar right-click `exception` (`0..=3`), `SoftTissueScope`, friend status, and crowd budget.
+    /// Note: Worn SL physics layer check remains separate so `AlwaysEnhanced` never forces
+    /// synthesized fallback bounce onto another avatar who is not wearing a physics wearable.
+    pub fn resolve_avatar(
+        &self,
+        body_physics_on: bool,
+        own: bool,
+        friend: bool,
+        exception: u8,
+        is_impostor: bool,
+        soft_rig_ready: bool,
+        distance: f32,
+        slot_index: usize,
+    ) -> ResolvedAvatarPhysics {
+        if !body_physics_on {
+            return ResolvedAvatarPhysics::Off;
+        }
+        match AvatarPhysicsOverride::from_u8(exception) {
+            AvatarPhysicsOverride::Off => ResolvedAvatarPhysics::Off,
+            AvatarPhysicsOverride::AlwaysLegacy => ResolvedAvatarPhysics::Legacy,
+            AvatarPhysicsOverride::AlwaysEnhanced => {
+                if soft_rig_ready && !is_impostor {
+                    ResolvedAvatarPhysics::Enhanced
+                } else {
+                    ResolvedAvatarPhysics::Legacy
+                }
+            }
+            AvatarPhysicsOverride::Preferences => {
+                if soft_rig_ready && !is_impostor && self.applies_to(own, friend, distance, slot_index) {
+                    ResolvedAvatarPhysics::Enhanced
+                } else {
+                    ResolvedAvatarPhysics::Legacy
+                }
+            }
         }
     }
 

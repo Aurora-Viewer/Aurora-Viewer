@@ -83,7 +83,12 @@ pub fn show(
                     .width(142.0)
                     .truncate()
                     .show_choices(ui, |ui| {
-                        for choice in [SoftTissueScope::Off, SoftTissueScope::SelfOnly, SoftTissueScope::AllAvatars] {
+                        for choice in [
+                            SoftTissueScope::Off,
+                            SoftTissueScope::SelfOnly,
+                            SoftTissueScope::FriendsOnly,
+                            SoftTissueScope::AllAvatars,
+                        ] {
                             widgets::choice_value(ui, &mut s.scope, choice, scope_label(choice));
                         }
                     });
@@ -558,25 +563,31 @@ fn show_tab_general(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
         tr!("soft-tissue-card-budget"),
         Some(tr!("soft-tissue-card-budget-sub")),
         |ui| {
-            let mut enhance_others = s.scope == SoftTissueScope::AllAvatars;
-            if switch_row(
-                ui,
-                p,
-                "st_others",
-                tr!("soft-tissue-enhance-others"),
-                tr!("soft-tissue-tip-enhance-others"),
-                &mut enhance_others,
-                false,
-                0.0,
-            ) {
-                s.scope = if enhance_others {
-                    SoftTissueScope::AllAvatars
-                } else {
-                    SoftTissueScope::SelfOnly
-                };
-                changed = true;
-            }
-            ui.add_enabled_ui(s.scope == SoftTissueScope::AllAvatars, |ui| {
+            ui.horizontal(|ui| {
+                let lbl = ui.add(egui::Label::new(RichText::new(tr!("soft-tissue-enhance-others")).color(p.ink)).sense(Sense::hover()));
+                with_tip(lbl, tr!("soft-tissue-tip-enhance-others"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let prev_scope = s.scope;
+                    let combo = egui::ComboBox::from_id_salt("st_crowd_scope_combo")
+                        .selected_text(scope_label(s.scope))
+                        .width(148.0)
+                        .truncate()
+                        .show_choices(ui, |ui| {
+                            for choice in [
+                                SoftTissueScope::SelfOnly,
+                                SoftTissueScope::FriendsOnly,
+                                SoftTissueScope::AllAvatars,
+                            ] {
+                                widgets::choice_value(ui, &mut s.scope, choice, scope_label(choice));
+                            }
+                        });
+                    with_tip(combo.response, tr!("soft-tissue-tip-enhance-others"));
+                    if s.scope != prev_scope {
+                        changed = true;
+                    }
+                });
+            });
+            ui.add_enabled_ui(s.scope.includes_others(), |ui| {
                 changed |= switch_row(
                     ui,
                     p,
@@ -2752,6 +2763,7 @@ fn scope_label(scope: SoftTissueScope) -> &'static str {
     match scope {
         SoftTissueScope::Off => tr!("ui-options-soft-tissue-off"),
         SoftTissueScope::SelfOnly => tr!("ui-options-soft-tissue-self"),
+        SoftTissueScope::FriendsOnly => tr!("ui-options-soft-tissue-friends"),
         SoftTissueScope::AllAvatars => tr!("ui-options-soft-tissue-all"),
     }
 }

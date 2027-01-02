@@ -1252,6 +1252,7 @@ fn quality(cx: &mut Cx) {
                 &[
                     (SoftTissueScope::Off, tr!("ui-options-soft-tissue-off")),
                     (SoftTissueScope::SelfOnly, tr!("ui-options-soft-tissue-self")),
+                    (SoftTissueScope::FriendsOnly, tr!("ui-options-soft-tissue-friends")),
                     (SoftTissueScope::AllAvatars, tr!("ui-options-soft-tissue-all")),
                 ],
             );

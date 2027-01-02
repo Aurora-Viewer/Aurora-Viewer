@@ -2430,6 +2430,10 @@ pub struct Settings {
     /// Client-side soft-tissue physics settings.
     #[serde(default)]
     pub soft_tissue: crate::scene::soft_tissue::SoftTissueSettings,
+    /// Per-avatar physics overrides (#1786): avatar id -> 1 always Enhanced,
+    /// 2 always Legacy, 3 off.
+    #[serde(default)]
+    pub physics_exceptions: Vec<(String, u8)>,
     /// Per-avatar exceptions (LLRenderMuteList): avatar id -> 1 never render
     /// fully (silhouette), 2 always render fully.
     pub render_exceptions: Vec<(String, u8)>,
@@ -3658,6 +3662,7 @@ impl Default for Settings {
             avatar_physics: saved.avatar_physics,
             avatar_physics_detail: saved.quality.avatar_physics_detail,
             soft_tissue: crate::scene::soft_tissue::SoftTissueSettings::default(),
+            physics_exceptions: Vec::new(),
             render_exceptions: Vec::new(),
             tag_complexity: true,
             tag_complexity_too_complex_only: true,
@@ -3963,6 +3968,28 @@ impl Settings {
 
     pub fn render_exceptions_map(&self) -> std::collections::HashMap<uuid::Uuid, u8> {
         self.render_exceptions
+            .iter()
+            .filter_map(|(id, m)| Some((uuid::Uuid::parse_str(id).ok()?, *m)))
+            .collect()
+    }
+
+    /// Avatar physics override (#1786): 0 preferences, 1 always Enhanced,
+    /// 2 always Legacy, 3 off.
+    pub fn physics_exception(&self, id: &uuid::Uuid) -> u8 {
+        let s = id.to_string();
+        self.physics_exceptions.iter().find(|(x, _)| *x == s).map_or(0, |(_, m)| *m)
+    }
+
+    pub fn set_physics_exception(&mut self, id: uuid::Uuid, mode: u8) {
+        let s = id.to_string();
+        self.physics_exceptions.retain(|(x, _)| *x != s);
+        if (1..=3).contains(&mode) {
+            self.physics_exceptions.push((s, mode));
+        }
+    }
+
+    pub fn physics_exceptions_map(&self) -> std::collections::HashMap<uuid::Uuid, u8> {
+        self.physics_exceptions
             .iter()
             .filter_map(|(id, m)| Some((uuid::Uuid::parse_str(id).ok()?, *m)))
             .collect()

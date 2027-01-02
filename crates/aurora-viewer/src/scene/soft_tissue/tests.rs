@@ -695,6 +695,56 @@
     }
 
     #[test]
+    fn stage_2a_friends_scope_and_per_avatar_overrides_stay_cohesive_and_honor_worn_layers() {
+        let mut s = SoftTissueSettings::default();
+        s.max_distance = 25.0;
+        s.max_avatars = 4;
+    
+        // 1. FriendsOnly scope enhances self + nearby friends, leaving non-friends on Legacy.
+        s.scope = SoftTissueScope::FriendsOnly;
+        assert_eq!(
+            s.resolve_avatar(true, true, false, 0, false, true, 0.0, 0),
+            ResolvedAvatarPhysics::Enhanced
+        );
+        assert_eq!(
+            s.resolve_avatar(true, false, true, 0, false, true, 10.0, 0),
+            ResolvedAvatarPhysics::Enhanced
+        );
+        assert_eq!(
+            s.resolve_avatar(true, false, false, 0, false, true, 10.0, 0),
+            ResolvedAvatarPhysics::Legacy
+        );
+    
+        // 2. Right-click AlwaysEnhanced (1) works even when global scope is Off or SelfOnly,
+        //    and preserves whichever Enhanced Tier (EnhancedBone vs ModalRom) the user selected.
+        s.scope = SoftTissueScope::Off;
+        for tier in [SoftTissueTier::EnhancedBone, SoftTissueTier::ModalRom] {
+            s.tier = tier;
+            assert_eq!(
+                s.resolve_avatar(true, false, false, 1, false, true, 40.0, 99),
+                ResolvedAvatarPhysics::Enhanced
+            );
+            assert_eq!(s.tier, tier);
+        }
+    
+        // 3. Right-click AlwaysLegacy (2) and Off (3) override AllAvatars scope.
+        s.scope = SoftTissueScope::AllAvatars;
+        assert_eq!(
+            s.resolve_avatar(true, false, true, 2, false, true, 5.0, 0),
+            ResolvedAvatarPhysics::Legacy
+        );
+        assert_eq!(
+            s.resolve_avatar(true, false, true, 3, false, true, 5.0, 0),
+            ResolvedAvatarPhysics::Off
+        );
+    
+        // 4. Strictly honor worn SL physics layers: fallback_unworn NEVER leaks to other avatars,
+        //    even if they are Friends or marked AlwaysEnhanced.
+        s.fallback_unworn = true;
+        assert!(s.allows_fallback(true));
+        assert!(!s.allows_fallback(false));
+    }
+    #[test]
     fn stage_1b3_channel1_extra_packs_up_to_16_capsules_and_8_planes() {
         let (lib, phys, soft) = rigs();
         let params = female_params();

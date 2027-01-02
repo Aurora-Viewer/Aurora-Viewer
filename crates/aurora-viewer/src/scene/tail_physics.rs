@@ -109,8 +109,22 @@ impl TailCollisionSettings {
         self.max_bend_deg = clamp_f(self.max_bend_deg, 20.0, 85.0, default_max_bend_deg());
     }
 
+    #[allow(dead_code)]
     pub fn active_for(&self, is_own: bool) -> bool {
-        self.enabled && (is_own || self.all_avatars)
+        self.active_for_with_override(is_own, 0)
+    }
+
+    /// Respects per-avatar physics override (`3` = Off, `2` = Always Legacy disables tail solver,
+    /// `1` = Always Enhanced enables tail solver when master `tail.enabled` is on).
+    pub fn active_for_with_override(&self, is_own: bool, exception: u8) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match exception {
+            3 | 2 => false,
+            1 => true,
+            _ => is_own || self.all_avatars,
+        }
     }
 }
 

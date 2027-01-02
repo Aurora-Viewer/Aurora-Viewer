@@ -1252,6 +1252,8 @@ pub struct World {
     /// fully, 2 always fully (Settings::render_exceptions), copied from the
     /// settings each frame for the menus of the people lists.
     pub render_exceptions: std::collections::HashMap<Uuid, u8>,
+    /// Per-avatar physics overrides (#1786): 1 always Enhanced, 2 always Legacy, 3 off.
+    pub physics_exceptions: std::collections::HashMap<Uuid, u8>,
     /// The place a teleport leaves (grid, region, position), taken at its
     /// TeleportFinish (LLAgent::setTeleportState(TELEPORT_MOVING) saves the
     /// "back" SLURL there) and said on its arrival, its SLURL made then as
@@ -1717,6 +1719,7 @@ impl World {
             chat_hide_usernames: false,
             hide_object_returns: false,
             render_exceptions: Default::default(),
+            physics_exceptions: Default::default(),
             tp_back_slurl: None,
             social_history: Default::default(),
             social_grid: String::new(),

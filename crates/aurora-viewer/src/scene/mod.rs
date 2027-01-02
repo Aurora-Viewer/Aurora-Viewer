@@ -8751,8 +8751,8 @@ impl Scene {
         let every_frame = impostors::pose_every_frame();
         let mut owners = std::mem::take(&mut self.pose_owners);
         owners.extend(self.palette_slots.iter().map(|(k, v)| (*k, *v)));
-        // In AllAvatars mode, visit nearest avatars first so max_avatars slots go to closest neighbors.
-        if self.soft_tissue.scope == soft_tissue::SoftTissueScope::AllAvatars && owners.len() > self.soft_tissue.max_avatars as usize + 1 {
+        // When enhancing friends or nearby avatars, visit nearest avatars first so max_avatars slots go to closest neighbors.
+        if self.soft_tissue.scope.includes_others() && owners.len() > self.soft_tissue.max_avatars as usize + 1 {
             let mut keyed: Vec<(f32, Uuid, u32)> = owners
                 .drain(..)
                 .map(|(k, v)| {
@@ -9202,9 +9202,7 @@ impl Scene {
                     let owner_is_self = owner == world.agent_id;
                     let owner_soft_limbs = self.soft_tissue.soft_pair_midplane
                         && self.soft_tissue_states.contains_key(&owner)
-                        && (owner_is_self
-                            || (self.soft_tissue.scope == soft_tissue::SoftTissueScope::AllAvatars
-                                && self.soft_tissue.others_extra_zones));
+                        && (owner_is_self || self.soft_tissue.others_extra_zones);
                     let soft_limb_mask = if owner_soft_limbs {
                         u8::from(self.soft_tissue.upper_arms.enabled)
                             | (u8::from(self.soft_tissue.thighs.enabled) << 1)
@@ -9793,7 +9791,7 @@ impl Scene {
         Option<[[[f32; 4]; 4]; aurora_render::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]>,
     ) {
         let zero = [[[0.0; 4]; 4]; anim::AVATAR_SOFT_TISSUE_ENTRIES];
-        if self.soft_tissue.tier != soft_tissue::SoftTissueTier::ModalRom || !self.soft_tissue.active() {
+        if self.soft_tissue.tier != soft_tissue::SoftTissueTier::ModalRom {
             return (zero, None);
         }
         let (Some(state), Some(soft_rig), Some(phys_rig), Some(skel)) = (
@@ -9865,14 +9863,16 @@ impl Scene {
             (sp, sr.normalize())
         };
         let is_self = owner == world.agent_id;
-        let prioritized = is_self || self.watched.contains(&owner);
+        let is_friend = !is_self && world.social.friends.has(&owner);
+        let phys_exception = world.physics_exceptions.get(&owner).copied().unwrap_or(0);
+        let prioritized = is_self || self.watched.contains(&owner) || phys_exception == 1;
         let distance = position.distance(eye);
         let is_impostor = !prioritized && self.far_avatars.contains_key(&idx);
 
         let use_tail = self.tail_rig.is_some()
             && !is_impostor
-            && self.soft_tissue.tail.active_for(is_self)
-            && (is_self || distance <= self.soft_tissue.max_distance);
+            && self.soft_tissue.tail.active_for_with_override(is_self, phys_exception)
+            && (is_self || phys_exception == 1 || distance <= self.soft_tissue.max_distance);
         let tail = if use_tail {
             Some(
                 self.tail_states
@@ -9884,7 +9884,17 @@ impl Scene {
             None
         };
 
-        if !self.body_physics.on() || self.physics_rig.is_none() {
+        let resolved = self.soft_tissue.resolve_avatar(
+            self.body_physics.on() && self.physics_rig.is_some(),
+            is_self,
+            is_friend,
+            phys_exception,
+            is_impostor,
+            self.soft_tissue_rig.is_some(),
+            distance,
+            self.soft_tissue_active_frame,
+        );
+        if resolved == soft_tissue::ResolvedAvatarPhysics::Off {
             self.physics.remove(&owner);
             self.soft_tissue_states.remove(&owner);
             return tail.map(|tail| PhysicsJob {
@@ -9902,8 +9912,7 @@ impl Scene {
             .get(&owner)
             .map(|s| (s.physics.clone(), s.male))
             .unwrap_or((None, false));
-        let use_enhanced =
-            self.soft_tissue_rig.is_some() && !is_impostor && self.soft_tissue.applies_to(is_self, distance, self.soft_tissue_active_frame);
+        let use_enhanced = resolved == soft_tissue::ResolvedAvatarPhysics::Enhanced;
         let params = worn_params.or_else(|| {
             (use_enhanced && self.soft_tissue.allows_fallback(is_self)).then(|| Arc::new(body_physics::Params::fallback(male)))
         });
@@ -9921,7 +9930,7 @@ impl Scene {
         };
         let update = self.body_physics.updates(prioritized, distance);
         if use_enhanced {
-            if !is_self {
+            if !is_self && phys_exception != 1 {
                 self.soft_tissue_active_frame += 1;
             }
             self.physics.remove(&owner);
