@@ -255,6 +255,8 @@ fn sending_or_starring_a_kept_gif_again_keeps_its_filter() {
     // filter it was seen under is kept with its recent entry
     picker.settings.rating = Rating::Strict;
     picker.favorites = true;
+    let shown = picker.wanted(0.0).expect("the favourites tab");
+    picker.begin(shown);
     picker.sent(&gif);
     assert_eq!(picker.settings.recent_rating(gif.provider, &gif.id), Some(Rating::Relaxed));
     // a General account does not ask for it again
@@ -269,6 +271,8 @@ fn sending_or_starring_a_kept_gif_again_keeps_its_filter() {
     let recent_only = page(Provider::Giphy, &["recent-only"], None).expect("a gif").gifs.remove(0);
     picker.settings.note_sent(recent_only.provider, &recent_only.id, Rating::Relaxed);
     picker.recent = true;
+    let shown = picker.wanted(0.0).expect("the recent tab");
+    picker.begin(shown);
     assert_eq!(picker.kept_rating(&recent_only), Rating::Relaxed);
     picker
         .settings
@@ -279,7 +283,36 @@ fn sending_or_starring_a_kept_gif_again_keeps_its_filter() {
     );
     // out of the two tabs, the current filter is the one stored
     picker.recent = false;
+    let shown = picker.wanted(0.0).expect("trending again");
+    picker.begin(shown);
     assert_eq!(picker.kept_rating(&recent_only), Rating::Moderate);
+}
+
+#[test]
+fn a_tile_from_a_tab_keeps_its_filter_while_a_search_is_typed() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT};
+    let adult = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    let gif = page(Provider::Giphy, &["wide"], None).expect("a gif").gifs.remove(0);
+    let mut picker = demo_picker();
+    picker.access = adult;
+    picker.settings.rating = Rating::Relaxed;
+    picker.settings.toggle_favorite(gif.provider, &gif.id, Rating::Relaxed);
+    picker.favorites = true;
+    let shown = picker.wanted(0.0).expect("the favourites tab");
+    picker.begin(shown);
+    // typing a search clears the tab flags, but the old tiles stay while the
+    // debounce waits; they still come from the Favourites tab
+    picker.query = "cat".into();
+    picker.typed_at = Some(1.0);
+    picker.favorites = false;
+    picker.recent = false;
+    assert_eq!(picker.wanted(1.2), None, "the debounce keeps the old tiles");
+    picker.settings.rating = Rating::Strict;
+    picker.sent(&gif);
+    assert_eq!(picker.settings.recent_rating(gif.provider, &gif.id), Some(Rating::Relaxed));
 }
 
 #[test]

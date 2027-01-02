@@ -41,6 +41,13 @@ const MAX_THUMBS_IN_FLIGHT: usize = 6;
 /// Tiles kept with their frames; those out of view go first.
 const MAX_THUMBS: usize = 36;
 
+/// The saved-list tab a row came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptTab {
+    Favorites,
+    Recent,
+}
+
 /// What the picker asks a service for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Request {
@@ -48,6 +55,8 @@ pub(super) struct Request {
     query: Query,
     rating: Rating,
     key: String,
+    /// The saved-list tab the results belong to, while they are shown.
+    kept: Option<KeptTab>,
 }
 
 enum Answer {
@@ -276,17 +285,18 @@ impl GifPicker {
         self.settings.rating.at_most(Rating::for_access(self.access))
     }
 
-    /// The filter stored with `gif` when it comes from the Favourites or
-    /// Recent tab; the current filter for the results of a search. A kept
-    /// GIF sent or starred again keeps the filter it was seen under, so
-    /// that a later, narrower account does not ask for it (#5835).
+    /// The filter stored with `gif` when its shown results come from the
+    /// Favourites or Recent tab; the current filter for the results of a
+    /// search. Typing a search clears the tab flags while the debounce
+    /// leaves the old tiles clickable, so the shown request says which tab
+    /// they came from. A kept GIF sent or starred again keeps the filter it
+    /// was seen under, so that a later, narrower account does not ask for
+    /// it (#5835).
     fn kept_rating(&self, gif: &Gif) -> Rating {
-        let kept = if self.favorites {
-            self.settings.favorite_rating(gif.provider, &gif.id)
-        } else if self.recent {
-            self.settings.recent_rating(gif.provider, &gif.id)
-        } else {
-            None
+        let kept = match self.asked.as_ref().and_then(|r| r.kept) {
+            Some(KeptTab::Favorites) => self.settings.favorite_rating(gif.provider, &gif.id),
+            Some(KeptTab::Recent) => self.settings.recent_rating(gif.provider, &gif.id),
+            None => None,
         };
         kept.unwrap_or_else(|| self.rating())
     }
@@ -299,19 +309,23 @@ impl GifPicker {
         // favourites and recent GIFs kept under a wider filter than the
         // account may use are not asked for again (#5835)
         let cap = Rating::for_access(self.access);
-        let query = if self.favorites {
-            Query::Favorites(self.settings.favorite_ids(provider, cap))
+        let (query, kept) = if self.favorites {
+            (
+                Query::Favorites(self.settings.favorite_ids(provider, cap)),
+                Some(KeptTab::Favorites),
+            )
         } else if self.recent {
-            Query::Favorites(self.settings.recent_ids(provider, cap))
+            (Query::Favorites(self.settings.recent_ids(provider, cap)), Some(KeptTab::Recent))
         } else {
             let text = self.query.trim();
-            if text.is_empty() {
+            let query = if text.is_empty() {
                 Query::Trending
             } else if self.typed_at.is_some_and(|t| now - t < DEBOUNCE) {
                 return None;
             } else {
                 Query::Search(text.to_owned())
-            }
+            };
+            (query, None)
         };
         let request = Request {
             provider,
@@ -320,6 +334,7 @@ impl GifPicker {
             // it makes another request
             rating: self.rating(),
             key,
+            kept,
         };
         (self.asked.as_ref() != Some(&request)).then_some(request)
     }
