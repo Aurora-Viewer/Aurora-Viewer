@@ -468,6 +468,9 @@ pub struct BuildSettings {
     /// handles) and of their pick areas, as a factor of the Legacy Viewer's
     /// fixed screen sizes, which it has no setting for (#1328).
     pub gizmo_scale: f32,
+    /// A move arrow at both ends of each axis, as LLManipTranslate always
+    /// shows; off, Aurora's one arrow per axis, at its positive end.
+    pub move_arrows_both_sides: bool,
     /// Object › Save as › Collada / OBJ: the DAEExport* options
     /// (`export::Settings`).
     pub export: export::Settings,
@@ -1233,6 +1236,7 @@ impl Default for BuildSettings {
             limit_drag_distance: true,
             max_drag_distance: MAX_DRAG_DISTANCE,
             gizmo_scale: 1.0,
+            move_arrows_both_sides: false,
             export: export::Settings::default(),
         }
     }

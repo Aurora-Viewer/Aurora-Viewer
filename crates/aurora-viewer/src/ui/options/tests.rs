@@ -2472,6 +2472,7 @@ fn the_build_page_gathers_the_construction_and_script_settings() {
         "build.max_drag_distance",
         "build.select_owned_only",
         "build.gizmo_scale",
+        "build.move_arrows_both_sides",
         "build.grid_resolution",
         "build.shift_click",
         "build.keep_tool",
