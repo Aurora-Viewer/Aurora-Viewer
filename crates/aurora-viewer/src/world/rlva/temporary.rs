@@ -175,7 +175,11 @@ impl World {
         }
         self.worn_attachment(&item)
             .and_then(|i| self.objects.get(i))
-            .is_some_and(|object| object.attachment_point() != 0 && self.rlva_attachment_remove_at(item, object.attachment_point(), actor))
+            .is_some_and(|object| object.attachment_point() != 0)
+            // every copy comes off with the item, as in `rlva_can_remove`
+            && self
+                .attachment_points_of(item)
+                .all(|point| self.rlva_attachment_remove_at(item, point, actor))
     }
 
     /// An attachment with no inventory record yet counts too: an object worn
