@@ -2005,9 +2005,35 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     // (the rule measures the face's turn from the surface behind it: a
     // vertex stage that leaves the normal out hands it none, and no texel
     // then lies)
-    for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+    // Optimized variants still need the same posed vertices at a
+    // cutout edge, including the hair binding of the compact records.
+    for stage in ["thin_pose", "depth_pose"] {
+        assert!(body(&object, stage).contains("pose.hair = records[slot].hair;"), "{stage}");
+    }
+    assert!(body(&object, "vs_coverage").contains("let ep = eye_vertex(rec, in, model, rest);"));
+    for (stage, record) in [("rig_vertex", "rec"), ("depth_vertex", "pose")] {
+        let src = body(&object, stage);
+        let position = format!("let ep = eye_vertex({record}, in, model, rest);");
+        let (_, normals) = src.split_once(position.as_str()).expect("posed vertex");
+        assert!(normals.contains(&format!("eye_normal({record}, in, model,")), "{stage}");
+    }
+    // Read the normal only after the vertex has cached its deformation.
+    assert!(body(&object, "eye_normal").contains("let n = attached_eye_normal(rec, in, model, n_local);"));
+    assert!(body(&object, "attached_eye_normal").contains("return normal_matrix(rec, model) * n_local;"));
+    for stage in [
+        "vs_main",
+        "vs_depth_normal",
+        "vs_depth_mask_normal",
+        "vs_fiber_depth",
+        "vs_fiber_depth_normal",
+        "thin_at",
+    ] {
+        let source = body(&object, stage);
+        let (_, after_position) = source
+            .split_once("let ep = eye_vertex(rec, in, model, rest);")
+            .expect("posed vertex");
         assert!(
-            body(&object, stage).contains("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);"),
+            after_position.contains("out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));"),
             "{stage} feeds a pass that reads the face's normal"
         );
     }

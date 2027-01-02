@@ -5446,7 +5446,8 @@ To check with these scenarios:
 | `AURORA_DEMO_SHAPE_MORPH=1` | The Wolf and the crowd change shape every 200 frames, gliding over 0.65 s (see Details) |
 | `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self`, `self-reset` or `legs` | An avatar deformed by a finished pose, and "Reset skeleton"; `legs`: the body measured on animated legs |
 | `AURORA_DEMO_EMOTE=<expression>[,<hand pose>][,signal][,self]` | A facial expression and a hand pose from an animation (system body) |
-| `AURORA_DEMO_PHYSICS=1\|still\|off\|classic\|rock` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
+| `AURORA_DEMO_PHYSICS=1\|enhanced\|legacy\|spin\|still\|off\|classic\|rock` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop, spin or rock |
+| `AURORA_AVATAR_PHYSICS_MODE=legacy\|enhanced` | Session override for the avatar physics solver (#1786) |
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
@@ -6177,6 +6178,14 @@ tests do not establish that this report uses an invalid joint or index.
   traced light's histories (`AURORA_DEMO_MESH_BODY`). Compare the
   frame-rate independence with `AURORA_FPS_LIMIT=30`, `60` and `144`: the
   offsets at the same frame time match.
+- **Tail collisions while sitting** (grid check, #1786). Wear a Bento tail and
+  select Enhanced in Preferences › Graphics › Quality › Avatar physics. Sit
+  on a solid chair with a backrest. With the switch on (the default), the
+  tail should deflect against the chair. Turn it off while seated. The tail
+  should still sway and can pass through the chair. Stand and turn against
+  the backrest. Contact should resume with the switch still off. Repeat
+  with a ground sit near a wall. Terrain and avatar contact should remain
+  active throughout, and crouching alone should keep wall contact.
 - **`AURORA_DEMO_DEFORM`** (issue #272): at frame 240, a one-second pose
   that moves the neck up and the shoulders out plays once on the avatar in
   front of the start position ("Orion"), then stops. As on the grid, the
@@ -7452,6 +7461,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
 | `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
+| `AURORA_HAIR_CACHE=0` | Compare enhanced hair with inline deformation in every draw |
+| `AURORA_DEMO_HAIR_CARDS=<n>,physics` | Add bends to hair cards for Enhanced physics. Can be combined with `layered`, `outer` and `long`. |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
 | `AURORA_DEMO_ALPHA_MATERIAL=pbr\|legacy\|mixed` | With `AURORA_DEMO_ALPHA_PLANES`, give the panes normal-mapped PBR or Legacy materials, or alternate them starting with Legacy |
@@ -7714,6 +7725,15 @@ both open states and the selection count. Capture at frame 620.
   made for the Legacy Viewer (`AURORA_RIGGED_BLEND`); the strands are 90 %
   opaque at the roots and 36 % at the tips: with `AURORA_RIGGED_BLEND=depth05`
   the outer layers look see-through (#935).
+- **`AURORA_HAIR_CACHE=0`** keeps the inline solver for one launch. Compare
+  with the same scene without this override. On frames that rebuild ray-traced
+  shadows the renderer shares nearby indexed hair positions with raster draws.
+  Use `AURORA_DEMO_PHYSICS=enhanced` and
+  `AURORA_DEMO_HAIR_CARDS=400,layered,long,physics` for 64,000 vertices.
+  The `physics` option gives the demo attachment a hair name and 40 rows
+  per card so it can bend. Check the pose during the hops, the shadows
+  and the tips. `RUST_LOG=aurora_render::hair_pose=debug` reports the
+  vertex count when the cache starts or grows.
 - **`AURORA_DEMO_HAIR_CARDS=<n>`** (1 to 400; with or without
   `AURORA_DEMO_HAIR`): our avatar also wears one rigged mesh whose single
   face holds `n` strand cards hanging around the back of the head, at

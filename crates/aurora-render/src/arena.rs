@@ -1158,6 +1158,9 @@ pub struct RecordStore {
     fresh: Vec<u32>,
     /// GPU culling entry of each record (its face, when it is an object's).
     pub faces: GpuTable<CullFace>,
+    /// Only the ranges of worn hair, keyed by draw record. Instances of
+    /// one asset can have entirely different guides, poses and contacts.
+    pub(crate) hair_meshes: BTreeMap<u32, MeshAlloc>,
     mirror: Blocks<DrawRecord>,
     /// Reading the full records in attachment order every frame can fetch
     /// a cache line per face. Only alloc and set change the tint or effect.
@@ -1188,6 +1191,7 @@ impl RecordStore {
             skin_products: crate::skin_products::Products::new(device),
             prev_models: device.create_buffer(&Self::prev_desc(cap)),
             fresh: Vec::new(),
+            hair_meshes: BTreeMap::new(),
             faces: GpuTable::new(device, "cull faces", cap, CullFace::NONE),
             mirror: Blocks::new(),
             coverage: Vec::new(),
@@ -1451,6 +1455,16 @@ impl RecordStore {
         self.mirror.get(id as usize)
     }
 
+    /// Called alongside the attachment's hair classification. A missing
+    /// or changing mesh keeps the ordinary inline deformation path.
+    pub fn set_hair_mesh(&mut self, id: u32, mesh: Option<MeshAlloc>) {
+        if let Some(mesh) = mesh {
+            self.hair_meshes.insert(id, mesh);
+        } else {
+            self.hair_meshes.remove(&id);
+        }
+    }
+
     pub(crate) fn blend_material(&self, id: u32) -> (BlendMaterial, u32) {
         self.blend_material.get(id as usize).copied().unwrap_or((BlendMaterial::Full, 0))
     }
@@ -1479,6 +1493,7 @@ impl RecordStore {
         if let Some(slot) = self.mirror.get_mut(id as usize) {
             self.skin_products.detach(slot);
             self.coverage[id as usize] = RiggedCoverage::Opaque;
+            self.hair_meshes.remove(&id);
             self.blend_material[id as usize] = (BlendMaterial::Full, 0);
             self.live = self.live.saturating_sub(1);
             self.free.push(id);

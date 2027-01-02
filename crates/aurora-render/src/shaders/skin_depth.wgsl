@@ -13,12 +13,16 @@
 @group(0) @binding(2) var<storage, read> records: array<u32>;
 @group(0) @binding(3) var<storage, read_write> weights: array<u32>;
 @group(0) @binding(4) var<storage, read_write> bakes: array<u32>;
+@group(0) @binding(5) var<storage, read> poses: array<mat4x4<f32>>;
 const PRE1: u32 = 35u;
 const PRE2: u32 = 39u;
 const COUNT1: u32 = 38u;
 const REGIONS: u32 = 43u;
 const WIDTH: u32 = 5u;
-const RECORD_WORDS: u32 = 76u;
+const RECORD_WORDS: u32 = 80u;
+const HAIR: u32 = 76u;
+const AVATAR_SOFT_DEFORM: u32 = 277u;
+const AVATAR_SOFT_MARK: f32 = -3.0;
 const FLAGS: u32 = 36u;
 const RIG: u32 = 4224u;
 const TEST: u32 = 13536u;
@@ -33,6 +37,18 @@ const CAND_AT: u32 = 2304u;
 var<workgroup> bins: array<atomic<u32>, 128>;
 var<workgroup> scratch: array<u32, 2048>;
 var<workgroup> ranges: array<vec4<u32>, 32>;
+
+// Equal skin weights only imply equal transforms before physics. Hair
+// cards and contact offsets depend on each vertex's position. Keep them
+// in the ordinary depth pass without changing draw order.
+fn shareable_pose(rec: u32) -> bool {
+    let base = rec * RECORD_WORDS;
+    if (records[base + HAIR] != 0u || records[base + HAIR + 3u] != 0u) {
+        return false;
+    }
+    let soft = records[base + FLAGS + 1u] + AVATAR_SOFT_DEFORM;
+    return soft < arrayLength(&poses) && poses[soft][3][3] != AVATAR_SOFT_MARK;
+}
 
 fn candidate(at: u32, dest: u32) -> bool {
     var a = 0u;
@@ -78,6 +94,7 @@ fn runs(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) id: v
                 if (rec < 262144u
                     && rec < arrayLength(&records)/RECORD_WORDS
                     && (records[rec*RECORD_WORDS+FLAGS] & TEST) == RIG
+                    && shareable_pose(rec)
                     && candidate(at, head + CAND_AT + i*2u)) {
                     atomicOr(&bins[k], 1u << (lane & 31u));
                 }

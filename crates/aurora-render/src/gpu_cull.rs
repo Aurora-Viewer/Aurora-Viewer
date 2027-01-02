@@ -2145,6 +2145,8 @@ mod tests {
             ("WIDTH", size_of::<DrawIndexedIndirect>() / 4),
             ("RECORD_WORDS", size_of::<DrawRecord>() / 4),
             ("FLAGS", offset_of!(DrawRecord, flags) / 4),
+            ("HAIR", offset_of!(DrawRecord, hair) / 4),
+            ("AVATAR_SOFT_DEFORM", crate::types::AVATAR_SOFT_DEFORM as usize),
             ("RIG", rig as usize),
             ("TEST", test as usize),
             ("COUNT_KEYS", COUNT_SKIN_KEYS),
@@ -2153,6 +2155,9 @@ mod tests {
         ] {
             assert!(classify.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
+        let marker = crate::types::AVATAR_SOFT_MARK;
+        assert!(classify.contains(&format!("const AVATAR_SOFT_MARK: f32 = {marker:.1};")));
+        assert!(classify.contains("&& shareable_pose(rec)"));
         let normal = offset_of!(DrawRecord, tex) / 4 + 1;
         assert!(classify.contains(&format!("records[base+{normal}u] != 1u")));
         assert_eq!(flags::PBR, 8);

@@ -428,7 +428,7 @@ pub struct Faces {
 /// `FIBER_SLOTS`): a skeleton each, in its own ([`fiber_slot`]) or one of
 /// the next few when another skeleton has it.
 pub(crate) const FIBER_SLOTS: usize = 64;
-const FIBER_PROBES: usize = 4;
+const FIBER_PROBES: usize = 8;
 /// Rows the table takes under the layers' light in its image (`GiTargets`'
 /// `shading_sky`): a slot's skeleton, then the light along the six axes,
 /// then how open the place is along each.
@@ -2660,7 +2660,7 @@ struct Unit {
 /// built, and counted as waiting, and the next nearest takes its place.
 /// `written` is the palettes' entries written since the last frame, in
 /// order and apart ([`merge`]): only those are read, the other joints are
-/// as they were last measured (a skeleton's are 277 matrices, a crowd's
+/// as they were last measured (all palette matrices from each skeleton, a crowd's
 /// megabytes, and each skeleton's anchor is written every frame).
 fn choose_rebuilds(
     palettes: &[[[f32; 4]; 4]],
@@ -5333,7 +5333,9 @@ impl Poser {
     fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows pose"),
-            source: wgpu::ShaderSource::Wgsl(source(&[include_str!("shaders/rt_pose.wgsl")]).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]).into(),
+            ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt shadows pose"),
@@ -5350,6 +5352,7 @@ impl Poser {
                 },
                 storage_entry(1, true),
                 storage_entry(2, false),
+                storage_entry(3, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5405,6 +5408,7 @@ impl Poser {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scene_group: &wgpu::BindGroup,
+        hair: &wgpu::Buffer,
         faces: &Faces,
         cells: &[&Cell],
     ) -> (usize, u32) {
@@ -5494,6 +5498,10 @@ impl Poser {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: posed.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: hair.as_entire_binding(),
                 },
             ],
         });
@@ -5757,6 +5765,10 @@ pub(crate) fn source(parts: &[&str]) -> String {
         std::mem::size_of::<CullFace>() / 4,
         include_str!("shaders/rt_common.wgsl")
     );
+    src.push_str(include_str!("shaders/finger_contacts.wgsl"));
+    src.push_str(include_str!("shaders/chest_motion.wgsl"));
+    src.push_str(include_str!("shaders/lower_motion.wgsl"));
+    src.push('\n');
     for part in parts {
         // A screen bounce traces the same lights as hit_direct, but with its
         // existing query. Expand the shared selection in both scopes to keep
@@ -6582,7 +6594,8 @@ impl RtShadows {
         let pose_group = self.scene_group(device, scene);
         let (posed_faces, posed) = {
             let bake: Vec<&Cell> = bake.iter().map(|&n| &cells[n]).collect();
-            self.poser.pose(device, queue, encoder, &pose_group, faces, &bake)
+            self.poser
+                .pose(device, queue, encoder, &pose_group, &scene.hair.output, faces, &bake)
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
@@ -10793,7 +10806,8 @@ mod tests {
         ] {
             assert!(rt.contains(read) && object.contains(read), "{read}");
         }
-        assert!(include_str!("shaders/rt_pose.wgsl").contains("vertex_pos(v) + live_delta(face.record, v)"));
+        assert!(include_str!("shaders/rt_pose.wgsl").contains("placed_world_pos(face.record, v)"));
+        assert!(rt.contains("vertex_pos(v) + live_delta(record, v)"));
     }
 
     /// The rays read a face's texture where the shading draws it:
@@ -11901,7 +11915,10 @@ fn rule(v: vec4<f32>) -> f32 {{
         };
         for (name, src) in [
             ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
-            ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
+            (
+                "rt_pose",
+                source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]),
+            ),
             ("rt_lights", lights_source(false)),
             ("rt_lights noted", lights_source(true)),
             ("rt_reflect", reflect_source()),
@@ -12000,7 +12017,10 @@ fn rule(v: vec4<f32>) -> f32 {{
     fn rt_sources() -> Vec<(&'static str, String)> {
         vec![
             ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
-            ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
+            (
+                "rt_pose",
+                source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]),
+            ),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
             ("rt_gi counted", gi_source(true)),
@@ -12138,6 +12158,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             ("RECORD_SPEC_UV", std::mem::offset_of!(DrawRecord, spec_uv)),
             ("RECORD_LEGACY", std::mem::offset_of!(DrawRecord, legacy)),
             ("RECORD_SPEC_COLOR", std::mem::offset_of!(DrawRecord, spec_color)),
+            ("RECORD_HAIR", std::mem::offset_of!(DrawRecord, hair)),
         ] {
             assert_eq!(place(name) * vec4, offset, "{name}");
         }
