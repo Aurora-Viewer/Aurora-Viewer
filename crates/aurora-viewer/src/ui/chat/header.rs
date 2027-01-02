@@ -407,6 +407,18 @@ pub(super) fn more_items(
                 {
                     actions.push(ConvAction::BlockGroupChat(other));
                 }
+                if world.groups.is_member(&other)
+                    && menu::check(
+                        ui,
+                        p,
+                        "shield",
+                        aurora_i18n::tr!("ui-chat-spam-filter"),
+                        world.groups.spam.active(other),
+                        true,
+                    )
+                {
+                    actions.push(ConvAction::ToggleSpamFilter(other));
+                }
             }
             Some(other) => {
                 if workspace && menu::item(ui, p, "send-filled", aurora_i18n::tr!("common-offer-teleport")) {

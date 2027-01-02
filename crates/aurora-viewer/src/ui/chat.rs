@@ -2216,6 +2216,9 @@ pub enum ConvAction {
     CloseAll,
     /// Stop receiving a group's chat (and leave its session).
     BlockGroupChat(uuid::Uuid),
+    /// The group's anti-spam on or off (`group_spam`), apart from the
+    /// Preferences switch.
+    ToggleSpamFilter(uuid::Uuid),
     /// Snooze a group chat: closed without leaving, its messages ignored
     /// for a while (`snooze.rs`).
     Snooze(uuid::Uuid),
@@ -4076,6 +4079,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                         },
                         Some(_) => view::Blocked::default(),
                     },
+                    spam: st.selected.map_or(view::Spam::Shown, |id| view::Spam::of(w, id)),
                 },
                 width,
             );
