@@ -6284,7 +6284,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TERRAIN_CROSSING=1` | Two render-origin crossings preserving the transition position (#2335) |
 | `AURORA_DEMO_PARCEL_VISIBILITY=<mode>` | Parcel content isolation and same-owner neighbours |
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
-| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, an aura against the avatar, particle load, or an aura in a crowd beyond the particle limit |
+| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, tire marks of a blank texture, a worn emitter, an aura against the avatar, particle load, or an aura in a crowd beyond the particle limit |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
 | `AURORA_DEMO_LOD_FADE=1` | Glowing spheres, tori and two Linden trees along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
@@ -6793,6 +6793,12 @@ both open states and the selection count. Capture at frame 620.
   low fence 1 m up. Both keep their place when the camera moves around them.
   A track that is missing, that stands half in the ground or that turns with
   the camera is a ribbon drawn facing the camera (#4995).
+  `skid`: three dark tire marks side by side on the ground, the same ribbon
+  with another texture each, from the nearest to our avatar: "Blank"
+  (`TEXTURE_BLANK`) is one unbroken line; no texture at all is a row of soft
+  dashes, one default dot per link, as in the Second Life viewer; the
+  transparent texture shows nothing. Three rows of dashes are the built-in
+  textures drawn as the default dot.
   `load`: instead, 32 more fountains in a circle around the plaza,
   that is about 4,000 live particles, to measure the `p_part_*` parts
   of the profile (combine with `AURORA_DEMO_STREAM=<n>` for the

@@ -183,7 +183,7 @@ pub fn reveal_particles(out: &mut Vec<ParticleInstance>, floor: Vec3, height: f3
         out.push(ParticleInstance {
             pos: position.to_array(),
             size: [size; 2],
-            flags: particle_flags::EMISSIVE | particle_flags::ADDITIVE,
+            flags: particle_flags::EMISSIVE | particle_flags::ADDITIVE | particle_flags::DOT,
             color: [color[0], color[1], color[2], (fade * fade * 180.0).round() as u8],
             glow: fade * 0.4,
             ..Default::default()

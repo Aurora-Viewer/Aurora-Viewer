@@ -6719,6 +6719,7 @@ const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
 const PART_PILLAR: u32 = 64u;
+const PART_DOT: u32 = 256u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -6820,7 +6821,6 @@ fn vs_particle(in: PartIn) -> PartOut {
 
 @fragment
 fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
-    // slot 0 is white: the default particle is a soft round dot
     let ts = sample_tex(in.texture, in.uv);
     var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
     var opacity = in.color.a;
@@ -6845,7 +6845,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
         tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
         opacity = 1.0;
-    } else if (in.texture == 0u) {
+    } else if ((in.flags & PART_DOT) != 0u) {
+        // the default particle, a soft round dot (pixiesmall.j2c in the
+        // Second Life viewer). Slot 0 does not mean it: a "Blank" particle
+        // is that white, solid to its edges, and as a dot per link its
+        // ribbon was a row of dashes instead of a line.
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);

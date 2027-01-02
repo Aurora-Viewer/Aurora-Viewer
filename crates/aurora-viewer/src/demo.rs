@@ -1145,6 +1145,25 @@ fn track_particles(accel: Vec3) -> Vec<u8> {
     out
 }
 
+/// Skid mark script (legacy block): `track_particles` with the settings of a
+/// car's tire marks, dark, 20 cm wide and fading, in long links (four a
+/// second), and the picture `texture`: "Blank" is an unbroken line, no
+/// picture at all a soft dot per link, the transparent one nothing.
+fn skid_particles(texture: Uuid) -> Vec<u8> {
+    use aurora_prim::particles::*;
+    let mut out = track_particles(Vec3::new(0.0, -1.5, 0.0));
+    out[0..4].copy_from_slice(&(0xA0E0_0005u32 ^ texture.as_u128() as u32).to_le_bytes()); // crc
+    out[15..17].copy_from_slice(&64u16.to_le_bytes()); // burst rate: 0.25 s
+    out[36..52].copy_from_slice(texture.as_bytes());
+    let part = PS_SYS_DATA_BLOCK_SIZE;
+    let flags = LL_PART_RIBBON_MASK | LL_PART_INTERP_COLOR_MASK;
+    out[part..part + 4].copy_from_slice(&flags.to_le_bytes());
+    out[part + 6..part + 14].copy_from_slice(&[5, 5, 5, 178, 5, 5, 5, 0]);
+    let width = (0.2 * 32.0) as u8;
+    out[part + 14..part + 18].copy_from_slice(&[width, 32, width, 32]);
+    out
+}
+
 /// Aura script (legacy block), worn on the avatar: translucent particles
 /// burst all around the body, red fading to white, as wide as the torso,
 /// like a dash or an aura effect. They sit within centimetres of the body,
@@ -7387,6 +7406,7 @@ pub fn events() -> Vec<NetEvent> {
                 || (mode == "legacy" && !wind)
                 || mode == "leash"
                 || mode == "track"
+                || mode == "skid"
                 || (mode == "worn" && wind)
                 || mode == "aura"
                 || mode == "crowd"
@@ -7489,6 +7509,29 @@ pub fn events() -> Vec<NetEvent> {
                     "",
                 );
                 emitter.particles = aurora_net::objects::ParticleUpdate::Set(track_particles(Vec3::new(0.0, -1.5, 0.0)));
+                add(emitter);
+                id += 1;
+            }
+        }
+        if mode == "skid" {
+            // three tire marks flat on the ground, by their picture: "Blank",
+            // none (the default soft dot), transparent (nothing to see)
+            for (x, texture) in [
+                (135.5, BLANK_TEXTURE),
+                (136.5, Uuid::nil()),
+                (137.5, aurora_prim::te::TRANSPARENT_TEXTURE),
+            ] {
+                let mut emitter = prim(
+                    id,
+                    Vec3::new(x, 129.0, ground + 0.05),
+                    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+                    Vec3::splat(0.1),
+                    boxp,
+                    te(teal, 0, true, 0.0),
+                    ExtraParams::default(),
+                    "",
+                );
+                emitter.particles = aurora_net::objects::ParticleUpdate::Set(skid_particles(texture));
                 add(emitter);
                 id += 1;
             }
@@ -13102,6 +13145,20 @@ mod particle_tests {
         assert_eq!(d.part.max_age, 3.5);
         assert_eq!(d.part.start_scale.x, 0.375);
         assert_eq!((d.part.start_color[3], d.part.end_color[3]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn demo_skid_marks_are_dark_ribbons_with_the_picture_asked() {
+        use aurora_prim::particles as ps;
+        for texture in [BLANK_TEXTURE, Uuid::nil(), aurora_prim::te::TRANSPARENT_TEXTURE] {
+            let d = ps::parse(&skid_particles(texture)).expect("skid particle data");
+            assert_eq!(d.part_image_id, texture);
+            assert_eq!((d.burst_rate, d.burst_part_count), (0.25, 1));
+            let wanted = ps::LL_PART_RIBBON_MASK | ps::LL_PART_INTERP_COLOR_MASK;
+            assert_eq!(d.part.flags & (wanted | ps::LL_PART_EMISSIVE_MASK), wanted);
+            assert_eq!(d.part.start_scale.x, 0.1875);
+            assert_eq!(d.part.end_color[3], 0.0);
+        }
     }
 
     #[test]

@@ -52,8 +52,21 @@ struct Source {
 }
 
 struct ParticleImage {
-    slot: u32,
-    drawn_slot: Option<u32>,
+    /// What this frame draws it with (`picture`); `None` when no particle of
+    /// the frame has met it yet.
+    drawn: Option<(u32, u32)>,
+}
+
+/// The slot a particle samples and the `particle_flags` it adds: its picture,
+/// or the soft dot of a particle that has none to show. Port of the image
+/// choice of LLViewerObject::unpackParticleSource (Second Life viewer,
+/// indra/newview/llviewerobject.cpp, originally LGPL 2.1): a null id alone
+/// takes the default image, "Blank" is a picture like another.
+fn picture(slot: Option<u32>) -> (u32, u32) {
+    match slot {
+        Some(slot) => (slot, 0),
+        None => (aurora_render::textures::WHITE, particle_flags::DOT),
+    }
 }
 
 /// Key of the particle editor's preview source of `object`, beside the
@@ -633,11 +646,11 @@ impl ParticleManager {
         self.inst_tmp.clear();
         self.order_tmp.clear();
         for image in self.images.values_mut() {
-            image.drawn_slot = None;
+            image.drawn = None;
         }
         let forced_image = world.rlva.camera_texture();
         for s in self.sources.values() {
-            let (mut last_texture, mut slot) = (Uuid::nil(), 0);
+            let (mut last_texture, mut drawn) = (Uuid::nil(), picture(None));
             for p in s.ps.particles() {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
@@ -655,20 +668,21 @@ impl ParticleManager {
                 let texture = forced_image.unwrap_or(p.texture);
                 if texture != last_texture {
                     last_texture = texture;
-                    slot = if texture.is_nil() {
-                        0
+                    drawn = if texture.is_nil() {
+                        picture(None)
                     } else {
-                        let image = self.images.entry(texture).or_insert_with(|| ParticleImage {
-                            slot: textures.acquire(renderer, texture, TexSource::Asset),
-                            drawn_slot: None,
+                        let image = self.images.entry(texture).or_insert_with(|| {
+                            textures.acquire(renderer, texture, TexSource::Asset);
+                            ParticleImage { drawn: None }
                         });
-                        *image.drawn_slot.get_or_insert_with(|| {
+                        *image.drawn.get_or_insert_with(|| {
                             textures.note_usage(&texture, 128.0);
-                            if textures.is_ready(&texture) { image.slot } else { 0 }
+                            picture(textures.particle_slot(&texture))
                         })
                     };
                 }
-                flags |= quad.shape;
+                let (slot, dot) = drawn;
+                flags |= quad.shape | dot;
                 let inst = ParticleInstance {
                     pos: quad.pos.to_array(),
                     texture: slot,
@@ -688,10 +702,10 @@ impl ParticleManager {
             }
         }
         self.images.retain(|texture, image| {
-            if image.drawn_slot.is_none() {
+            if image.drawn.is_none() {
                 textures.release(texture);
             }
-            image.drawn_slot.is_some()
+            image.drawn.is_some()
         });
         self.live = self.inst_tmp.len();
         // the order is sorted as plain integers (8 bytes each, not the

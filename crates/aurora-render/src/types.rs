@@ -1358,6 +1358,10 @@ pub mod particle_flags {
     /// toward its top. The colour's alpha is where it starts on its height:
     /// 0 at its foot (the lamp, the axis's start), 255 at its top.
     pub const PILLAR: u32 = 64;
+    /// No picture of its own, or not here yet: the default particle, a soft
+    /// round dot, whatever the slot. Slot 0 alone does not say so: it is the
+    /// plain white of "Blank" too, which fills its quad.
+    pub const DOT: u32 = 256;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

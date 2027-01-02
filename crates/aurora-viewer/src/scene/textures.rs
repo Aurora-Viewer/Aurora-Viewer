@@ -4864,6 +4864,21 @@ impl TextureStreamer {
             .or_else(|| self.entries.get(id).map(|e| e.slot))
     }
 
+    /// The slot a particle shows its picture with, or `None` while it has none
+    /// to show: no picture asked, or one still on its way. The pictures this
+    /// viewer paints itself ("Blank", the transparent one) never load, and are
+    /// there from the start. A picture met with the table full has no slot of
+    /// its own (`NO_SLOT`, the white): it waits too.
+    pub(super) fn particle_slot(&self, id: &Uuid) -> Option<u32> {
+        if id.is_nil() {
+            return None;
+        }
+        reserved_slot(id).or_else(|| {
+            let slot = self.drawn_slot(id).filter(|slot| *slot != NO_SLOT)?;
+            self.is_ready(id).then_some(slot)
+        })
+    }
+
     /// Whether the slot `acquire` gave shows the picture itself, for what draws
     /// something else until then (the water's own waves, a plain particle).
     /// The flat normal map is the viewer's own: it never loads.
@@ -9286,6 +9301,30 @@ mod tests {
         assert_eq!(textures.drawn_slot(&ids[0]), Some(25), "the slot it was given since");
         assert_eq!(textures.drawn_slot(&aurora_prim::te::BLANK_TEXTURE), Some(NO_SLOT));
         assert_eq!(textures.drawn_slot(&Uuid::from_u128(1)), None);
+    }
+
+    /// Only a particle with no picture is the soft dot (`picture` in
+    /// particles.rs says whose rule it is). "Blank" is a white picture, so a
+    /// ribbon of it (a car's skid marks) is one line, not a dot per link; an
+    /// invisible one shows nothing.
+    #[test]
+    fn a_blank_particle_is_plain_white_and_only_one_without_picture_is_a_dot() {
+        use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, IMG_DEFAULT, TRANSPARENT_TEXTURE};
+        use aurora_render::textures::{FLAT_NORMAL, MISSING, TRANSPARENT, WHITE};
+        let mut textures = TextureStreamer::new(PathBuf::new());
+        assert_eq!(textures.particle_slot(&Uuid::nil()), None);
+        assert_eq!(textures.particle_slot(&BLANK_TEXTURE), Some(WHITE));
+        assert_eq!(textures.particle_slot(&BLANK_NORMAL), Some(FLAT_NORMAL));
+        assert_eq!(textures.particle_slot(&TRANSPARENT_TEXTURE), Some(TRANSPARENT));
+        assert_eq!(textures.particle_slot(&IMG_DEFAULT), Some(MISSING));
+        // a picture of the grid, or of the disk: once it is there
+        let id = Uuid::from_u128(77);
+        assert_eq!(textures.particle_slot(&id), None);
+        textures.register_local_image(id, 30, AlphaKind::Opaque, false);
+        assert_eq!(textures.particle_slot(&id), Some(30));
+        // the table was full: no slot, so not the white of "Blank" either
+        textures.register_local_image(id, NO_SLOT, AlphaKind::Opaque, false);
+        assert_eq!(textures.particle_slot(&id), None);
     }
 
     #[test]
