@@ -3517,6 +3517,19 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
 /// unit, the runtime picker, the running state and the wrap and
 /// minimap toggles, in fixed slots.
 /// Status words and diagnostics ride over the source (`top_strip`).
+/// A script source's size for the status bar: whole bytes under a
+/// kilobyte, then one decimal in KB or MB (through
+/// `aurora_i18n::number` in the interface's language).
+fn script_size_text(bytes: usize) -> String {
+    if bytes < 1024 {
+        aurora_i18n::tr!("script-size-bytes", count = aurora_i18n::integer(bytes as i64))
+    } else if bytes < 1024 * 1024 {
+        aurora_i18n::tr!("script-size-kb", size = aurora_i18n::number(bytes as f64 / 1024.0, 1))
+    } else {
+        aurora_i18n::tr!("script-size-mb", size = aurora_i18n::number(bytes as f64 / (1024.0 * 1024.0), 1))
+    }
+}
+
 fn status_bar(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -3564,14 +3577,28 @@ fn status_bar(
                         actions.push(Action::SettingsChanged);
                     }
                     bar_separator(ui, p);
+                    // Far left, after the mode toggle: the script's
+                    // language, its size and its line count.
+                    let muted = p.muted.lerp_to_gamma(p.ink, 0.5);
+                    ui.label(
+                        RichText::new(if e.lua() {
+                            aurora_i18n::tr!("script-language-lua")
+                        } else {
+                            aurora_i18n::tr!("build-ui-contents-script-lsl")
+                        })
+                        .small()
+                        .color(muted),
+                    );
+                    bar_separator(ui, p);
+                    ui.label(RichText::new(script_size_text(e.source.len())).small().color(muted));
+                    bar_separator(ui, p);
                     ui.label(
                         RichText::new(aurora_i18n::tr!(
-                            "script-position",
-                            line = (e.tools.position.0 + e.first_line()) as i64,
-                            column = (e.tools.position.1 + e.first_line()) as i64
+                            "script-line-count",
+                            count = aurora_i18n::integer(e.source.lines().count() as i64)
                         ))
                         .small()
-                        .color(p.muted.lerp_to_gamma(p.ink, 0.5)),
+                        .color(muted),
                     );
                     // Right to left, so the first widget lands far right:
                     // the minimap and word-wrap toggles at the far end,
@@ -3693,6 +3720,18 @@ fn status_bar(
                         )
                         .response
                         .on_hover_text(aurora_i18n::tr!("script-target-hint"));
+                        bar_separator(ui, p);
+                        // The caret's line and column, left of the zoom
+                        // unit at the right group's left end.
+                        ui.label(
+                            RichText::new(aurora_i18n::tr!(
+                                "script-position",
+                                line = (e.tools.position.0 + e.first_line()) as i64,
+                                column = (e.tools.position.1 + e.first_line()) as i64
+                            ))
+                            .small()
+                            .color(p.muted.lerp_to_gamma(p.ink, 0.5)),
+                        );
                         bar_separator(ui, p);
                         zoom_unit(ui, p, settings, actions);
                     });
