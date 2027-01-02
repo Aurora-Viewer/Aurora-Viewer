@@ -641,10 +641,10 @@ const AVATAR_SNOW_MARK: f32 = -2.0;
 // AVATAR_WATER: its water line and its block of wet memory, object.wgsl
 // avatar_water), marked as the snow's header
 const AVATAR_WATER: u32 = 276u;
-// Soft-tissue GPU block (see types.rs AVATAR_SOFT_TISSUE).
-const AVATAR_SOFT_TISSUE: u32 = 277u;
+// Dedicated active-avatar physics side-buffer (see physics_buffer.rs).
 const AVATAR_SOFT_TISSUE_ENTRIES: u32 = 33u;
-const PALETTE_STRIDE: u32 = 310u;
+const PHYSICS_SLOT_NONE: u32 = 0xffffffffu;
+const PALETTE_STRIDE: u32 = 277u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)
@@ -758,6 +758,17 @@ const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)
 @group(1) @binding(6) var<storage, read> edge_fades: array<vec2<u32>>;
+@group(1) @binding(11) var<storage, read> physics_data: array<mat4x4<f32>>;
+
+fn sft_body_base(skel_base: u32, use_prev: bool) -> u32 {
+    if (arrayLength(&physics_data) < 2u) { return PHYSICS_SLOT_NONE; }
+    let hdr = bitcast<vec4<u32>>(physics_data[0][0]);
+    let skel_idx = skel_base / PALETTE_STRIDE;
+    if (skel_idx >= hdr.x) { return PHYSICS_SLOT_NONE; }
+    let rel = bitcast<u32>(physics_data[1u + (skel_idx >> 2u)][skel_idx & 3u].x);
+    if (rel == PHYSICS_SLOT_NONE) { return PHYSICS_SLOT_NONE; }
+    return select(hdr.y, hdr.z, use_prev) + rel;
+}
 
 // Bindless textures pooled in pages (textures.rs): a slot's location packs
 // the page (high 16 bits) and its layer (low 16 bits).

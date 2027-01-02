@@ -1555,6 +1555,8 @@ pub(crate) struct PoseTracker {
     /// Where each placed face among the moving ones stood last frame, by
     /// its record ([`Faces::steps`]).
     movers_were: HashMap<u32, [[f32; 4]; 4]>,
+    /// Active-avatar soft-tissue side-buffer blocks (indexed by skeleton slot).
+    physics_body: HashMap<u32, Box<[[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize]>>,
 }
 
 /// A skeleton's faces, and the pose its bottom level was last built in: a
@@ -1589,6 +1591,7 @@ struct Skeleton {
     built: bool,
     joints: Vec<[[f32; 4]; 4]>,
     built_models: Vec<[[f32; 4]; 4]>,
+    built_body: Option<Box<[[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize]>>,
     /// The most a face's own model moved it since, and the most a joint
     /// did, as each was last written (infinite: past what a shadow shows).
     moved: f32,
@@ -1710,9 +1713,7 @@ impl Skeleton {
         let anchor = crate::types::SKELETON_ANCHOR as usize;
         let morphs = crate::types::LIVE_MORPH_WEIGHTS as usize;
         let end = len.min(crate::types::AVATAR_SNOW as usize);
-        let st_start = len.min(crate::types::AVATAR_SOFT_TISSUE as usize);
-        let st_end = len.min((crate::types::AVATAR_SOFT_TISSUE + crate::types::AVATAR_SOFT_TISSUE_ENTRIES) as usize);
-        let st = st_start..st_end;
+        let st = 0..0;
         match (self.first & flags::ANCHORED != 0, self.first & flags::SKINNED != 0) {
             (true, true) => [0..anchor.min(end), morphs.min(end)..end, st],
             (true, false) => [0..0, 0..0, 0..0],
@@ -2543,7 +2544,7 @@ pub(crate) fn gather(
     }
     let budget = pose_budget(ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
-    choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
+    choose_rebuilds_with_physics(palettes, written, &tracker.physics_body, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -2554,6 +2555,16 @@ impl PoseTracker {
     /// How far the avatar of the palette that starts at `base` stands from
     /// where its levels that wait were built (m): 0 when none waits,
     /// infinite when one was never built.
+    pub(crate) fn set_physics_body(
+        &mut self,
+        blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize])],
+    ) {
+        self.physics_body.clear();
+        for &(slot, block) in blocks {
+            self.physics_body.insert(slot, Box::new(block));
+        }
+    }
+
     pub(crate) fn behind(&self, base: u32, palettes: &[[[f32; 4]; 4]]) -> f32 {
         self.skeletons
             .range(base..base + crate::types::PALETTE_STRIDE)
@@ -2616,9 +2627,27 @@ struct Unit {
 /// order and apart ([`merge`]): only those are read, the other joints are
 /// as they were last measured (a skeleton's are 277 matrices, a crowd's
 /// megabytes, and each skeleton's anchor is written every frame).
+type PhysicsBodyMap = HashMap<u32, Box<[[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize]>>;
+
+#[cfg(test)]
 fn choose_rebuilds(
     palettes: &[[[f32; 4]; 4]],
     written: &[std::ops::Range<usize>],
+    camera: glam::Vec3,
+    own: Option<u32>,
+    ceiling: u64,
+    budget: u64,
+    skeletons: &mut BTreeMap<u32, Skeleton>,
+    out: &mut Faces,
+) {
+    let empty = PhysicsBodyMap::new();
+    choose_rebuilds_with_physics(palettes, written, &empty, camera, own, ceiling, budget, skeletons, out);
+}
+
+fn choose_rebuilds_with_physics(
+    palettes: &[[[f32; 4]; 4]],
+    written: &[std::ops::Range<usize>],
+    physics_body: &PhysicsBodyMap,
     camera: glam::Vec3,
     own: Option<u32>,
     ceiling: u64,
@@ -2668,6 +2697,15 @@ fn choose_rebuilds(
                 }
             }
             at += 1;
+        }
+        if s.first & flags::SKINNED != 0 && s.drifted <= allowed {
+            let slot = key / stride as u32;
+            let body_d = match (s.built_body.as_deref(), physics_body.get(&slot).map(|b| b.as_ref())) {
+                (Some(built), Some(now)) => soft_tissue_block_drift(built, now, allowed),
+                (None, Some(_)) | (Some(_), None) => SOFT_TISSUE_REACH,
+                (None, None) => 0.0,
+            };
+            s.drifted = s.drifted.max(body_d);
         }
         if !s.built || s.moved > allowed || s.drifted > allowed {
             must.push(key);
@@ -2757,15 +2795,33 @@ fn choose_rebuilds(
             _ => Motion::default(),
         };
         s.anchor_was = anchor;
-        let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
+        let slot = key / stride as u32;
+        let body_jump = if rebuild && s.built && s.first & flags::SKINNED != 0 {
+            match (s.built_body.as_deref(), physics_body.get(&slot).map(|b| b.as_ref())) {
+                (Some(built), Some(now)) => built
+                    .iter()
+                    .zip(now)
+                    .fold(0.0f32, |d, (a, b)| d.max(soft_tissue_drift(a, b))),
+                (None, Some(_)) | (Some(_), None) => SOFT_TISSUE_REACH,
+                (None, None) => 0.0,
+            }
+        } else {
+            0.0
+        };
+        let jump = if rebuild { s.jump(joints_of(key)).max(body_jump).min(PACE_UNKNOWN) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
-        motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
+        motion.body = body_of(key, rigged.binary_search(&slot).is_ok());
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
             s.joints.clear();
             s.joints.extend_from_slice(joints_of(key));
             s.built_models.clone_from(&s.models);
+            s.built_body = if s.first & flags::SKINNED != 0 {
+                physics_body.get(&slot).cloned()
+            } else {
+                None
+            };
             s.built_at = s.origin(key, palettes);
             s.built_anchor = s.anchor(key, palettes);
             (s.moved, s.drifted) = (0.0, 0.0);
@@ -5055,7 +5111,8 @@ impl RtShadows {
             label: Some("rt shadows"),
             source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
-        let scene_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..10).map(|b| storage_entry(b, true)).collect();
+        let mut scene_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..10).map(|b| storage_entry(b, true)).collect();
+        scene_entries.push(storage_entry(11, true));
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt scene"),
             entries: &scene_entries,
@@ -5675,11 +5732,12 @@ pub(crate) fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLay
 /// faces by it (rt_common.wgsl `cull_face`), whatever it adds.
 pub(crate) fn source(parts: &[&str]) -> String {
     let mut src = format!(
-        "enable wgpu_ray_query;\nenable wgpu_binding_array;\nconst SHADOW_CULL: u32 = {}u;\nconst EMITTER_SPHERE: bool = {};\nconst CULL_FACE_WORDS: u32 = {}u;\n{}\n",
+        "enable wgpu_ray_query;\nenable wgpu_binding_array;\nconst SHADOW_CULL: u32 = {}u;\nconst EMITTER_SPHERE: bool = {};\nconst CULL_FACE_WORDS: u32 = {}u;\n{}\n{}\n",
         Override::from_env().cull.ray_flags(),
         Override::from_env().emitter_sphere,
         std::mem::size_of::<CullFace>() / 4,
-        include_str!("shaders/rt_common.wgsl")
+        include_str!("shaders/rt_common.wgsl"),
+        crate::soft_tissue_wgsl()
     );
     for part in parts {
         // A screen bounce traces the same lights as hit_direct, but with its
@@ -9995,7 +10053,7 @@ impl RtShadows {
             log::warn!("ray tracing: a scene buffer is larger than the device binds; what lies past it is not traced right");
             self.warned = true;
         }
-        let entries: Vec<wgpu::BindGroupEntry<'_>> = buffers
+        let mut entries: Vec<wgpu::BindGroupEntry<'_>> = buffers
             .iter()
             .enumerate()
             .map(|(binding, b)| wgpu::BindGroupEntry {
@@ -10007,6 +10065,14 @@ impl RtShadows {
                 }),
             })
             .collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 11,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &scene.physics_data,
+                offset: 0,
+                size: wgpu::BufferSize::new(scene.physics_data.size().min(max)),
+            }),
+        });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt scene"),
             layout: &self.scene_layout,
@@ -10378,7 +10444,8 @@ mod tests {
 
         // the scene's tables, as `RtShadows::new` lays them out
         const TABLES: u32 = 10;
-        let tables: Vec<_> = (0..TABLES).map(|b| storage_entry(b, true)).collect();
+        let mut tables: Vec<_> = (0..TABLES).map(|b| storage_entry(b, true)).collect();
+        tables.push(storage_entry(11, true));
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &tables,
@@ -12142,6 +12209,38 @@ fn rule(v: vec4<f32>) -> f32 {{
         let mut out = Faces::default();
         choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
         out.groups.iter().map(|g| (g.key, g.rebuild)).collect()
+    }
+
+    #[test]
+    fn rt_shadows_side_buffer_soft_tissue_drift_rebuilds_stationary_skeleton() {
+        let stride = crate::types::PALETTE_STRIDE as usize;
+        let palettes = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); stride];
+        let mut skels = BTreeMap::new();
+        let mut s = Skeleton::default();
+        s.first = flags::SKINNED;
+        s.faces.push(Posed { record: 1, first_index: 0, index_count: 3, base_vertex: 0, opaque: true, strands: false });
+        s.models.push(glam::Mat4::IDENTITY.to_cols_array_2d());
+        s.vertices = 3;
+        skels.insert(0, s);
+
+        let mut block = [[[0.0f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize];
+        block[0][3][3] = crate::types::AVATAR_SNOW_MARK;
+        let mut body = PhysicsBodyMap::new();
+        body.insert(0, Box::new(block));
+
+        let mut out = Faces::default();
+        choose_rebuilds_with_physics(&palettes, &[], &body, glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, &mut skels, &mut out);
+        assert!(out.groups[0].rebuild, "initial build");
+
+        out = Faces::default();
+        choose_rebuilds_with_physics(&palettes, &[], &body, glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, &mut skels, &mut out);
+        assert!(!out.groups[0].rebuild, "unchanged side-buffer keeps level");
+
+        block[2][0][0] = 0.04;
+        body.insert(0, Box::new(block));
+        out = Faces::default();
+        choose_rebuilds_with_physics(&palettes, &[], &body, glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, &mut skels, &mut out);
+        assert!(out.groups[0].rebuild, "soft-tissue side-buffer ripple triggers rebuild even when palette is untouched");
     }
 
     #[test]

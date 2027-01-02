@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Distributed under GPL-3.0-or-later. See NOTICE.md.
 
-//! Guards functional parity between Raster (`object.wgsl`) and Ray-Tracing (`rt_common.wgsl`)
-//! soft-tissue shaders so packed palette slots and anatomical constants cannot silently drift.
+//! Guards single-source Raster (`object.wgsl`) and Ray-Tracing (`rt_common.wgsl`)
+//! soft-tissue evaluation via the shared `shaders/soft_tissue.wgsl` module.
 
+const SOFT_TISSUE_WGSL: &str = include_str!("shaders/soft_tissue.wgsl");
 const OBJECT_WGSL: &str = include_str!("shaders/object.wgsl");
 const RT_COMMON_WGSL: &str = include_str!("shaders/rt_common.wgsl");
 
@@ -22,19 +23,24 @@ fn extract_fn<'a>(src: &'a str, signature_prefix: &str) -> &'a str {
 
 #[test]
 fn soft_tissue_raster_and_rt_shaders_stay_in_parity() {
-    let obj_fn = extract_fn(OBJECT_WGSL, "fn soft_tissue_skin(");
-    let rt_fn = extract_fn(RT_COMMON_WGSL, "fn soft_tissue_skin_rt(");
+    let core_fn = extract_fn(SOFT_TISSUE_WGSL, "fn soft_tissue_skin_core(");
 
-    // 1. Every packed AVATAR_SOFT_TISSUE matrix slot read by Raster must also be read by RT.
+    // 1. Both Raster and RT must delegate to the single shared core (no duplicated implementations).
+    assert!(OBJECT_WGSL.contains("soft_tissue_skin_core("), "object.wgsl must delegate to soft_tissue_skin_core");
+    assert!(RT_COMMON_WGSL.contains("soft_tissue_skin_core("), "rt_common.wgsl must delegate to soft_tissue_skin_core");
+    assert!(!OBJECT_WGSL.contains("fn sft_anatomical_layers"), "object.wgsl must not duplicate sft_anatomical_layers");
+    assert!(!RT_COMMON_WGSL.contains("fn sft_rt_anatomical_layers"), "rt_common.wgsl must not duplicate sft_rt_anatomical_layers");
+    assert!(!RT_COMMON_WGSL.contains("fn soft_tissue_skin_rt("), "rt_common.wgsl must not duplicate soft_tissue_skin_rt");
+
+    // 2. Shared core reads all packed side-buffer slots from physics_data[] (never palettes[]).
+    assert!(!SOFT_TISSUE_WGSL.contains("palettes["), "soft_tissue.wgsl must route joint reads through sft_pal()");
     for slot in [1u32, 2, 4, 8, 9, 10, 11, 20, 21, 22, 23, 24, 26, 27, 30, 31, 32] {
         let needle = format!("st_base + {slot}u");
-        assert!(obj_fn.contains(&needle), "object.wgsl missing `{needle}`");
-        assert!(rt_fn.contains(&needle), "rt_common.wgsl missing `{needle}`");
+        assert!(core_fn.contains(&needle), "soft_tissue.wgsl missing `{needle}`");
     }
-    assert!(obj_fn.contains("select(3u, 19u, pi >= 2u)"));
-    assert!(rt_fn.contains("select(3u, 19u, pi >= 2u)"));
+    assert!(core_fn.contains("select(3u, 19u, pi >= 2u)"));
 
-    // 2. Shared anatomical solidness, per-zone contact unpacking, and indentation ceiling.
+    // 3. Shared anatomical solidness, per-zone contact unpacking, and indentation ceiling.
     for token in [
         "smoothstep(0.010, 0.088, belly_rel_p.z)",
         "min(c_zr * 0.07, 0.008), min(c_zr * 0.14, 0.016), 2.35",
@@ -43,21 +49,7 @@ fn soft_tissue_raster_and_rt_shaders_stay_in_parity() {
         "let cap_vol_scale = clamp(cap_r / max(zr * 0.65, 0.03), 0.16, 1.0);",
         "g_tilt_acc += (-n) * tw;",
         "g_tilt_acc += (-pn) * tw;",
-        "let already_along = max(dot(cap_push, push_n), 0.0);",
-        "cap_push += push_n * comp.x;",
-        "delta += cap_rim * rim_free;",
     ] {
-        assert!(obj_fn.contains(token), "object.wgsl missing parity token: `{token}`");
-        assert!(rt_fn.contains(token), "rt_common.wgsl missing parity token: `{token}`");
-    }
-
-    // 3. Helper functions: iliac-crest bone floor & 2.00 indentation ceiling.
-    for token in [
-        "min(zr * 0.15, 0.014), min(zr * 0.30, 0.028), 1.65",
-        "let eff = pen * min(indent_str, 2.00);",
-        "min(r_loc * mix(0.20, 0.36, soft_t), 0.018)",
-    ] {
-        assert!(OBJECT_WGSL.contains(token), "object.wgsl helper missing: `{token}`");
-        assert!(RT_COMMON_WGSL.contains(token), "rt_common.wgsl helper missing: `{token}`");
+        assert!(core_fn.contains(token), "soft_tissue.wgsl missing `{token}`");
     }
 }

@@ -202,6 +202,7 @@ pub mod oit_stochastic;
 mod outside;
 pub mod pacing;
 mod packet;
+mod physics_buffer;
 pub mod panorama;
 mod part_pick;
 mod pick;
@@ -551,13 +552,33 @@ pub(crate) fn common_shader() -> &'static str {
     &COMMON_SHADER
 }
 
-/// object.wgsl, included once here; read it through [`object_wgsl`].
-static OBJECT_WGSL: &str = include_str!("shaders/object.wgsl");
+/// Unified soft_tissue.wgsl, shared by Raster (object.wgsl) and RT (rt_common.wgsl).
+static SOFT_TISSUE_WGSL: &str = include_str!("shaders/soft_tissue.wgsl");
 
-/// The baked object.wgsl, from its one copy above.
+/// The baked soft_tissue.wgsl, from its one copy above.
+#[inline(never)]
+pub(crate) fn soft_tissue_wgsl() -> &'static str {
+    SOFT_TISSUE_WGSL
+}
+
+/// object.wgsl alone, included once here.
+static OBJECT_RAW_WGSL: &str = include_str!("shaders/object.wgsl");
+
+/// The raw object.wgsl (without soft_tissue.wgsl), for shader hot-reload.
+#[inline(never)]
+pub(crate) fn object_raw_wgsl() -> &'static str {
+    OBJECT_RAW_WGSL
+}
+
+/// soft_tissue.wgsl + object.wgsl together, built once (same pattern as [`COMMON_SHADER`]).
+static OBJECT_WGSL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    [crate::soft_tissue_wgsl(), crate::object_raw_wgsl()].join("\n")
+});
+
+/// The baked soft_tissue.wgsl + object.wgsl module.
 #[inline(never)]
 pub(crate) fn object_wgsl() -> &'static str {
-    OBJECT_WGSL
+    &OBJECT_WGSL
 }
 
 /// The baked shader, or its files read from the source checkout: in the
@@ -663,7 +684,7 @@ fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<
 /// takes it from here (#3751). With two walks of the lamps on a Mac
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
+    let mut source = object_joint_products(water_shader_source(&["soft_tissue.wgsl", "object.wgsl"], crate::object_wgsl()));
     if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
         source = two_lamp_walks(&source).into();
     }

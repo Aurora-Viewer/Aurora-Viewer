@@ -205,6 +205,7 @@ pub(crate) struct SceneGpu {
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
     pub prev_palettes: wgpu::Buffer,
+    pub physics_data: wgpu::Buffer,
     /// Changes when any of the buffers above was reallocated.
     pub records_key: (u64, u64),
     /// Face table (indexed by record id) and object table of the GPU

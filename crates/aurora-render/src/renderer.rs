@@ -8159,6 +8159,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // dedicated active-avatar physics side-buffer (VERTEX only; keeps PALETTE_STRIDE at 277)
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("records"),
@@ -8977,6 +8988,10 @@ impl Backend {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: masks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: scene.physics_data.as_entire_binding(),
                 },
             ],
         })

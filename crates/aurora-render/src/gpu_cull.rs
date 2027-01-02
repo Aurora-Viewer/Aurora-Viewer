@@ -45,8 +45,8 @@ use glam::{Mat4, Vec3, Vec3A, Vec4};
 use crate::gpu_alloc::{Backoff, fallback_capacities, grow_upload_buffer, try_buffer};
 use crate::shadow_cull::{SHADOW_PLANES, casts_into, merged_from_finer};
 use crate::types::{
-    AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_SOFT_TISSUE, AVATAR_WATER, AVATAR_WET_JOINTS, DrawIndexedIndirect, PALETTE_STRIDE,
-    SKELETON_ANCHOR, SOFT_TISSUE_MARGIN, SkinBind,
+    AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, AVATAR_WET_JOINTS, DrawIndexedIndirect, PALETTE_STRIDE,
+    SKELETON_ANCHOR, SkinBind,
 };
 use crate::writes::GpuWrites;
 
@@ -455,14 +455,7 @@ impl CullObject {
                 max = Vec3::from(max).max(p).into();
             }
         }
-        let st_pad = if palettes
-            .get(base as usize + AVATAR_SOFT_TISSUE as usize)
-            .is_some_and(|m| m[3][3] == AVATAR_SNOW_MARK)
-        {
-            SOFT_TISSUE_MARGIN
-        } else {
-            0.0
-        };
+        let st_pad = 0.0;
         let (min, max) = (Vec3::from(min), Vec3::from(max));
         let center = (min + max) * 0.5;
         let radius = ((max - min) * 0.5).length().max(0.05) + st_pad;
@@ -2443,12 +2436,10 @@ mod tests {
             assert_eq!(value(name), v, "{name}");
         }
         assert!(src.contains(&format!("const MASK_WEATHER: u32 = {MASK_WEATHER:#x}u;")));
-        assert_eq!(value("AVATAR_SOFT_TISSUE"), AVATAR_SOFT_TISSUE, "AVATAR_SOFT_TISSUE");
         for (name, v) in [
             ("AVATAR_SNOW_MARK", AVATAR_SNOW_MARK),
             ("WATER_MARGIN", WATER_MARGIN),
             ("BODY_MARGIN", BODY_MARGIN),
-            ("SOFT_TISSUE_MARGIN", SOFT_TISSUE_MARGIN),
         ] {
             assert!(src.contains(&format!("const {name}: f32 = {v:?};")), "{name}");
         }
@@ -3273,34 +3264,6 @@ mod tests {
         assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
     }
 
-    #[test]
-    fn posed_spheres_pad_when_soft_tissue_block_is_marked() {
-        let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_STRIDE as usize];
-        let binds = [SkinBind {
-            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
-            joint: [0; 4],
-        }];
-        let boxes = [JointBox {
-            min: [-0.2, -0.2, -0.2],
-            joint: 0,
-            max: [0.2, 0.2, 0.2],
-            _pad: 0,
-        }];
-        let mesh = CullObject {
-            sphere: [0.0, 0.0, 0.0, 0.5],
-            flags: object_flags::RIGGED | object_flags::POSED,
-            anchor: SKELETON_ANCHOR + 1,
-            boxes: 0,
-            box_count: 1,
-            binds: 0,
-            ..CullObject::NONE
-        };
-        let (c0, r0) = mesh.world_sphere(&palettes, &binds, &boxes);
-        palettes[AVATAR_SOFT_TISSUE as usize][3][3] = AVATAR_SNOW_MARK;
-        let (c1, r1) = mesh.world_sphere(&palettes, &binds, &boxes);
-        assert_eq!(c0, c1);
-        assert!((r1 - (r0 + SOFT_TISSUE_MARGIN)).abs() < 1e-6, "r0={r0}, r1={r1}");
-    }
 
     #[test]
     fn posed_spheres_match_the_eight_corners_bit_for_bit() {

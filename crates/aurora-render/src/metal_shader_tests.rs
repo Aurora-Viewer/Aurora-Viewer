@@ -156,6 +156,7 @@ fn modules() -> Vec<Module> {
         "shadow_plane.wgsl",
         "softbox_shadow.wgsl",
         "water_spectrum.wgsl",
+        "soft_tissue.wgsl",
         "object.wgsl",
         "env.wgsl",
         "debris.wgsl",
@@ -165,7 +166,7 @@ fn modules() -> Vec<Module> {
     ];
     let far_files_survey: &[&str] = &["common.wgsl", "water_spectrum.wgsl", "object.wgsl", "env.wgsl", "far_survey.wgsl"];
     let far_files_terrain: &[&str] = &["common.wgsl", "water_spectrum.wgsl", "object.wgsl", "env.wgsl", "far_terrain.wgsl"];
-    let st_files: &[&str] = &["common.wgsl", "water_spectrum.wgsl", "object.wgsl", "env.wgsl"];
+    let st_files: &[&str] = &["common.wgsl", "water_spectrum.wgsl", "soft_tissue.wgsl", "object.wgsl", "env.wgsl"];
 
     let mut list = vec![
         // the scene, the impostors and what is made of the same three files
@@ -370,7 +371,7 @@ fn modules() -> Vec<Module> {
                 ])
             },
         ),
-        traced("rt pose", &["rt_common.wgsl", "rt_pose.wgsl"], |_| {
+        traced("rt pose", &["rt_common.wgsl", "soft_tissue.wgsl", "rt_pose.wgsl"], |_| {
             rt(&[include_str!("shaders/rt_pose.wgsl")])
         }),
         traced(

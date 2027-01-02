@@ -6902,13 +6902,9 @@ impl Scene {
             let p = self.palettes.get(palette_base as usize + b.joint[0] as usize)?;
             Some(model * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
         })?;
-        let st_active = self
-            .palettes
-            .get(palette_base as usize + anim::AVATAR_SOFT_TISSUE)
-            .is_some_and(|m| m[3][3] == aurora_render::AVATAR_SNOW_MARK)
-            || (self.soft_tissue.tier == soft_tissue::SoftTissueTier::ModalRom
+        let st_active = self.soft_tissue.tier == soft_tissue::SoftTissueTier::ModalRom
                 && self.soft_tissue.active()
-                && self.soft_tissue_states.contains_key(&id));
+                && self.soft_tissue_states.contains_key(&id);
         if st_active {
             r += aurora_render::SOFT_TISSUE_MARGIN;
         }

@@ -766,7 +766,7 @@ impl Scene {
                     // only the skeletons' entries are written each frame;
                     // the snow's header and the water's entry cleared, no
                     // mark)
-                    for entry in [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER, super::anim::AVATAR_SOFT_TISSUE] {
+                    for entry in [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER] {
                         if let Some(m) = palettes.get_mut(slot as usize * PALETTE_JOINTS + entry) {
                             *m = [[0.0; 4]; 4];
                         }
@@ -1077,40 +1077,21 @@ impl Scene {
                 }
             }
         }
-        // Soft-tissue GPU block after AVATAR_WATER (skip per-skeleton work when off, Tier 1, or unsimulated).
+        // Upload active-avatar soft-tissue blocks into the dedicated physics side-buffer.
         let st_gpu_on = self.soft_tissue.tier == super::soft_tissue::SoftTissueTier::ModalRom && self.soft_tissue.active();
-        for (id, slot) in &self.palette_slots {
-            let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SOFT_TISSUE;
-            if !st_gpu_on || !self.soft_tissue_states.contains_key(id) {
-                if let Some(m) = self.palettes.get_mut(index)
-                    && m[3][3] == aurora_render::AVATAR_SNOW_MARK
-                {
-                    *m = [[0.0; 4]; 4];
-                    match moved.last_mut() {
-                        Some(last) if last.end == index => last.end += 1,
-                        _ => moved.push(index..index + 1),
-                    }
+        let mut phys_blocks = Vec::new();
+        if st_gpu_on {
+            for (id, &slot) in &self.palette_slots {
+                if !self.soft_tissue_states.contains_key(id) {
+                    continue;
                 }
-                continue;
-            }
-            let block = self.soft_tissue_gpu_block(id);
-            let entries: &[[[f32; 4]; 4]] = if block[0][3][3] == aurora_render::AVATAR_SNOW_MARK {
-                &block
-            } else {
-                &[[[0.0; 4]; 4]]
-            };
-            for (k, entry) in entries.iter().enumerate() {
-                if let Some(m) = self.palettes.get_mut(index + k)
-                    && *m != *entry
-                {
-                    *m = *entry;
-                    match moved.last_mut() {
-                        Some(last) if last.end == index + k => last.end += 1,
-                        _ => moved.push(index + k..index + k + 1),
-                    }
+                let block = self.soft_tissue_gpu_block(id);
+                if block[0][3][3] == aurora_render::AVATAR_SNOW_MARK {
+                    phys_blocks.push((slot, block));
                 }
             }
         }
+        renderer.set_physics_body(self.palettes.len() / PALETTE_JOINTS, &phys_blocks);
         renderer.set_palette_updates(&self.palettes, &posed, &self.palette_fresh, PALETTE_JOINTS, moved);
         renderer.set_rt_avatar_palettes(
             self.palette_slots.get(&world.agent_id).map(|s| *s * PALETTE_JOINTS as u32),

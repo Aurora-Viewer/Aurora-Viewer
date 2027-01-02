@@ -347,6 +347,7 @@ fn scene_gpu(
     geometry: &GeometryArena,
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
+    physics_data: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
     avatar_marks: AvatarMarks,
     bind_generation: u64,
@@ -361,6 +362,7 @@ fn scene_gpu(
         skin_products: records.skin_products.frame(),
         prev_models: records.prev_models.clone(),
         prev_palettes: prev_palettes.clone(),
+        physics_data: physics_data.clone(),
         records_key: (records.generation, bind_generation),
         faces: records.faces.buffer().clone(),
         face_count,
@@ -420,6 +422,7 @@ pub struct Renderer {
     /// (`motion_history.rs`). The same size, unless video memory was full
     /// when the palettes grew.
     prev_palette_buffer: wgpu::Buffer,
+    physics_buffer: crate::physics_buffer::PhysicsSideBuffer,
     avatar_weather: AvatarWeather,
     /// What `palette_buffer` holds, kept when the device traces: the
     /// ray-traced shadows build a skeleton again only when it moved
@@ -1050,6 +1053,7 @@ impl Renderer {
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
+        let physics_buffer = crate::physics_buffer::PhysicsSideBuffer::new(&device);
         let skin_bind_buffer = Self::make_skin_bind_buffer(&device, 256);
         // staging memory of the streamed uploads, created once here: in the
         // memory of the PC, or in chunks, fewer of them where the CPU can map
@@ -1138,6 +1142,7 @@ impl Renderer {
                 &geometry,
                 &palette_buffer,
                 &prev_palette_buffer,
+                physics_buffer.buffer(),
                 &skin_bind_buffer,
                 AvatarMarks::DRY,
                 0,
@@ -1193,6 +1198,7 @@ impl Renderer {
             writes,
             palette_buffer,
             prev_palette_buffer,
+            physics_buffer,
             motion_cut: false,
             exposure_cut: false,
             rt_sooner: false,
@@ -1315,6 +1321,7 @@ impl Renderer {
             } else {
                 &self.prev_palette_buffer
             },
+            self.physics_buffer.buffer(),
             &self.skin_bind_buffer,
             self.avatar_weather.marks(),
             self.bind_generation,
@@ -1551,6 +1558,18 @@ impl Renderer {
         for r in previous {
             self.writes
                 .write_buffer(&self.prev_palette_buffer, (r.start * 64) as u64, bytemuck::cast_slice(&mats[r]));
+        }
+    }
+
+    /// Upload active-avatar soft-tissue blocks into the dedicated physics side-buffer.
+    pub fn set_physics_body(
+        &mut self,
+        skel_count: usize,
+        blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize])],
+    ) {
+        self.rt_poses.set_physics_body(blocks);
+        if self.physics_buffer.update_body(&self.device, &mut self.writes, skel_count, blocks) {
+            self.bind_generation += 1;
         }
     }
 

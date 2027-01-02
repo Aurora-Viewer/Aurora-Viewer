@@ -343,6 +343,7 @@ pub(super) struct SyncCtx<'a> {
     geoms: &'a FastMap<GeomKey, GeomEntry>,
     gpu: &'a [ObjGpu],
     palette_slots: &'a FastMap<Uuid, u32>,
+    soft_tissue_active: bool,
     anchors: &'a super::anchors::Anchors,
     skin_binds: &'a super::skin_binds::SkinBinds,
     palettes: &'a [[[f32; 4]; 4]],
@@ -612,10 +613,7 @@ impl SyncCtx<'_> {
                 Some(model_for_bounds * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
             })
         {
-            let st_active = self
-                .palettes
-                .get(slot as usize * anim::PALETTE_JOINTS + anim::AVATAR_SOFT_TISSUE)
-                .is_some_and(|m| m[3][3] == aurora_render::AVATAR_SNOW_MARK);
+            let st_active = self.soft_tissue_active;
             center = c;
             radius = r + if st_active { aurora_render::SOFT_TISSUE_MARGIN } else { 0.0 };
         }
@@ -889,6 +887,7 @@ impl Scene {
             geoms: &self.geoms,
             gpu: &self.gpu,
             palette_slots: &self.palette_slots,
+            soft_tissue_active: self.soft_tissue.tier == super::soft_tissue::SoftTissueTier::ModalRom && self.soft_tissue.active(),
             anchors: &self.anchors,
             skin_binds: &self.skin_binds,
             palettes: &self.palettes,

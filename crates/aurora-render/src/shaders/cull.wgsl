@@ -313,11 +313,7 @@ fn world_sphere(o: CullObject) -> vec4<f32> {
             hi = max(hi, p);
         }
     }
-    var st_pad = 0.0;
-    if (base + AVATAR_SOFT_TISSUE < arrayLength(&palettes)
-        && palettes[base + AVATAR_SOFT_TISSUE][3][3] == AVATAR_SNOW_MARK) {
-        st_pad = SOFT_TISSUE_MARGIN;
-    }
+    let st_pad = 0.0;
     let rest_padded = vec4<f32>(rest.xyz, rest.w + st_pad);
     if (!sane) {
         return rest_padded;
@@ -338,10 +334,9 @@ fn world_sphere(o: CullObject) -> vec4<f32> {
 // avatar_snowed) and gpu_cull.rs (`weathered`). It may only err by keeping an
 // object that shows none.
 const WEATHER_SIGN: u32 = 0x80000000u;
-const PALETTE_STRIDE: u32 = 310u;
+const PALETTE_STRIDE: u32 = 277u;
 const AVATAR_SNOW: u32 = 260u;
 const AVATAR_WATER: u32 = 276u;
-const AVATAR_SOFT_TISSUE: u32 = 277u;
 const AVATAR_SNOW_MARK: f32 = -2.0;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // What a vertex may stand below its object's bounds (m): a moving mouth, the
