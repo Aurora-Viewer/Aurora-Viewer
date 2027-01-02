@@ -35,6 +35,7 @@ impl App {
             seated: self.world.agent.is_sitting(),
             flying: self.world.agent.flying,
             flycam: self.joystick.active,
+            keyboard_camera: self.settings.keyboard_camera_mode,
             mouselook: self.camera.mouselook(),
             show_in_mouselook: self.settings.camera.show_interface_in_mouselook,
             // HideUIControls (LLViewToggleUI), immersive mode included
@@ -71,6 +72,7 @@ impl App {
                     self.toggle_joystick_flycam();
                 }
             }
+            Action::KeyboardCamera => self.set_keyboard_camera_mode(false),
         }
     }
 

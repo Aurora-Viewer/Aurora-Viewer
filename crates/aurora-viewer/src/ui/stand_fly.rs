@@ -60,6 +60,8 @@ pub struct State {
     pub flying: bool,
     /// The joystick flycam is on.
     pub flycam: bool,
+    /// Preferences › Accessibility › Keyboard camera mode is on.
+    pub keyboard_camera: bool,
     pub mouselook: bool,
     /// FSShowInterfaceInMouselook.
     pub show_in_mouselook: bool,
@@ -73,13 +75,15 @@ pub struct Buttons {
     pub stand: bool,
     pub stop_flying: bool,
     pub flycam: bool,
+    /// Keyboard camera mode is on: the button turns it off.
+    pub keyboard_camera: bool,
     /// Stand is shown but greyed: RLVa forbids standing.
     pub stand_disabled: bool,
 }
 
 impl Buttons {
     pub fn any(self) -> bool {
-        self.stand || self.stop_flying || self.flycam
+        self.stand || self.stop_flying || self.flycam || self.keyboard_camera
     }
 }
 
@@ -92,6 +96,8 @@ pub enum Action {
     StopFlying,
     /// View.JoystickFlycam: the flycam off.
     Flycam,
+    /// Accessibility: turn Keyboard camera mode off.
+    KeyboardCamera,
 }
 
 /// setStandStopFlyingMode / clearStandStopFlyingMode and setVisible: Stand
@@ -105,6 +111,9 @@ pub fn buttons(s: &State) -> Buttons {
         stand_disabled: s.seated && s.stand_locked,
         stop_flying: s.flying && !s.seated,
         flycam: s.flycam,
+        // Shown while standing with the mode on, so Escape is not the only
+        // way out; seated already uses movement keys for the camera.
+        keyboard_camera: s.keyboard_camera && !s.seated,
     }
 }
 
@@ -167,6 +176,13 @@ pub fn show(ctx: &egui::Context, p: &Palette, shown: Buttons, bottom_top: f32) -
                             .clicked()
                     {
                         action = Some(Action::Flycam);
+                    }
+                    if shown.keyboard_camera
+                        && widgets::action_button(ui, p, "camera-filled", aurora_i18n::tr!("stand-panel-keyboard-camera"), kind, size)
+                            .on_hover_text(aurora_i18n::tr!("stand-panel-keyboard-camera-tip"))
+                            .clicked()
+                    {
+                        action = Some(Action::KeyboardCamera);
                     }
                 });
             });
@@ -287,6 +303,28 @@ mod tests {
             ..state()
         });
         assert!(b.flycam && b.stand);
+    }
+
+    #[test]
+    fn keyboard_camera_shows_while_standing_only() {
+        let b = buttons(&State {
+            keyboard_camera: true,
+            ..state()
+        });
+        assert_eq!(
+            b,
+            Buttons {
+                keyboard_camera: true,
+                ..Buttons::default()
+            }
+        );
+        // seated already uses movement keys for the camera: no extra button
+        let b = buttons(&State {
+            keyboard_camera: true,
+            seated: true,
+            ..state()
+        });
+        assert!(b.stand && !b.keyboard_camera);
     }
 
     #[test]
