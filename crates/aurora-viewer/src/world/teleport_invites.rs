@@ -78,8 +78,13 @@ pub enum InviteKind {
     /// The sender asks to come to us: "Yes" offers them a teleport.
     Request,
     /// The sender offers friendship (`friend_offers.rs`): the transaction
-    /// the answer carries, and whether it came while we were away.
-    Friendship { tx: Uuid, offline: bool },
+    /// the answer carries, whether it came while we were away (answered
+    /// through the capability), and what keeps it for the next login.
+    Friendship {
+        tx: Uuid,
+        offline: bool,
+        stamp: super::friend_offers::Stamp,
+    },
 }
 
 /// What the agent's content rating makes of a lure (process_improved_im):

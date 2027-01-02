@@ -916,6 +916,7 @@ impl GiftMomentUi {
             top: pos2(line.x, row),
             accept,
             question: Some(aurora_i18n::tr!("ui-gift-moment-decline")),
+            later_hint: aurora_i18n::tr!("ui-moment-later-hint"),
             tones,
             shown: a,
             now,

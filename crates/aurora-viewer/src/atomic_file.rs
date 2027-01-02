@@ -48,6 +48,12 @@ pub fn read_published(path: &Path) -> Published {
     read_within(|| std::fs::read(path), path, READ_PATIENCE)
 }
 
+/// [`read_published`] with a single attempt, which never sleeps: for a read
+/// on the frame thread that is tried again later anyway.
+pub fn read_published_once(path: &Path) -> Published {
+    read_within(|| std::fs::read(path), path, Duration::ZERO)
+}
+
 /// Whether `e` only says that another program holds the file for now:
 /// access denied (a rename replacing it), sharing or lock violation (Windows
 /// errors 32 and 33, which have no `ErrorKind` of their own).

@@ -794,6 +794,7 @@ impl FriendMomentUi {
             top: pos2(line.x, y + 16.0 + (1.0 - a) * 10.0),
             accept: ("user-check", aurora_i18n::tr!("ui-notifications-accept")),
             question: Some(aurora_i18n::tr!("ui-friend-moment-decline")),
+            later_hint: aurora_i18n::tr!("ui-moment-later-hint-kept"),
             tones: tones(),
             shown: a * left,
             now,

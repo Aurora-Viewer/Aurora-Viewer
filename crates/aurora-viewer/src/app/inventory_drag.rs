@@ -442,7 +442,7 @@ impl App {
         };
         self.inventory_drag.giving = give.is_some();
         self.scene.mark_give_target(&self.world, give);
-        if give.is_some() || !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open {
+        if give.is_some() || !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_asked() {
             return Vec::new();
         }
         if egui::DragAndDrop::payload::<ui::places::drag::PlaceDrag>(ctx).is_some_and(|cargo| cargo.target.item().is_none()) {
@@ -878,8 +878,7 @@ impl App {
     /// while they are the target.
     fn avatar_give_input(&mut self, ctx: &egui::Context, renderer: &Renderer) -> Option<usize> {
         let ids = ui::inventory::drag::give_ids(ctx)?;
-        if !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open || !ui::inventory::drag::over_world(ctx)
-        {
+        if !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_asked() || !ui::inventory::drag::over_world(ctx) {
             return None;
         }
         let (pos, released) = ctx.input(|i| Some((i.pointer.interact_pos()?, i.pointer.button_released(egui::PointerButton::Primary))))?;
