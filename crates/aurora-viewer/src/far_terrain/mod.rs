@@ -18,7 +18,7 @@ pub mod survey;
 pub mod tiles;
 pub mod tree;
 
-pub use heights::{Cell, RegionHeights, SAMPLES, STEP, kept_cleared, kept_settled};
+pub use heights::{Cell, RegionHeights, SAMPLES, STEP, kept_cleared, kept_settled, void_water_height};
 
 use crate::world::World;
 use aurora_render::curvature::horizon_distance;
@@ -822,8 +822,9 @@ impl FarTerrain {
         }
     }
 
-    /// The sea level the far land is drawn against (m): the area's, which
-    /// the void water takes too (`scene::water::WaterGpu::void_height`).
+    /// The sea level the far land's patches are drawn against (m): the
+    /// area's, for lakes held over it. The void water plane uses the agent
+    /// region's height instead (`void_water_height`).
     pub fn sea(&self) -> f32 {
         self.water
     }

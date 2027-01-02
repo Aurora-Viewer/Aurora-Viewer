@@ -8699,8 +8699,8 @@ impl App {
     /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
     /// its height is taken over my avatar or the ground under it, the
     /// terrain or the water there (that region's water, as the water is
-    /// drawn; past every loaded region the void water's, the far terrain's
-    /// sea level or the main region's), the higher.
+    /// drawn; past every loaded region the void water's, which matches the
+    /// main region's while the far terrain is drawn), the higher.
     fn fall_seen_at(&self, eye: Vec3) -> f32 {
         let water = self
             .world

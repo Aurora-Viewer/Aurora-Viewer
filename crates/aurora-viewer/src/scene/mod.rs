@@ -7465,14 +7465,15 @@ impl Scene {
         })
     }
 
-    /// The void water's height while the far terrain is drawn (`None`:
-    /// the agent region's), see `water::WaterGpu::void_height`.
+    /// The void water's height while the far terrain is drawn: the agent
+    /// region's so a region edge joins (`None`: same, as LLVOVoidWater),
+    /// see `water::WaterGpu::void_height`.
     pub fn set_void_water(&mut self, height: Option<f32>) {
         self.water.void_height = height;
     }
 
-    /// The void water's own height, when it is not the agent region's
-    /// (`set_void_water`).
+    /// The void water's own height when set (`set_void_water`); `None` while
+    /// it follows the agent region directly.
     pub fn void_water_height(&self) -> Option<f32> {
         self.water.void_height
     }
