@@ -9050,6 +9050,7 @@ photo-size = { $width } × { $height } px
 photo-one-pass = rendu en une passe
 photo-tiles = rendu en { $count } tuiles
 photo-keep-ratio = Garder les proportions
+photo-flip-size = Échanger la largeur et la hauteur
 photo-destination-disk = Disque
 photo-destination-inventory = Inventaire
 photo-destination-profile = Profil

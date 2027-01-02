@@ -992,6 +992,14 @@ struct DemoTight {
     base: Option<u64>,
 }
 
+/// The demo's typed size: 3840 x 2160 in 16:9, its proportions locked.
+fn demo_custom_size(s: &mut snapshot::Settings) {
+    s.resolution = snapshot::Resolution::Custom;
+    s.keep_ratio = true;
+    s.custom = [3840, 2160];
+    s.set_aspect(snapshot::Aspect::R16x9, (1920, 1080));
+}
+
 struct DemoPhoto {
     frame: u64,
     /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
@@ -1001,6 +1009,9 @@ struct DemoPhoto {
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
     aspect: Option<snapshot::Aspect>,
+    /// AURORA_DEMO_SNAPSHOT=full-custom: the full-frame view with a typed
+    /// size, its proportions locked.
+    custom: bool,
     inventory: Option<DemoInventory>,
     /// AURORA_DEMO_SNAPSHOT=profile | profile-fail: posted to the demo's
     /// web profile (which refuses it with -fail).
@@ -1050,6 +1061,9 @@ struct DemoViewfinder {
     tab: crate::ui::snapshot::Tab,
     /// The 360° format.
     pano: bool,
+    /// A typed size of 3840 x 2160, its proportions locked: as it is
+    /// (false), or turned by its button (true).
+    custom: Option<bool>,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -3629,7 +3643,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel]
+    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel[=<left>]]
     /// [:open][:menu][:replace][:folded][:favorites]
     /// [:tab=legacy|aurora|luts][:search=<text>][:set=<n>,<v>,…], with
     /// AURORA_DEMO_SNAPSHOT: the looks stacked in that order (`Sepia`,
@@ -3688,6 +3702,12 @@ impl App {
                     };
                 }
                 Some(("search", text)) => ui.query = text.to_owned(),
+                Some(("panel", left)) => {
+                    self.snapshots.vf.looks = true;
+                    self.snapshots.vf.hinted = true;
+                    self.snapshots.vf.looks_from = left.parse::<f32>().ok().map(|left| [left / 100.0, 0.2]);
+                    ui.reveal = true;
+                }
                 Some(("set", values)) => {
                     if let Some(layer) = s.looks.last() {
                         let values: Vec<f32> = values.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -3995,6 +4015,7 @@ LUT_3D_SIZE {n}
                 &mut self.settings.camera.fov,
                 crate::camera::DEFAULT_FOV,
                 photo,
+                window,
             ));
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
@@ -4216,6 +4237,11 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.photo_edit_asks() {
+            return true;
+        }
+        // a link's question over the picture reads it from egui (not with the
+        // interface off: it is not drawn)
+        if self.photo_full_frame() && self.url_confirm.is_some() && !self.interface.ui_off {
             return true;
         }
         if self.viewfinder_on() {
@@ -4945,6 +4971,7 @@ LUT_3D_SIZE {n}
                     help: has("help"),
                     drawer: has("drawer"),
                     pano: has("pano"),
+                    custom: (has("custom") || has("flip")).then(|| has("flip")),
                     tab: if has("camera") {
                         crate::ui::snapshot::Tab::Camera
                     } else if has("lens") {
@@ -5010,6 +5037,7 @@ LUT_3D_SIZE {n}
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
+                custom: kind == "full-custom",
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
@@ -5051,8 +5079,12 @@ LUT_3D_SIZE {n}
             self.panels.people = false;
             self.panels.perf = false;
             self.snapshots.ui.full_frame = demo.full_frame;
+            // (the window's size counts for its own proportions only)
             if let Some(a) = demo.aspect {
-                self.settings.snapshot.aspect = a;
+                self.settings.snapshot.set_aspect(a, (1920, 1080));
+            }
+            if demo.custom {
+                demo_custom_size(&mut self.settings.snapshot);
             }
             if let Some(inv) = &demo.inventory {
                 self.snapshots.ui.destination = Destination::Inventory;
@@ -5120,6 +5152,12 @@ LUT_3D_SIZE {n}
                 s.viewfinder.pad = v.pad;
                 s.viewfinder.timer = if v.timer { 2 } else { 0 };
                 s.viewfinder.controls = v.controls;
+                if let Some(flip) = v.custom {
+                    demo_custom_size(s);
+                    if flip {
+                        s.flip_custom((1920, 1080));
+                    }
+                }
                 if v.tilt != 0.0 {
                     self.camera.roll = v.tilt.to_radians();
                 }

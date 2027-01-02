@@ -2715,7 +2715,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 62;
+const SETTINGS_VERSION: u32 = 63;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4654,6 +4654,11 @@ impl Settings {
             self.conversation_options.plain_text = false;
         }
         // version 62 (`command_search_usage`) migrates nothing, as version 60
+        if self.settings_version < 63 {
+            // Quick Find's key: Ctrl+Shift+Space instead of Ctrl+Shift+P,
+            // which every beta file wrote; the user's own key stays
+            self.keybinds.move_command_search_key();
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -7737,6 +7742,61 @@ mod tests {
             file.keybinds.set(ShowHuds, 1, None);
             assert_eq!(file.sanitized().keybinds.get(ShowHuds), expected, "version {version}");
         }
+    }
+
+    /// Quick Find's first default key, Ctrl+Shift+P, is in every beta file
+    /// before version 63: it moves once to Ctrl+Shift+Space, and only when the
+    /// user never chose otherwise. Set back to it since, it stays.
+    #[test]
+    fn the_quick_find_key_moves_once_and_only_from_its_former_default() {
+        use crate::keybinds::{Action, Input, letter};
+        use winit::keyboard::KeyCode;
+        let key = |code: KeyCode, shift: bool| {
+            Some(crate::keybinds::Binding {
+                input: Input::key(code),
+                ctrl: true,
+                shift,
+                alt: false,
+            })
+        };
+        let (former, new) = (key(letter(KeyCode::KeyP), true), key(KeyCode::Space, true));
+        let own = key(KeyCode::F8, false);
+        assert_eq!(Settings::default().keybinds.get(Action::CommandSearch), [new.clone(), None]);
+        let read = |version: u32, keys: [&Option<crate::keybinds::Binding>; 2], taken: bool| {
+            let mut file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            for (slot, key) in keys.into_iter().enumerate() {
+                file.keybinds.set(Action::CommandSearch, slot, key.clone());
+            }
+            if taken {
+                file.keybinds.set(Action::Performance, 0, new.clone());
+            }
+            let file = serde_json::to_value(file.to_saved_holding(None)).expect("settings");
+            let read: Settings = serde_json::from_value(file).expect("readable settings");
+            read.sanitized().keybinds.get(Action::CommandSearch)
+        };
+        for version in [59, 60, 62] {
+            assert_eq!(read(version, [&former, &None], false), [new.clone(), None], "version {version}");
+            assert_eq!(
+                read(version, [&former, &own], false),
+                [new.clone(), own.clone()],
+                "the second key stays"
+            );
+            assert_eq!(read(version, [&own, &None], false), [own.clone(), None], "the user's own key");
+            assert_eq!(read(version, [&None, &None], false), [None, None], "cleared");
+            assert_eq!(
+                read(version, [&former, &None], true),
+                [former.clone(), None],
+                "the new key is another action's"
+            );
+        }
+        assert_eq!(
+            read(SETTINGS_VERSION, [&former, &None], false),
+            [former.clone(), None],
+            "set back since"
+        );
     }
 
     /// Command Search came with version 59, after the second key of Show /

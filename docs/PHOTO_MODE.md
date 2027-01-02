@@ -29,7 +29,9 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
 resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
-and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all. The
+arrows beside a custom size swap its width and its height, to go from a
+landscape to a portrait and back; locked proportions turn with it.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
@@ -129,6 +131,18 @@ object, for a picture of the HUD itself:
 
 The buttons of a HUD still work once you have stopped choosing, to open the
 page you want in the picture.
+
+## Menus and messages
+
+**Ctrl + click** a pose ball, a piece of furniture or any scripted object: its
+menu opens over the picture, left of the dock, and your choice is made without
+leaving the shot. The menus of the HUDs you wear open there too. In a small
+window the **Filters** panel steps aside for them, and comes back after. They
+are never in the photo. With the display on **Hidden** they wait until the
+interface shows again.
+
+Messages and the other notices wait too, and come out when you leave the photo
+mode.
 
 ## Free camera
 

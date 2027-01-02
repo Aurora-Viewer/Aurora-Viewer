@@ -282,7 +282,8 @@ simulator's physics.
 - **Group photos, sharp**: Shift + click adds every avatar of a group shot
   to the focus, while the background keeps its blur.
 - **Pose without leaving the shot**: your HUDs answer clicks in the
-  viewfinder, and its Poser button poses the avatar over the shot.
+  viewfinder, the menus of pose balls, furniture and HUDs open over it, and
+  its Poser button poses the avatar over the shot.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
@@ -430,6 +431,9 @@ simulator's physics.
   changed in Preferences › Controls › Shortcuts. Arabic and Hebrew read right
   to left, in name tags, bubbles, floating text and conversations. A long
   IM goes out as several messages instead of being cut off.
+- **Quote a message**: right-click it, Quote, and write your answer on the
+  line under it. Aurora shows the quoted lines (`> ` at their start) dimmed
+  behind a bar; other viewers show the same text as it is written.
 - **Messages that matter, in front of you**: a message an estate manager
   sends to the region shows as a card in the middle of the screen, like a
   friendship offer, and a group notice shows its group, its insignia and
@@ -520,7 +524,7 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
-- **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
+- **Find commands from the keyboard**: Ctrl+Shift+Space opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
   setting of Preferences, and change it right there. A few letters in order

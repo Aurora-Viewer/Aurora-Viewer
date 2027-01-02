@@ -53,6 +53,15 @@ pub fn advance(toasts: &mut Vec<Toast>, now: f64, busy: bool) {
     }
 }
 
+/// Over the photo mode the toasts wait out of sight: `waited` seconds more,
+/// which take nothing from the time each had left.
+pub fn hold(toasts: &mut [Toast], waited: f64) {
+    for t in toasts {
+        t.arrived += waited;
+        t.shown = t.shown.map(|since| since + waited);
+    }
+}
+
 /// The room the toasts take: the bars' work area, `EDGE` inside it with
 /// Firestorm's bars (they leave the whole width up to their edges).
 pub fn room(work_area: Rect, classic_bars: bool) -> Rect {

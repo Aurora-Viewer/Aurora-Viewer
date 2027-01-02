@@ -107,6 +107,10 @@ pub struct Viewfinder {
     pub recheck: bool,
     /// The first hint was put away (a focus or a photo).
     pub hinted: bool,
+    /// Where the scripted objects' windows stood over the picture last frame:
+    /// the first hint, which would cover their buttons in a low window, waits,
+    /// and so does what else floats there.
+    pub notices: Option<Rect>,
     /// When the shutter's blackout started.
     pub flash_at: Option<f64>,
     /// The last photo's card shows until then.
@@ -159,6 +163,11 @@ pub struct Viewfinder {
     reel_drag: Option<Pos2>,
     /// The filters panel being dragged: where it is (kept once let go).
     looks_drag: Option<Pos2>,
+    /// The filters panel steps aside for the scripted objects' windows
+    /// (`notices`): when they were last out (`looks_steps_aside`).
+    looks_aside: Option<f64>,
+    /// Where the demo moved it (fractions of the screen), nothing saved.
+    pub(crate) looks_from: Option<[f32; 2]>,
     fly: Option<(f64, Rect)>,
     /// When the last photo landed on the tray, while the pile pulses.
     pulse: Option<f64>,
@@ -805,7 +814,7 @@ impl Viewfinder {
         }
         // (the last photo's card takes its place while it shows)
         let card = f.now < self.review_until && f.review.is_some();
-        if shows && !self.hinted && !self.menu && !self.help && !card {
+        if shows && !self.hinted && !self.menu && !self.help && !card && self.notices.is_none() {
             // (the pad's button named only while the dock has it)
             let pad_hint = ctl && !pad && dock::pad_shown(&s.viewfinder);
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, pad_hint);
@@ -1246,23 +1255,27 @@ impl Viewfinder {
             shadow_text(back, p, Pos2::new(x, y), Align2::LEFT_CENTER, &keys, regular(12.0), p.muted);
             // put away from where it is read (the quick menu brings it back)
             y += 24.0;
-            let hide = egui::Area::new(Id::unique("vf_hints_hide"))
-                .order(Order::Foreground)
-                .fade_in(false)
-                .pivot(Align2::LEFT_CENTER)
-                .fixed_pos(Pos2::new(x, y))
-                .show(ctx, |ui| {
-                    icon_text_button(
-                        ui,
-                        p,
-                        "eye-off",
-                        aurora_i18n::tr!("photo-vf-hints-hide"),
-                        p.muted,
-                        aurora_i18n::tr!("photo-vf-hints-hide-tip"),
-                    )
-                    .clicked()
-                })
-                .inner;
+            // (beside a panel in a small window a script's menu stands here)
+            let under = Rect::from_min_size(Pos2::new(x, y - 12.0), Vec2::new(150.0, 24.0));
+            let covered = self.notices.is_some_and(|r| r.intersects(under));
+            let hide = !covered
+                && egui::Area::new(Id::unique("vf_hints_hide"))
+                    .order(Order::Foreground)
+                    .fade_in(false)
+                    .pivot(Align2::LEFT_CENTER)
+                    .fixed_pos(Pos2::new(x, y))
+                    .show(ctx, |ui| {
+                        icon_text_button(
+                            ui,
+                            p,
+                            "eye-off",
+                            aurora_i18n::tr!("photo-vf-hints-hide"),
+                            p.muted,
+                            aurora_i18n::tr!("photo-vf-hints-hide-tip"),
+                        )
+                        .clicked()
+                    })
+                    .inner;
             if hide {
                 s.viewfinder.hints = false;
                 self.say(aurora_i18n::tr!("photo-vf-hints-hidden", menu = f.keys.menu), false, f.now);

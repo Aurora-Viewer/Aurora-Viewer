@@ -428,13 +428,15 @@ impl App {
         if let WindowEvent::KeyboardInput { event: ke, .. } = event
             && ke.state == ElementState::Pressed
             && let PhysicalKey::Code(code) = ke.physical_key
-            && self.outside.viewport_of(id).is_some()
+            && let Some(window) = self.outside.viewport_of(id)
         {
             let input = Input::key(crate::keybinds::binding_code(code, &ke.logical_key));
-            if self
-                .settings
-                .keybinds
-                .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
+            let reads_keys = self.outside.reads_keys(id);
+            if self.settings.keybinds.held_repeat(ke.repeat, &input, &self.down, reads_keys)
+                // nor does Quick Find's key, which opens nothing from here,
+                // click the control with the keyboard; without one, the
+                // viewer has the press as before (a gesture on that key)
+                || (reads_keys && !self.recording_shortcut() && self.keep_quick_find_press(window, code, ke, self.key_mods(ke)))
             {
                 // still keyboard activity (a held camera key: no auto-away)
                 self.last_input = Instant::now();

@@ -932,6 +932,17 @@ pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctr
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
 }
 
+/// The same for a key given to `window`: a list in another one that keeps
+/// its focus meanwhile does not count.
+pub fn list_in_window_keeps_chord(
+    ctx: &egui::Context,
+    window: egui::ViewportId,
+    input: &crate::keybinds::Input,
+    (ctrl, shift, alt): (bool, bool, bool),
+) -> bool {
+    clipboard::list_focused_in(ctx, window) && list_keeps_chord(ctx, input, ctrl, shift, alt)
+}
+
 /// An inventory list with the keyboard, for the tests of `list_keeps_chord`
 /// outside this module.
 #[cfg(test)]

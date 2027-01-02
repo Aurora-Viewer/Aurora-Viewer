@@ -96,6 +96,7 @@ mod payment_card;
 mod plain;
 pub(crate) mod popout;
 pub mod previews;
+mod quote;
 mod reorder;
 pub(crate) mod shortcuts;
 pub use reorder::Demo as ReorderDemo;
@@ -3593,6 +3594,15 @@ fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str, us
     name.to_owned()
 }
 
+/// What `line_body` writes before the text of a shouted or whispered line.
+fn volume_prefix(kind: ChatKind) -> &'static str {
+    match kind.volume() {
+        Some(ChatType::Shout) => aurora_i18n::tr!("status-shouts-2"),
+        Some(ChatType::Whisper) => aurora_i18n::tr!("status-whispers-2"),
+        _ => "",
+    }
+}
+
 /// The text of a message and whether it is in italics: an emote is the
 /// sender's name in italics, a shout or a whisper says so.
 pub(crate) fn line_body(line: &crate::world::ChatLine, name: &str) -> (String, bool) {
@@ -3600,12 +3610,7 @@ pub(crate) fn line_body(line: &crate::world::ChatLine, name: &str) -> (String, b
     if emote {
         (format!("{}{}", name, &line.text[3..]), true)
     } else {
-        let prefix = match line.kind.volume() {
-            Some(ChatType::Shout) => aurora_i18n::tr!("status-shouts-2"),
-            Some(ChatType::Whisper) => aurora_i18n::tr!("status-whispers-2"),
-            _ => "",
-        };
-        (format!("{prefix}{}", line.text), false)
+        (format!("{}{}", volume_prefix(line.kind), line.text), false)
     }
 }
 
@@ -4462,19 +4467,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         mark,
                     );
                 } else {
-                    chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        color,
-                        emphasis,
-                        mark,
-                    );
+                    quote::message(ui, env, line, &visible, size, color, emphasis, mark);
                 }
             }
             // Aurora also offers its previews in Lines (#976), extending
