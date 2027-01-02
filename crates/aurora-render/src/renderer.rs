@@ -26396,9 +26396,13 @@ impl Backend {
                                   group: &wgpu::BindGroup,
                                   root,
                                   child,
-                                  last: bool| {
+                                  last: bool,
+                                  textures: Option<&wgpu::BindGroup>| {
             let mut pass = outlines.begin_mask(encoder, depth);
             bind_mesh(&mut pass, group);
+            if let Some(textures) = textures {
+                pass.set_bind_group(2, textures, &[]);
+            }
             draw(&mut pass, &self.pipelines.prim_outline_root, root);
             draw(&mut pass, &self.pipelines.prim_outline_child, child);
             drop(pass);
@@ -26412,12 +26416,16 @@ impl Backend {
                                          target: &wgpu::TextureView,
                                          group: &wgpu::BindGroup,
                                          layers: &[OutlineLayer],
-                                         last: bool| {
+                                         last: bool,
+                                         textures: Option<&wgpu::BindGroup>| {
             outlines.update(&self.queue, f.selection_scale, target);
             let mut chunks = layers.chunks(4).peekable();
             while let Some(chunk) = chunks.next() {
                 let mut pass = outlines.begin_transparent(encoder, depth, lists.selection_occlusion);
                 bind_mesh(&mut pass, group);
+                if let Some(textures) = textures {
+                    pass.set_bind_group(2, textures, &[]);
+                }
                 let [mut left, mut top, mut right, mut bottom] = [outlines.size[0], outlines.size[1], 0, 0];
                 for (layer, pipes) in chunk.iter().zip(&self.pipelines.transparent_prim_outlines) {
                     let [x, y, w, h] = layer.scissor;
@@ -26456,6 +26464,7 @@ impl Backend {
                 rg.select_outline_root,
                 rg.select_outline_child,
                 world_outlines_last && !draws_transparent_outlines,
+                None,
             );
         }
         if draws_transparent_outlines && let Some(outlines) = &self.transparent_prim_outlines {
@@ -26467,6 +26476,7 @@ impl Backend {
                 &self.groups.b,
                 &world_outline_layers,
                 world_outlines_last,
+                None,
             );
         }
         if rg.select_faces.1 > 0
@@ -27166,6 +27176,7 @@ impl Backend {
                 multiview_mask: None,
             });
             bind_mesh(&mut pass, &self.groups.refl[5]);
+            pass.set_bind_group(2, &scene.hud_textures, &[]);
             draw(&mut pass, &self.pipelines.hud_opaque, hud_opaque_range);
             draw(&mut pass, &self.pipelines.hud_blend, hud_blend_range);
             draw(&mut pass, &self.pipelines.hud_debug_red, hud_debug_red_range);
@@ -27193,6 +27204,7 @@ impl Backend {
         {
             let mut pass = crate::selection::begin_pattern(&mut encoder, &surface_view, depth);
             bind_mesh(&mut pass, &self.groups.refl[5]);
+            pass.set_bind_group(2, &scene.hud_textures, &[]);
             draw(&mut pass, &self.pipelines.selection_pattern, hud_select_pattern_range);
             drop(pass);
             calls.set(calls.get() + 1);
@@ -27207,6 +27219,7 @@ impl Backend {
                 hud_outline_root,
                 hud_outline_child,
                 !draws_hud_selection && !draws_hud_transparent,
+                Some(&scene.hud_textures),
             );
         }
         if draws_hud_transparent && let (Some(outlines), Some((_, _, depth))) = (&self.hud_transparent_prim_outlines, &self.hud_depth) {
@@ -27218,11 +27231,13 @@ impl Backend {
                 &self.groups.refl[5],
                 &hud_outline_layers,
                 !draws_hud_selection,
+                Some(&scene.hud_textures),
             );
         }
         if draws_hud_selection && let (Some(selection), Some((_, _, depth))) = (&self.hud_selection, &self.hud_depth) {
             let mut pass = selection.begin_mask(&mut encoder, depth);
             bind_mesh(&mut pass, &self.groups.refl[5]);
+            pass.set_bind_group(2, &scene.hud_textures, &[]);
             draw(&mut pass, &self.pipelines.selection_mask, hud_select_faces_range);
             drop(pass);
             let timestamps = match (&self.timer, timer_slot) {
