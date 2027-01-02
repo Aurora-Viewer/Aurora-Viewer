@@ -43,6 +43,7 @@
 mod alpha_follow;
 mod color;
 pub(crate) mod common;
+pub(crate) use common::escape_pressed;
 pub(crate) use common::swatch as texture_swatch;
 mod compact;
 pub(crate) mod contents;
