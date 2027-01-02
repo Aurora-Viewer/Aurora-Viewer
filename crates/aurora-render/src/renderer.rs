@@ -16283,6 +16283,7 @@ impl Backend {
                 changes,
                 now,
                 check: crate::held_cascades::logged(),
+                part: crate::held_cascades::part(),
             }),
             None => {
                 held.sun.forget();
@@ -21126,9 +21127,7 @@ impl Backend {
                     for (rect, part) in frame.kept_rects[k].iter_mut().zip(map.again.parts(self.shadow_size)) {
                         *rect = part.clip(self.shadow_size);
                     }
-                    for (rect, hole) in frame.kept_holes[k].iter_mut().zip(&map.holes) {
-                        *rect = hole.clip(self.shadow_size);
-                    }
+                    frame.kept_share[k] = map.making();
                 }
                 frame.unsettled[..plan.unsettled.len()].copy_from_slice(&plan.unsettled);
             }
@@ -21893,7 +21892,6 @@ impl Backend {
             // does (another place in the atlas rounds the edges of their
             // triangles otherwise); the tile is then copied to its layer.
             // The atlas is cleared here, then: the passes below load it.
-            use crate::held_cascades::Again;
             use crate::held_projectors::{Source, Step as HeldStep};
             let mut atlas_cleared = false;
             // The parts of the sun's kept cascades to draw again
@@ -21902,14 +21900,11 @@ impl Backend {
             // layer and in its own tile, as a frame without layers draws
             // them; the parts are then copied to the layer. The layers are
             // laid over the whole of their tiles below.
-            if let Some(plan) = kept_sun
-                .as_ref()
-                .filter(|plan| gpu_on && plan.maps.iter().any(|m| m.again != Again::Nothing))
-            {
+            if let Some(plan) = kept_sun.as_ref().filter(|plan| gpu_on && plan.maps.iter().any(|m| m.draws())) {
                 atlas_cleared = true;
                 let mut pass = begin_pass(&mut encoder, "held cascades", wgpu::LoadOp::Clear(1.0), None);
                 for (k, map) in plan.maps.iter().enumerate() {
-                    let Some(all) = map.again.parts(size).into_iter().reduce(|a, b| a.union(b)) else {
+                    let Some(all) = map.drawn(size) else {
                         continue;
                     };
                     let (x, y) = crate::held_cascades::tile_origin(k, size);

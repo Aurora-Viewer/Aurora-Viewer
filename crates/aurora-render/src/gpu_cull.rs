@@ -158,9 +158,9 @@ pub const BIN_KEPT_ALPHA: usize = 38;
 pub const KEPT_RECTS: usize = 8;
 /// A part of a layer that holds nothing (`CullFrame::kept_rects`).
 pub const KEPT_RECT_NONE: [f32; 4] = [2.0, 2.0, -2.0, -2.0];
-/// Parts of a layer that is being made and holds nothing there yet
-/// (`CullFrame::kept_holes`).
-pub const KEPT_HOLES: usize = 2;
+/// A layer that holds every share of its casters, none drawn into it this
+/// frame (`CullFrame::kept_share`).
+pub const KEPT_SHARE_NONE: [u32; 4] = [u32::MAX, 1, 1, 0];
 /// Casters drawn as what moves for having just changed
 /// (`CullFrame::unsettled`).
 pub const UNSETTLED: usize = 64;
@@ -728,11 +728,12 @@ pub struct CullFrame {
     /// Per cascade, the parts of its layer to make again, in its clip space
     /// (x0, y0, x1, y1; [`KEPT_RECT_NONE`]: none).
     pub kept_rects: [[[f32; 4]; KEPT_RECTS]; 3],
-    /// Per cascade, the parts of its tile whose layer holds nothing yet (a
-    /// layer is made a band a frame, held_cascades.rs), as `kept_rects`: a
-    /// still caster that touches one is drawn there by the rules of a frame
-    /// without layers.
-    pub kept_holes: [[[f32; 4]; KEPT_HOLES]; 3],
+    /// Per cascade, how its layer is being made (held_cascades.rs: a share
+    /// of its still casters a frame, [`kept_share`]): `[0]` the share drawn
+    /// into it this frame (`u32::MAX`: none), `[1]` how many shares there
+    /// are, `[2]` how many it holds after this frame. A caster of a later
+    /// share is drawn by the rules of a frame without layers.
+    pub kept_share: [[u32; 4]; 3],
     /// The spheres (`CullObject::sphere`) of the still casters that changed
     /// a moment ago: no layer holds them yet.
     pub unsettled: [[f32; 4]; UNSETTLED],
@@ -831,7 +832,7 @@ impl CullFrame {
             kept_eye: [[0.0; 4]; 3],
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
-            kept_holes: [[KEPT_RECT_NONE; KEPT_HOLES]; 3],
+            kept_share: [KEPT_SHARE_NONE; 3],
             unsettled: [[0.0; 4]; UNSETTLED],
             restless: [[0.0; 4]; RESTLESS],
         }
@@ -1049,15 +1050,18 @@ pub fn in_kept_rects(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
         .any(|rect| p.x + rr >= rect[0] && p.x - rr <= rect[2] && p.y + rr >= rect[1] && p.y - rr <= rect[3])
 }
 
-/// `in_kept_holes` of cull.wgsl: the kept caster touches a part of the tile
-/// of cascade `k` whose layer holds nothing yet.
-pub fn in_kept_holes(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
-    let m = Mat4::from_cols_array_2d(&frame.cascades[k]);
-    let p = m * c.extend(1.0);
-    let rr = r * m.x_axis.truncate().length();
-    frame.kept_holes[k]
-        .iter()
-        .any(|rect| p.x + rr >= rect[0] && p.x - rr <= rect[2] && p.y + rr >= rect[1] && p.y - rr <= rect[3])
+/// `kept_share` of cull.wgsl: the share of a layer's still casters one
+/// stands in, of `shares`, by the bits of its sphere (`CullObject::sphere`),
+/// which it keeps while it stands: a caster whose sphere changes is told
+/// (`unsettled`). The shares hold about as many casters each wherever these
+/// stand, which parts of the tile do not.
+pub fn kept_share(sphere: [f32; 4], shares: u32) -> u32 {
+    let [x, y, z, w] = sphere.map(f32::to_bits);
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ z.wrapping_mul(0xC2B2_AE3D) ^ w.wrapping_mul(0x27D4_EB2F);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h % shares.max(1)
 }
 
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
@@ -1205,13 +1209,16 @@ fn face_bins_all(
         let posed = o.flags & flags == flags && r != o.sphere[3];
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
-            // in a layer: drawn where the layer is made again, and first
-            // in the bin; where the layer holds nothing yet, as the rest
-            // is, by the rules of a frame without layers
+            // in a layer: drawn where the layer is made again, or with its
+            // share of a layer being made, and first in the bin; of a share
+            // the layer does not hold yet, as the rest is, by the rules of
+            // a frame without layers
             let layer = layers >> k & 1 != 0;
-            let again = layer && in_cascade(cm, c, r) && in_kept_rects(frame, k, c, r);
+            let [now, shares, made, _] = frame.kept_share[k];
+            let share = kept_share(o.sphere, shares);
+            let again = layer && in_cascade(cm, c, r) && (in_kept_rects(frame, k, c, r) || share == now);
             kept |= u32::from(again) << k;
-            let plain = !layer || (!again && in_kept_holes(frame, k, c, r));
+            let plain = !layer || (!again && share >= made);
             let drawn = again
                 || (plain
                     && caster
@@ -2568,7 +2575,7 @@ mod tests {
                 + 4 * 64
                 + 3 * SHADOW_PLANES * 16
                 + 11 * 16
-                + (10 + 3 * KEPT_RECTS + 3 * KEPT_HOLES + UNSETTLED + RESTLESS) * 16
+                + (10 + 3 * KEPT_RECTS + 3 + UNSETTLED + RESTLESS) * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -2596,14 +2603,13 @@ mod tests {
                 "kept_eye",
                 "kept_rule",
                 "kept_rects",
-                "kept_holes",
+                "kept_share",
                 "unsettled",
                 "restless"
             ]
         );
         assert!(src.contains(&format!("kept_rects: array<vec4<f32>, {}>,", 3 * KEPT_RECTS)));
-        assert!(src.contains(&format!("kept_holes: array<vec4<f32>, {}>,", 3 * KEPT_HOLES)));
-        assert!(src.contains(&format!("const KEPT_HOLES: u32 = {KEPT_HOLES}u;")));
+        assert!(src.contains("kept_share: array<vec4<u32>, 3>,"));
         assert!(src.contains(&format!("unsettled: array<vec4<f32>, {UNSETTLED}>,")));
         assert!(src.contains(&format!("restless: array<vec4<f32>, {RESTLESS}>,")));
         assert!(src.contains(&format!("const RESTLESS: u32 = {RESTLESS}u;")));
@@ -3307,12 +3313,12 @@ mod tests {
         assert_eq!(bin_order(&drawn, BIN_KEPT + 1), [0]);
         assert_eq!(bin_order(&drawn, BIN_KEPT_ALPHA + 1), [6]);
         assert!(bin_order(&drawn, BIN_KEPT).is_empty() && bin_order(&drawn, BIN_KEPT + 2).is_empty());
-        // the third cascade's layer is being made and holds nothing yet
-        // where the first and the fourth objects stand: they are drawn
-        // there as without layers, and not first; where the layer is made
-        // this frame too, a caster is drawn first, once
+        // the third cascade's layer is being made, a share of its still
+        // casters a frame. None of them in it yet: each is drawn as without
+        // layers, and not first
         let whole = frame;
-        frame.kept_holes[2][1] = [-1.0, -1.0, 1.0, 1.0];
+        let share = |i: usize| kept_share(objects[faces[i].object as usize].sphere, 2);
+        frame.kept_share[2] = [u32::MAX, 2, 0, 0];
         for i in 0..8 {
             let (was, plain) = (sun(&whole, i), sun(&plain, i));
             assert_eq!(sun(&frame, i), (was.0 | plain.0 & 4, was.1 | plain.1 & 4, was.2), "face {i}");
@@ -3320,8 +3326,29 @@ mod tests {
         assert_eq!((sun(&whole, 0), sun(&frame, 0)), ((2, 0, 2), (6, 0, 2)));
         let drawn: Vec<(u32, u32, u32)> = (0..8).map(|i| (i as u32, all(&frame, i), sun(&frame, i).2)).collect();
         assert!(bin_order(&drawn, BIN_SHADOW + 2).contains(&0) && bin_order(&drawn, BIN_KEPT + 2).is_empty());
-        frame.kept_rects[2][0] = [-1.0, -1.0, 1.0, 1.0];
+        // the share of the first object is drawn into the layer this
+        // frame, and first; the other share is in it and is not drawn
+        frame.kept_share[2] = [share(0), 2, 2, 0];
         assert_eq!(sun(&frame, 0), (6, 0, 6));
+        for i in (1..8).filter(|&i| share(i) != share(0)) {
+            assert_eq!(sun(&frame, i), sun(&whole, i), "face {i}");
+        }
+        // the layer holds its first share, none is drawn into it: the
+        // second is drawn as without layers
+        frame.kept_share[2] = [u32::MAX, 2, 1, 0];
+        assert!(
+            (0..8).any(|i| share(i) == 0) && (0..8).any(|i| share(i) == 1),
+            "the case tells nothing"
+        );
+        for i in 0..8 {
+            let (was, plain) = (sun(&whole, i), sun(&plain, i));
+            let expected = if share(i) == 0 {
+                was
+            } else {
+                (was.0 | plain.0 & 4, was.1 | plain.1 & 4, was.2)
+            };
+            assert_eq!(sun(&frame, i), expected, "face {i}");
+        }
         frame = whole;
         // one cascade not kept takes every caster, as without layers
         frame.kept[0] = 0b101;
@@ -3365,7 +3392,7 @@ mod tests {
             kept_eye: [[0.0; 4]; 3],
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
-            kept_holes: [[KEPT_RECT_NONE; KEPT_HOLES]; 3],
+            kept_share: [KEPT_SHARE_NONE; 3],
             unsettled: [[0.0; 4]; UNSETTLED],
             restless: [[0.0; 4]; RESTLESS],
         }
@@ -4463,10 +4490,10 @@ mod tests {
         frame.kept_rects[0][0] = [-0.913, -0.871, 0.107, 0.643];
         frame.kept_rects[0][5] = [0.351, -0.427, 0.933, 0.911];
         frame.kept_rects[2][KEPT_RECTS - 1] = [-0.357, -1.0, 0.293, 1.0];
-        // (where a layer is being made and holds nothing yet: beside a part
-        // made again, and over one)
-        frame.kept_holes[0][1] = [-1.0, 0.5, 1.0, 1.0];
-        frame.kept_holes[2][0] = [-1.0, -1.0, 0.1, 0.2];
+        // (a layer that is being made, its second share of four drawn this
+        // frame; and one that holds its first share of three)
+        frame.kept_share[0] = [1, 4, 2, 0];
+        frame.kept_share[2] = [u32::MAX, 3, 1, 0];
         for (j, u) in frame.unsettled.iter_mut().enumerate() {
             *u = objects[(j * 37 + 40) % n_obj as usize].sphere;
         }

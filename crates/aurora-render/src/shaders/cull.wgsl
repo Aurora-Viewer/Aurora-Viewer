@@ -67,9 +67,6 @@ const BIN_KEPT_ALPHA: u32 = 38u;
 const COUNT_KEPT: u32 = 68u;
 // Parts of its layer a cascade makes again in a frame (CullFrame.kept_rects).
 const KEPT_RECTS: u32 = 8u;
-// Parts of a layer that is being made and holds nothing there yet
-// (CullFrame.kept_holes).
-const KEPT_HOLES: u32 = 2u;
 // Casters drawn as what moves for having just changed (CullFrame.unsettled).
 const UNSETTLED: u32 = 64u;
 // Still casters that keep changing where they stand (CullFrame.restless).
@@ -278,10 +275,12 @@ struct CullFrame {
     // per cascade, KEPT_RECTS parts of its layer to make again, in its clip
     // space (x0, y0, x1, y1; x0 > x1: none)
     kept_rects: array<vec4<f32>, 24>,
-    // per cascade, KEPT_HOLES parts of its tile whose layer holds nothing
-    // yet, as kept_rects: a still caster that touches one is drawn there by
-    // the rules of a frame without layers
-    kept_holes: array<vec4<f32>, 6>,
+    // per cascade, how its layer is being made, a share of its still
+    // casters a frame (kept_share): x the share drawn into it this frame
+    // (0xffffffff: none), y how many shares there are, z how many it holds
+    // after this frame; a caster of a later share is drawn by the rules of
+    // a frame without layers
+    kept_share: array<vec4<u32>, 3>,
     // the spheres (`CullObject.sphere`) of the still casters that changed a
     // moment ago: no layer holds them yet
     unsettled: array<vec4<f32>, 64>,
@@ -842,38 +841,38 @@ fn in_kept_rects(k: u32, c: vec3<f32>, r: f32) -> bool {
     return false;
 }
 
-// The kept caster touches a part of the tile of cascade `k` whose layer
-// holds nothing yet.
-fn in_kept_holes(k: u32, c: vec3<f32>, r: f32) -> bool {
-    let m = frame.cascades[k];
-    let p = m * vec4<f32>(c, 1.0);
-    let rr = r * length(m[0].xyz);
-    for (var j = 0u; j < KEPT_HOLES; j++) {
-        let rect = frame.kept_holes[k * KEPT_HOLES + j];
-        if (p.x + rr >= rect.x && p.x - rr <= rect.z && p.y + rr >= rect.y && p.y - rr <= rect.w) {
-            return true;
-        }
-    }
-    return false;
+// The share of a layer's still casters one stands in, of `shares`, by the
+// bits of its sphere, which it keeps while it stands (gpu_cull.rs
+// `kept_share`, kept line for line): a layer is made a share a frame.
+fn kept_share(sphere: vec4<f32>, shares: u32) -> u32 {
+    let b = bitcast<vec4<u32>>(sphere);
+    var h = (b.x * 0x9E3779B1u) ^ (b.y * 0x85EBCA77u) ^ (b.z * 0xC2B2AE3Du) ^ (b.w * 0x27D4EB2Fu);
+    h ^= h >> 15u;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12u;
+    return h % max(shares, 1u);
 }
 
 // `face_kept` of a face whose bins are `m`, for the passes after the one that
 // found it: a kept caster in a cascade's bin is drawn into its layer where
-// it touches a part made again (it may be there for a hole of the layer
-// instead, and is then drawn as the rest).
+// it touches a part made again, or with its share of a layer being made (it
+// may be there for a share the layer does not hold yet instead, and is then
+// drawn as the rest).
 fn kept_of(i: u32, m: u32) -> u32 {
     let shadow = ((m >> BIN_SHADOW) | (m >> BIN_SHADOW_ALPHA)) & 7u;
     if (frame.kept.x == 0u || shadow == 0u) {
         return 0u;
     }
     let f = faces[i];
-    if (!kept_kind(objects[f.object], f)) {
+    let o = objects[f.object];
+    if (!kept_kind(o, f)) {
         return 0u;
     }
     let sphere = sphere_of(f.object);
     var kept = 0u;
     for (var k = 0u; k < 3u; k++) {
-        if (((shadow >> k) & 1u) != 0u && kept_near(k, sphere.xyz, sphere.w) && in_kept_rects(k, sphere.xyz, sphere.w)) {
+        if (((shadow >> k) & 1u) != 0u && kept_near(k, sphere.xyz, sphere.w)
+            && (in_kept_rects(k, sphere.xyz, sphere.w) || kept_share(o.sphere, frame.kept_share[k].y) == frame.kept_share[k].x)) {
             kept |= 1u << k;
         }
     }
@@ -1004,16 +1003,19 @@ fn face_mask(i: u32) -> u32 {
         let flags = OBJ_RIGGED | OBJ_POSED;
         let posed = (o.flags & flags) == flags && r != o.sphere.w;
         for (var k = 0u; k < 3u; k++) {
-            // in a layer: drawn where the layer is made again, and first
-            // in the bin; where the layer holds nothing yet, as the rest
-            // is, by the rules of a frame without layers
+            // in a layer: drawn where the layer is made again, or with its
+            // share of a layer being made, and first in the bin; of a share
+            // the layer does not hold yet, as the rest is, by the rules of
+            // a frame without layers
             let layer = ((layers >> k) & 1u) != 0u;
             var drawn = false;
             var plain = !layer;
             if (layer) {
-                drawn = in_cascade(frame.cascades[k], c, r) && in_kept_rects(k, c, r);
+                let making = frame.kept_share[k];
+                let share = kept_share(o.sphere, making.y);
+                drawn = in_cascade(frame.cascades[k], c, r) && (in_kept_rects(k, c, r) || share == making.x);
                 face_kept |= select(0u, 1u << k, drawn);
-                plain = !drawn && in_kept_holes(k, c, r);
+                plain = !drawn && share >= making.z;
             }
             if (plain) {
                 drawn = caster && in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)

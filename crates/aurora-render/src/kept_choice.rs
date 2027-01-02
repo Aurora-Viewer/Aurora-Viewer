@@ -46,7 +46,7 @@ const ALIKE_MS: f32 = 0.02;
 pub(crate) enum Mode {
     /// `0`: never kept.
     Off,
-    /// `1`, `check`: always kept.
+    /// `1`, `check`, `part`: always kept.
     On,
     /// Kept where the timings say it is quicker.
     Measured,
@@ -60,7 +60,7 @@ pub(crate) fn mode() -> Mode {
 fn mode_of(value: Option<&str>) -> Mode {
     match value {
         Some("0") => Mode::Off,
-        Some("1" | "check") => Mode::On,
+        Some("1" | "check" | "part") => Mode::On,
         _ => Mode::Measured,
     }
 }
@@ -234,6 +234,7 @@ mod tests {
         assert_eq!(mode_of(Some("0")), Mode::Off);
         assert_eq!(mode_of(Some("1")), Mode::On);
         assert_eq!(mode_of(Some("check")), Mode::On);
+        assert_eq!(mode_of(Some("part")), Mode::On);
         assert_eq!(mode_of(Some("yes")), Mode::Measured);
     }
 

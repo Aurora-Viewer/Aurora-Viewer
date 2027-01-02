@@ -17795,7 +17795,7 @@ What the inventory must show with these scenarios:
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
 | `AURORA_KEPT_LAMPS=0` or `check` | The projectors' shadow maps drawn whole at each frame, as before, or kept and how each stands logged once a second |
-| `AURORA_KEPT_SUN=0`, `1` or `check` | The sun's cascades drawn whole at each frame, as before; kept whatever the timings say; or kept, how they stand logged once a second and each layer drawn again compared with what it held |
+| `AURORA_KEPT_SUN=0`, `1`, `check` or `part` | The sun's cascades drawn whole at each frame, as before; kept whatever the timings say; kept, how they stand logged once a second and each layer drawn again compared with what it held; or kept with every layer left at the first share of its casters |
 | `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
@@ -22169,13 +22169,14 @@ What the inventory must show with these scenarios:
     made again or the changes were too many to follow.
   - A layer holds every still caster of its square, some three times what
     a frame without layers draws of its cascade, so it is not made in one
-    frame: a band of a quarter of its columns a frame, over four frames
-    (columns run along a level line of the world and hold about as much
-    each; under a slanting sun the ground fills only some of the rows). The
-    columns not drawn yet hold nothing, and the still casters that touch
-    them are drawn by the rules of a frame without layers meanwhile: the
-    cascade is whole at every frame. Every four seconds a layer is drawn
-    again as it stands, a band a frame too, and one layer at a time.
+    frame: a quarter of its casters a frame, over four frames, each share
+    drawn over what the layer holds (the nearest depth is kept). A caster
+    stands in a share by the bits of its bounding sphere, so the shares
+    are about as heavy each wherever the casters stand, which bands of the
+    tile are not. Until its share is in the layer a still caster is drawn
+    by the rules of a frame without layers: the cascade is whole at every
+    frame. Every four seconds a layer is made again as it stands, a share
+    a frame too, and one layer at a time.
   - A masked or blended caster whose texture was written (finer levels
     that arrived, a texture made smaller to free memory) is a caster that
     changed: its shadow goes through that texture's alpha.
@@ -22213,14 +22214,14 @@ What the inventory must show with these scenarios:
   - `0` draws every cascade whole at each frame, as before. `check` keeps
     them, without trials, and logs `kept sun: kept=K rested=R made=M parts=P changes=N
     unsettled=U checked=C off=O` once a second: the frames that kept and
-    those drawn as before, the layers made again and the parts drawn again
-    (a layer's bands among them), the still casters told changed, those
+    those drawn as before, the layers made (again for their age too) and the
+    parts drawn again, the still casters told changed, those
     drawn with what moves for now, and since the start the layers compared
     and those where a texel was far off. The comparison is of a layer drawn
     whole again for its age, in one frame here (every quarter of a second
     with `check`, one cascade after the other, none while a layer is being
     made), with what it held, texel by texel, outside the parts that frame
-    was to draw again anyway: what the bands made is what one frame draws.
+    was to draw again anyway: what the shares made is what one frame draws.
     It logs `kept sun check: cascade k: D texels differ, A of
     them far off (N nearer, F farther, by X at most) of M covered`. D is 0
     while the camera stands. As it goes, the tile has slid over the layer
@@ -22229,6 +22230,12 @@ What the inventory must show with these scenarios:
     triangle's edge that falls on the other side. A is the texels more than
     0.00001 apart: more than a few of them is a layer that no longer holds
     what is drawn.
+  - `part` keeps them, without trials, and leaves every layer at its first
+    share: the other three quarters of the still casters are drawn by the
+    rules of a frame without layers at every frame, which is what a layer
+    being made shows for three frames. For a picture to set beside one
+    taken with `0`: a scene that stands still differs no more than two
+    runs with `0` differ from each other.
   - Compare `g_shadows_depth`, `g_shadow0`, `g_shadow1` and `g_shadow2` of
     the profile with `0` and without, by day in
     `AURORA_DEMO_KEPT_LAMPS=4000,bench` or `AURORA_DEMO_STREAM=12000,400`;

@@ -34,21 +34,23 @@
 //!
 //! A layer is not made in one frame: it holds every still caster of its
 //! square, three times what a frame without layers draws of it, and the
-//! frame that drew one whole was the longest of all. It is made a band of
-//! its columns a frame ([`BANDS`]); where it holds nothing yet
-//! ([`Map::holes`]) its still casters are drawn by the rules of a frame
-//! without layers, so the cascade is whole at every frame. Unreal Engine's
-//! virtual shadow maps are spread in the same way, a level of the clipmap
-//! a frame, in "Directional Light Shadows Compute Time-Slicing
+//! frame that drew one whole was the longest of all. It is made a share of
+//! its casters a frame ([`SHARES`]), each share drawn over what the layer
+//! holds; a caster whose share is not in it yet is drawn by the rules of a
+//! frame without layers, so the cascade is whole at every frame. Unreal
+//! Engine's virtual shadow maps are spread over frames too, a level of the
+//! clipmap a frame, in "Directional Light Shadows Compute Time-Slicing
 //! Optimization" (Sikachev, Trush and Pavlovskyi, Graphics Programming
 //! Conference 2024), and Babylon.js's cascades with
 //! `staticCascadesPerFrame`.
 //!
-//! A layer is drawn again every few seconds whatever was told
-//! ([`REFRESH`]), as it stands and a band a frame too. With
+//! A layer is made again every few seconds whatever was told
+//! ([`REFRESH`]), as it stands and a share a frame too. With
 //! `AURORA_KEPT_SUN=check` it is drawn whole in one frame instead, and what
 //! it held is compared with what is drawn, texel by texel, and logged with
-//! how the layers stand (docs/TESTING.md). `AURORA_KEPT_SUN=0` draws every cascade
+//! how the layers stand (docs/TESTING.md). `AURORA_KEPT_SUN=part` leaves
+//! every layer at its first share, for a picture of the others drawn as
+//! without layers. `AURORA_KEPT_SUN=0` draws every cascade
 //! whole at each frame, as before; left to itself the renderer keeps them
 //! only where the GPU's timings say it is quicker (kept_choice.rs).
 
@@ -57,7 +59,7 @@ use std::time::{Duration, Instant};
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
 use crate::compute_modules::ComputeModules;
-use crate::gpu_cull::{KEPT_HOLES, KEPT_RECTS, UNSETTLED};
+use crate::gpu_cull::{KEPT_RECTS, UNSETTLED};
 use crate::held_projectors::{REFRESH, SETTLE, StillChanges};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shadow_cull::CASCADE_DEPTH_PAD;
@@ -93,14 +95,15 @@ const REST: Duration = Duration::from_millis(500);
 /// The share of a tile past which its layer is made again instead of its
 /// parts drawn again.
 const MOST_AGAIN: f64 = 0.5;
-/// The bands of its columns a layer is made in, one a frame: a layer's
-/// still casters are some three times what a frame without layers draws of
-/// its cascade, so a band costs less than that frame's own drawing of it.
-/// Of its columns, which run along a level line of the world
-/// ([`Sun::right`]) and hold about as much each: under a slanting sun the
-/// ground fills some of a tile's rows and leaves the others empty, and two
-/// bands of rows out of four held nearly all of a layer's casters.
-const BANDS: u32 = 4;
+/// The shares of its still casters a layer is made in, one a frame
+/// (`gpu_cull::kept_share`): a layer's casters are some three times what a
+/// frame without layers draws of its cascade, so a share costs less than
+/// that frame's own drawing of it. Shares of the casters and not parts of
+/// the tile: measured on a town of 12,000 objects, two bands of rows out of
+/// four, or one band of columns, held nearly all of a layer's triangles
+/// (the ground fills some of a tile's rows under a slanting sun, and a
+/// detailed place stands in one corner of it).
+pub(crate) const SHARES: u32 = 4;
 /// A layer holds the casters large enough at this share of the pixel scale
 /// it was made under: the scale may fall that far (the dynamic resolution)
 /// with no caster in a layer that a frame would leave out.
@@ -115,6 +118,12 @@ const REACH_MOST: f32 = 1.1;
 /// `AURORA_KEPT_SUN`: whether the cascades can be kept (unless 0).
 pub(crate) fn enabled() -> bool {
     crate::kept_choice::mode() != crate::kept_choice::Mode::Off
+}
+
+/// `AURORA_KEPT_SUN=part`: every layer stays at its first share.
+pub(crate) fn part() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_KEPT_SUN").is_ok_and(|v| v == "part"))
 }
 
 /// `AURORA_KEPT_SUN=check`: how the layers stand is logged once a second.
@@ -141,6 +150,15 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    pub fn whole(side: u32) -> Rect {
+        Rect {
+            x0: 0,
+            y0: 0,
+            x1: side,
+            y1: side,
+        }
+    }
+
     pub fn width(&self) -> u32 {
         self.x1.saturating_sub(self.x0)
     }
@@ -204,13 +222,29 @@ impl Again {
         match self {
             Again::Nothing => Vec::new(),
             Again::Parts(parts) => parts.clone(),
-            Again::Whole => vec![Rect {
-                x0: 0,
-                y0: 0,
-                x1: side,
-                y1: side,
-            }],
+            Again::Whole => vec![Rect::whole(side)],
         }
+    }
+}
+
+impl Map {
+    /// Whether the frame draws into the layer.
+    pub fn draws(&self) -> bool {
+        self.again != Again::Nothing || self.share.is_some()
+    }
+
+    /// The part of the tile the frame draws to be kept, which holds all
+    /// that it draws there: the tile with a share of the layer's casters.
+    pub fn drawn(&self, side: u32) -> Option<Rect> {
+        if self.share.is_some() {
+            return Some(Rect::whole(side));
+        }
+        self.again.parts(side).into_iter().reduce(Rect::union)
+    }
+
+    /// `CullFrame::kept_share` of the cascade.
+    pub fn making(&self) -> [u32; 4] {
+        [self.share.unwrap_or(u32::MAX), SHARES, self.made, 0]
     }
 }
 
@@ -227,12 +261,13 @@ pub(crate) struct Map {
     /// What the frame's depth of a texel is over the layer's.
     pub lift: f32,
     pub again: Again,
-    /// The layer is made anew from this frame: what it held goes first.
+    /// The layer is made from this frame: what it held goes first.
     pub anew: bool,
-    /// The parts of the tile whose layer holds nothing yet, at most
-    /// `KEPT_HOLES`: the columns of a layer being made that are still to
-    /// draw (`CullFrame::kept_holes`).
-    pub holes: Vec<Rect>,
+    /// The share of its still casters drawn into the layer this frame, over
+    /// what it holds: all of the tile.
+    pub share: Option<u32>,
+    /// The shares the layer holds after this frame, of [`SHARES`].
+    pub made: u32,
     /// `AURORA_KEPT_SUN=check`: the layer is drawn whole again as it stands,
     /// for its age alone: what
     /// it held must be what is drawn, but for these parts, which this frame
@@ -273,6 +308,8 @@ pub(crate) struct Inputs<'a> {
     pub now: Instant,
     /// `AURORA_KEPT_SUN=check` ([`logged`]).
     pub check: bool,
+    /// `AURORA_KEPT_SUN=part` ([`part`]).
+    pub part: bool,
 }
 
 /// The light's axes a layer was made along: across, up and along it, as
@@ -328,12 +365,8 @@ struct Held {
     /// up.
     window: [i64; 2],
     made: Instant,
-    /// The columns of the layer drawn since it was made, from its first:
-    /// the ones after them hold nothing yet.
-    columns: u32,
-    /// An old layer that is drawn again as it stands, a band a frame: the
-    /// columns done.
-    again: Option<u32>,
+    /// The shares of its casters the layer holds, of [`SHARES`].
+    shares: u32,
 }
 
 /// World point the grid of texels of a cascade is anchored on: its centre
@@ -440,24 +473,6 @@ fn shift_of(window: [i64; 2], side: u32) -> [u32; 2] {
     [(n / 2 + window[0]).rem_euclid(n) as u32, (n / 2 - window[1]).rem_euclid(n) as u32]
 }
 
-/// The parts of a tile that hold the columns `from` to `to` (out) of its
-/// layer: up to two, around the tile's edges.
-fn columns_of(from: u32, to: u32, shift: [u32; 2], side: u32) -> Vec<Rect> {
-    let columns = to.min(side).saturating_sub(from);
-    let first = (from + shift[0]) % side;
-    let fits = columns.min(side - first);
-    [(first, fits), (0, columns - fits)]
-        .into_iter()
-        .filter(|&(_, columns)| columns > 0)
-        .map(|(x, columns)| Rect {
-            x0: x,
-            y0: 0,
-            x1: x + columns,
-            y1: side,
-        })
-        .collect()
-}
-
 /// The parts of a layer that hold `part` of its tile: up to four, around
 /// the layer's edges.
 pub(crate) fn pieces(part: Rect, shift: [u32; 2], side: u32) -> Vec<Rect> {
@@ -483,11 +498,11 @@ pub(crate) fn pieces(part: Rect, shift: [u32; 2], side: u32) -> Vec<Rect> {
     out
 }
 
-/// At most `most` parts that cover `strips` and `others` (the strips are
-/// four at most), or None when they are most of the tile.
-fn gather(strips: Vec<Rect>, others: Vec<Rect>, side: u32, most: usize) -> Option<Vec<Rect>> {
+/// At most `KEPT_RECTS` parts that cover `strips` and `others`, or None
+/// when they are most of the tile.
+fn gather(strips: Vec<Rect>, others: Vec<Rect>, side: u32) -> Option<Vec<Rect>> {
     let mut parts = strips;
-    if parts.len() + others.len() > most {
+    if parts.len() + others.len() > KEPT_RECTS {
         parts.extend(others.into_iter().reduce(Rect::union));
     } else {
         parts.extend(others);
@@ -511,7 +526,7 @@ pub(crate) struct HeldSun {
     /// The still casters that changed a moment ago, and when.
     unsettled: Vec<([f32; 4], Instant)>,
     /// Since the last log: frames kept, frames drawn as before, layers made
-    /// or drawn again for their age, parts drawn again.
+    /// (again for their age too), parts drawn again.
     pub counts: [u32; 4],
 }
 
@@ -612,7 +627,7 @@ impl HeldSun {
         let age = if i.check { CHECK_AGE } else { REFRESH };
         // of the layers that could wait, one at a time is made or drawn
         // again: the three do not come due in the same frames
-        let mut busy = self.held.iter().flatten().any(|h| h.columns < i.side || h.again.is_some());
+        let mut busy = self.held.iter().flatten().any(|h| h.shares < SHARES);
         let mut maps = Vec::with_capacity(CASCADES);
         for (k, fit) in i.fits.iter().enumerate() {
             // the parts to draw again while the layer stands
@@ -633,10 +648,7 @@ impl HeldSun {
                 let vp = matrix(&h.sun, h.anchor, h.radius, i.side, window, depth_of(&h.sun, h.anchor, fit.center));
                 let strips = strips(h.window, window, i.side)?;
                 let changed = i.changes.bounds.iter().chain(&settled);
-                // (room for the band of a layer being made or drawn again)
-                let band = h.columns < i.side || h.again.is_some();
-                let most = KEPT_RECTS - if band { KEPT_HOLES } else { 0 };
-                let parts = gather(strips, changed.filter_map(|s| rect_of(&vp, i.side, *s)).collect(), i.side, most)?;
+                let parts = gather(strips, changed.filter_map(|s| rect_of(&vp, i.side, *s)).collect(), i.side)?;
                 Some((parts, gone))
             });
             let old = self.held[k].is_some_and(|h| now.duration_since(h.made) >= age);
@@ -664,17 +676,15 @@ impl HeldSun {
                     depth: depth_of(&sun, anchor, i.eye),
                     window: window_of(&sun, anchor, fit.center, fit.radius, i.side),
                     made: now,
-                    columns: 0,
-                    again: None,
+                    shares: 0,
                 });
-                parts.clear();
             } else if let (true, Some(h)) = (due, self.held[k].as_mut()) {
                 // (as it stands: the same casters, at the same texels)
                 h.made = now;
                 if i.check {
                     aged = Some(std::mem::take(&mut parts));
                 } else {
-                    h.again = Some(0);
+                    h.shares = 0;
                 }
             }
             if anew || due {
@@ -682,38 +692,25 @@ impl HeldSun {
                 self.counts[2] += 1;
             }
             let h = self.held[k].as_mut()?;
+            // a layer that holds nothing is made from this frame: its first
+            // share covers the tile, whatever was to draw again there
+            let anew = h.shares == 0;
+            if anew {
+                parts.clear();
+            }
             let sun = h.sun;
             let window = window_of(&sun, h.anchor, fit.center, h.radius, i.side);
             let depth = depth_of(&sun, h.anchor, fit.center);
             h.window = window;
-            let shift = shift_of(window, i.side);
-            // the band of this frame; an old layer's first waits a frame
-            // where the parts leave it no room among those the culling is
-            // told
-            let band = i.side.div_ceil(BANDS);
-            let mut holes = Vec::new();
-            if h.columns < i.side {
-                let to = (h.columns + band).min(i.side);
-                let columns = columns_of(h.columns, to, shift, i.side);
-                if anew || parts.len() + columns.len() <= KEPT_RECTS {
-                    parts.extend(columns);
-                    h.columns = to;
-                }
-                holes = columns_of(h.columns, i.side, shift, i.side);
-            } else if let Some(done) = h.again {
-                let to = (done + band).min(i.side);
-                let columns = columns_of(done, to, shift, i.side);
-                if parts.len() + columns.len() <= KEPT_RECTS {
-                    parts.extend(columns);
-                    h.again = (to < i.side).then_some(to);
-                }
-            }
+            // this frame's share of a layer that is being made
+            let share = (h.shares < SHARES && (anew || !i.part)).then_some(h.shares);
+            h.shares += u32::from(share.is_some());
             let r = f64::from(h.radius);
             let pad = f64::from(CASCADE_DEPTH_PAD);
             maps.push(Map {
                 vp: matrix(&sun, h.anchor, h.radius, i.side, window, depth),
                 layer_vp: matrix(&sun, h.anchor, h.radius, i.side, window, h.depth),
-                shift,
+                shift: shift_of(window, i.side),
                 lift: ((h.depth - depth) as f64 * DEPTH_STEP / (2.0 * r + 2.0 * pad - 0.1)) as f32,
                 again: match () {
                     _ if aged.is_some() => Again::Whole,
@@ -721,7 +718,8 @@ impl HeldSun {
                     _ => Again::Nothing,
                 },
                 anew,
-                holes,
+                share,
+                made: h.shares,
                 aged,
                 light: sun.light,
                 eye: [h.eye.x, h.eye.y, h.eye.z, DRIFT],
@@ -916,6 +914,8 @@ pub(crate) struct HeldCascades {
     layers: Option<Layers>,
     lay: wgpu::RenderPipeline,
     save: wgpu::RenderPipeline,
+    /// `save`, keeping the nearest of the tile's depth and the layer's.
+    add: wgpu::RenderPipeline,
     layers_layout: wgpu::BindGroupLayout,
     atlas_layout: wgpu::BindGroupLayout,
     logged_at: Option<Instant>,
@@ -938,8 +938,33 @@ impl HeldCascades {
             sun: HeldSun::default(),
             choice: Default::default(),
             layers: None,
-            lay: depth_copy_pipeline(device, "held cascades: lay", &shader, &layers_layout, "fs_lay", format),
-            save: depth_copy_pipeline(device, "held cascades: save", &shader, &atlas_layout, "fs_save", format),
+            lay: depth_copy_pipeline(
+                device,
+                "held cascades: lay",
+                &shader,
+                &layers_layout,
+                "fs_lay",
+                format,
+                wgpu::CompareFunction::Always,
+            ),
+            save: depth_copy_pipeline(
+                device,
+                "held cascades: save",
+                &shader,
+                &atlas_layout,
+                "fs_save",
+                format,
+                wgpu::CompareFunction::Always,
+            ),
+            add: depth_copy_pipeline(
+                device,
+                "held cascades: add",
+                &shader,
+                &atlas_layout,
+                "fs_save",
+                format,
+                wgpu::CompareFunction::Less,
+            ),
             layers_layout,
             atlas_layout,
             logged_at: None,
@@ -1133,10 +1158,11 @@ impl HeldCascades {
     }
 
     /// Copies the parts of the tile of cascade `k` that `map` draws again,
-    /// as the atlas now holds them, to its layer.
+    /// as the atlas now holds them, to its layer, and adds the share of a
+    /// layer being made to it.
     pub fn save(&self, encoder: &mut wgpu::CommandEncoder, k: usize, map: &Map) {
         let Some(l) = &self.layers else { return };
-        if map.again == Again::Nothing {
+        if !map.draws() {
             return;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1164,13 +1190,21 @@ impl HeldCascades {
                 pass.draw(0..3, 0..1);
             }
         }
+        // a share of a layer being made: the nearest of it and of what the
+        // layer holds, over all of the tile
+        if map.share.is_some() {
+            pass.set_pipeline(&self.add);
+            for piece in pieces(Rect::whole(l.side), map.shift, l.side) {
+                pass.set_scissor_rect(piece.x0, piece.y0, piece.width(), piece.height());
+                pass.draw(0..3, 0..1);
+            }
+        }
     }
 
     /// `AURORA_KEPT_SUN=check`: once a second, how many frames kept the
     /// cascades and how many drew them as before, how many layers were
-    /// made or drawn again for their age and how many parts again (a
-    /// layer's bands among them), and how many still casters were told
-    /// changed (`changes` of this frame).
+    /// made and how many parts drawn again, and how many still casters were
+    /// told changed (`changes` of this frame).
     pub fn log(&mut self, now: Instant, changes: usize) {
         if !logged() {
             self.sun.counts = [0; 4];
@@ -1223,6 +1257,7 @@ mod tests {
             changes,
             now,
             check: false,
+            part: false,
         }
     }
 
@@ -1230,30 +1265,10 @@ mod tests {
     /// first.
     fn make(sun: &mut HeldSun, eye: Vec3, changes: &StillChanges, at: Instant) -> Plan {
         let first = sun.plan(&inputs(eye, changes, at)).expect("kept");
-        for _ in 1..BANDS {
+        for _ in 1..SHARES {
             sun.plan(&inputs(eye, changes, at)).expect("kept");
         }
         first
-    }
-
-    /// The columns of the layer that parts of a tile hold, which are whole
-    /// columns: first in, last out, each.
-    fn columns(parts: &[Rect], shift: [u32; 2]) -> Vec<(u32, u32)> {
-        let mut columns: Vec<(u32, u32)> = parts
-            .iter()
-            .flat_map(|part| pieces(*part, shift, SIDE))
-            .map(|piece| (piece.x0, piece.x1))
-            .collect();
-        columns.sort_unstable();
-        // (a part around the tile's edge is two runs of the same columns)
-        let mut runs: Vec<(u32, u32)> = Vec::new();
-        for (x0, x1) in columns {
-            match runs.last_mut() {
-                Some(last) if x0 <= last.1 => last.1 = last.1.max(x1),
-                _ => runs.push((x0, x1)),
-            }
-        }
-        runs
     }
 
     fn texel(vp: &Mat4, p: Vec3) -> (f64, f64, f32) {
@@ -1565,11 +1580,7 @@ mod tests {
             let plan = sun
                 .plan(&inputs(at, &changes, t0 + Duration::from_millis(16 * frame)))
                 .expect("kept");
-            // (one that is being made holds nothing somewhere until its
-            // last band)
-            let making: Vec<usize> = (0..CASCADES)
-                .filter(|&k| plan.maps[k].anew || !plan.maps[k].holes.is_empty())
-                .collect();
+            let making: Vec<usize> = (0..CASCADES).filter(|&k| plan.maps[k].share.is_some()).collect();
             assert!(making.len() <= 1, "frame {frame}: {making:?}");
             for (k, m) in plan.maps.iter().enumerate() {
                 made[k] += u32::from(m.anew);
@@ -1581,98 +1592,66 @@ mod tests {
         assert!(made.iter().all(|&n| (4..=10).contains(&n)), "{made:?}");
     }
 
-    /// A layer is made a band of its columns a frame, wherever its tile goes
-    /// meanwhile, and the culling is told where it holds nothing yet.
+    /// A layer is made a share of its casters a frame, over all of its tile
+    /// wherever that goes meanwhile, and the culling is told which shares
+    /// it holds.
     #[test]
-    fn a_layer_is_made_a_band_a_frame() {
-        let mut sun = HeldSun::default();
-        let changes = StillChanges::default();
-        let t0 = Instant::now();
-        let eye = Vec3::new(120.0, 80.0, 25.0);
-        let band = SIDE.div_ceil(BANDS);
-        for frame in 0..u64::from(BANDS) + 2 {
-            // (the eye on its way: the tiles slide over their layers)
-            let at = eye + Vec3::new(0.3, 0.2, 0.1) * frame as f32;
-            let plan = sun
-                .plan(&inputs(at, &changes, t0 + Duration::from_millis(16 * frame)))
-                .expect("kept");
-            for (k, m) in plan.maps.iter().enumerate() {
-                let what = format!("frame {frame}, cascade {k}");
-                assert_eq!(m.anew, frame == 0, "{what}");
-                assert!(m.aged.is_none() && m.holes.len() <= crate::gpu_cull::KEPT_HOLES, "{what}");
-                let done = (frame as u32 + 1) * band;
-                // where it holds nothing yet: the columns after this frame's
-                assert_eq!(
-                    columns(&m.holes, m.shift),
-                    if done < SIDE { vec![(done, SIDE)] } else { vec![] },
-                    "{what}"
-                );
-                let drawn = match &m.again {
-                    Again::Parts(parts) => parts.clone(),
-                    Again::Nothing => Vec::new(),
-                    Again::Whole => panic!("{what}"),
-                };
-                assert!(drawn.len() <= KEPT_RECTS, "{what}");
-                if done <= SIDE {
-                    // this frame's band is drawn, every column of it (with
-                    // the strips the tile's move uncovered)
-                    let bands: Vec<Rect> = drawn.iter().copied().filter(|r| r.height() == SIDE).collect();
-                    let held = columns(&bands, m.shift);
-                    assert!(held.iter().any(|&(x0, x1)| x0 <= done - band && x1 >= done), "{what}: {held:?}");
-                } else {
-                    // made: the strips alone
-                    assert!(drawn.iter().all(|r| r.height() < SIDE || r.width() < band), "{what}: {drawn:?}");
-                }
-            }
-        }
-    }
-
-    /// Casters that change at every frame leave the bands their room: the
-    /// layers are made as soon.
-    #[test]
-    fn a_layer_is_made_as_soon_among_many_changes() {
+    fn a_layer_is_made_a_share_a_frame() {
         let mut sun = HeldSun::default();
         let t0 = Instant::now();
         let eye = Vec3::new(120.0, 80.0, 25.0);
+        // (casters that change at every frame, and the eye on its way: parts
+        // to draw again all the while)
         let spheres: Vec<[f32; 4]> = (0..12).map(|n| [110.0 + n as f32 * 2.0, 76.0 + n as f32, 24.0, 0.5]).collect();
         let told = StillChanges {
             lost: 0,
             bounds: spheres.clone(),
             changed: spheres,
         };
-        for frame in 0..u64::from(BANDS) {
-            // (the eye on its way: strips too)
+        for frame in 0..SHARES + 2 {
             let at = eye + Vec3::new(0.3, 0.2, 0.1) * frame as f32;
-            let plan = sun.plan(&inputs(at, &told, t0 + Duration::from_millis(16 * frame))).expect("kept");
+            let plan = sun
+                .plan(&inputs(at, &told, t0 + Duration::from_millis(16 * u64::from(frame))))
+                .expect("kept");
             for (k, m) in plan.maps.iter().enumerate() {
-                let Again::Parts(parts) = &m.again else { panic!("{:?}", m.again) };
-                assert!(parts.len() <= KEPT_RECTS, "frame {frame}, cascade {k}: {parts:?}");
-                let left = SIDE.saturating_sub((frame as u32 + 1) * SIDE.div_ceil(BANDS));
-                let holes: u64 = m.holes.iter().map(Rect::area).sum();
-                assert_eq!(holes, u64::from(left) * u64::from(SIDE), "frame {frame}, cascade {k}");
+                let what = format!("frame {frame}, cascade {k}");
+                assert_eq!(m.anew, frame == 0, "{what}");
+                assert_eq!(m.share, (frame < SHARES).then_some(frame), "{what}");
+                assert_eq!(m.made, (frame + 1).min(SHARES), "{what}");
+                assert_eq!(
+                    m.making(),
+                    [if frame < SHARES { frame } else { u32::MAX }, SHARES, m.made, 0],
+                    "{what}"
+                );
+                assert!(m.aged.is_none() && m.draws(), "{what}");
+                // the first share covers the tile, whatever was to draw
+                // again there; the others are drawn with the parts
+                assert_eq!(m.again == Again::Nothing, frame == 0, "{what}: {:?}", m.again);
+                if frame < SHARES {
+                    assert_eq!(m.drawn(SIDE), Some(Rect::whole(SIDE)), "{what}");
+                }
             }
         }
     }
 
+    /// `AURORA_KEPT_SUN=part`: the layers stay at their first share.
     #[test]
-    fn the_columns_of_a_layer_are_one_or_two_parts_of_its_tile() {
-        let full = |x0, x1| Rect { x0, y0: 0, x1, y1: SIDE };
-        assert_eq!(columns_of(0, 64, [0, 9], SIDE), [full(0, 64)]);
-        assert_eq!(columns_of(64, 128, [100, 0], SIDE), [full(164, 228)]);
-        // around the tile's edge
-        assert_eq!(columns_of(64, 128, [160, 0], SIDE), [full(224, 256), full(0, 32)]);
-        assert_eq!(columns_of(192, 256, [64, 0], SIDE), [full(0, 64)]);
-        assert_eq!(columns_of(0, SIDE, [10, 0], SIDE), [full(10, 256), full(0, 10)]);
-        assert!(columns_of(256, 256, [10, 0], SIDE).is_empty());
-        // and back: the parts of the tile are those columns of the layer
-        for (from, to, shift) in [(0, 64, 0), (64, 128, 160), (100, 256, 77), (0, 256, 255)] {
-            let parts = columns_of(from, to, [shift, 5], SIDE);
-            let texels: u64 = parts.iter().map(Rect::area).sum();
-            assert_eq!(texels, u64::from(to - from) * u64::from(SIDE));
-            for part in parts {
-                for piece in pieces(part, [shift, 5], SIDE) {
-                    assert!(piece.x0 >= from && piece.x1 <= to, "{from}..{to} by {shift}: {piece:?}");
-                }
+    fn a_layer_left_in_part_holds_its_first_share() {
+        let mut sun = HeldSun::default();
+        let changes = StillChanges::default();
+        let t0 = Instant::now();
+        let eye = Vec3::new(120.0, 80.0, 25.0);
+        // six seconds: past the age of a layer
+        for frame in 0..375u64 {
+            let mut i = inputs(eye, &changes, t0 + Duration::from_millis(16 * frame));
+            i.part = true;
+            let plan = sun.plan(&i).expect("kept");
+            for (k, m) in plan.maps.iter().enumerate() {
+                assert_eq!(
+                    (m.anew, m.share, m.made),
+                    (frame == 0, (frame == 0).then_some(0), 1),
+                    "frame {frame}, cascade {k}"
+                );
             }
         }
     }
@@ -1724,11 +1703,13 @@ mod tests {
                         assert!(plan.maps.iter().all(|m| m.anew), "case {what}");
                         back = Some(frame);
                     }
-                    // (made in their bands, then nothing to draw again)
+                    // (made a share a frame, then nothing to draw again)
                     (Some(plan), Some(since)) => {
-                        let making = frame < since + u64::from(BANDS);
+                        let making = frame < since + u64::from(SHARES);
                         assert!(
-                            plan.maps.iter().all(|m| !m.anew && making == (m.again != Again::Nothing)),
+                            plan.maps
+                                .iter()
+                                .all(|m| !m.anew && making == m.draws() && m.again == Again::Nothing),
                             "case {what}, frame {frame}"
                         )
                     }
@@ -1760,7 +1741,7 @@ mod tests {
                 // (a layer never serves further from the light than it may)
                 assert!(turn(map.light, i.light) <= LIGHT_TURN, "frame {frame} cascade {k}");
                 made[k] += usize::from(map.anew);
-                now += usize::from(map.anew || !map.holes.is_empty());
+                now += usize::from(map.share.is_some());
             }
             assert!(now <= 1, "frame {frame}: {now} layers being made");
         }
@@ -1771,14 +1752,14 @@ mod tests {
     }
 
     #[test]
-    fn an_old_layer_is_drawn_again_as_it_stands_a_band_a_frame() {
+    fn an_old_layer_is_made_again_as_it_stands_a_share_a_frame() {
         let mut sun = HeldSun::default();
         let changes = StillChanges::default();
         let t0 = Instant::now();
         let eye = Vec3::new(120.0, 80.0, 25.0);
         let first = make(&mut sun, eye, &changes, t0);
-        let mut bands = [0u32; CASCADES];
-        let mut drawn: [Vec<(u32, u32)>; CASCADES] = Default::default();
+        let mut again = [0u32; CASCADES];
+        let mut shares: [Vec<u32>; CASCADES] = Default::default();
         // the eye goes a little, then stays: ten seconds
         for frame in 1..600u64 {
             let at = eye + Vec3::Y * (frame.min(30) as f32 * 0.1);
@@ -1788,26 +1769,20 @@ mod tests {
             let mut now = 0;
             for (k, m) in plan.maps.iter().enumerate() {
                 let what = format!("frame {frame}, cascade {k}");
-                // the same casters at the same texels: where it was made,
-                // and it holds them all the while
+                // the same casters at the same texels: where it was made
                 assert_eq!((m.eye, m.rule), (first.maps[k].eye, first.maps[k].rule), "{what}");
-                assert!(
-                    !m.anew && m.holes.is_empty() && m.aged.is_none() && m.again != Again::Whole,
-                    "{what}"
-                );
-                if let (Again::Parts(parts), true) = (&m.again, frame > 30) {
-                    bands[k] += 1;
-                    now += 1;
-                    drawn[k].extend(columns(parts, m.shift));
-                }
+                assert!(m.aged.is_none() && m.again != Again::Whole, "{what}");
+                assert_eq!(m.anew, m.share == Some(0), "{what}");
+                again[k] += u32::from(m.anew);
+                shares[k].extend(m.share);
+                now += u32::from(m.share.is_some());
             }
-            assert!(now <= 1, "frame {frame}: {now} layers drawn again");
+            assert!(now <= 1, "frame {frame}: {now} layers being made");
         }
-        // twice each, every column of it each time
-        assert_eq!(bands, [2 * BANDS; CASCADES]);
-        let band = SIDE.div_ceil(BANDS);
-        let twice: Vec<(u32, u32)> = (0..2 * BANDS).map(|n| (n % BANDS * band, (n % BANDS + 1) * band)).collect();
-        assert_eq!(drawn, [twice.clone(), twice.clone(), twice]);
+        // twice each, every share of it each time
+        assert_eq!(again, [2; CASCADES]);
+        let twice: Vec<u32> = (0..2 * SHARES).map(|n| n % SHARES).collect();
+        assert_eq!(shares, [twice.clone(), twice.clone(), twice]);
     }
 
     /// `AURORA_KEPT_SUN=check`: an old layer is drawn whole in one frame
@@ -1830,7 +1805,7 @@ mod tests {
             assert!(whole.len() <= 1, "frame {frame}: {whole:?}");
             for (k, m) in plan.maps.iter().enumerate() {
                 assert_eq!(m.aged.is_some(), m.again == Again::Whole, "frame {frame}, cascade {k}");
-                assert!(!m.anew && m.holes.is_empty(), "frame {frame}, cascade {k}");
+                assert!(!m.anew && m.share.is_none() && m.made == SHARES, "frame {frame}, cascade {k}");
                 aged[k] += u32::from(m.aged.is_some());
                 assert_eq!(
                     (m.eye, m.rule),
@@ -1883,9 +1858,9 @@ mod tests {
             x1: 2,
             y1: SIDE,
         };
-        let few = gather(vec![strip], (0..5).map(small).collect(), SIDE, KEPT_RECTS).expect("parts");
+        let few = gather(vec![strip], (0..5).map(small).collect(), SIDE).expect("parts");
         assert_eq!(few.len(), 6);
-        let many = gather(vec![strip], (0..20).map(small).collect(), SIDE, KEPT_RECTS).expect("parts");
+        let many = gather(vec![strip], (0..20).map(small).collect(), SIDE).expect("parts");
         assert_eq!(
             many,
             vec![
@@ -1904,6 +1879,6 @@ mod tests {
             x1: SIDE,
             y1: SIDE / 2 + 1,
         };
-        assert_eq!(gather(vec![wide], Vec::new(), SIDE, KEPT_RECTS), None);
+        assert_eq!(gather(vec![wide], Vec::new(), SIDE), None);
     }
 }

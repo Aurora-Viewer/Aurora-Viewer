@@ -460,6 +460,7 @@ pub(crate) fn depth_copy_pipeline(
     group: &wgpu::BindGroupLayout,
     fs: &'static str,
     format: wgpu::TextureFormat,
+    compare: wgpu::CompareFunction,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
@@ -485,7 +486,7 @@ pub(crate) fn depth_copy_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Always),
+            depth_compare: Some(compare),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -532,7 +533,9 @@ impl HeldProjectors {
         let size = std::mem::size_of::<CopyU>() as u64;
         let layers_layout = depth_copy_layout(device, "held projectors: layers", 1, wgpu::TextureViewDimension::D2Array, size);
         let atlas_layout = depth_copy_layout(device, "held projectors: atlas", 2, wgpu::TextureViewDimension::D2, size);
-        let pipeline = |label, group: &wgpu::BindGroupLayout, fs| depth_copy_pipeline(device, label, &shader, group, fs, format);
+        let pipeline = |label, group: &wgpu::BindGroupLayout, fs| {
+            depth_copy_pipeline(device, label, &shader, group, fs, format, wgpu::CompareFunction::Always)
+        };
         HeldProjectors {
             maps: HeldMaps::default(),
             restless: Restless::default(),
