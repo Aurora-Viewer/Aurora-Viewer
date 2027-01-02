@@ -834,10 +834,16 @@ pub(crate) fn pick_row(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, 
 }
 
 /// The same row with a second, muted line. The experience picker shows its
-/// creator there, as LLPanelExperiencePicker fills its owner column from
-/// LLAvatarNameCache (indra/newview/llpanelexperiencepicker.cpp).
+/// creator there, as Firestorm's LLPanelExperiencePicker fills its owner
+/// column from LLAvatarNameCache (indra/newview/llpanelexperiencepicker.cpp).
 pub(crate) fn pick_row_note(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, note: Option<&str>, selected: bool) -> egui::Response {
-    let height = if note.is_some() { 34.0 } else { 24.0 };
+    let top = egui::FontId::proportional(12.5);
+    let bottom = egui::FontId::proportional(10.5);
+    let gap = note.map(|_| crate::ui::widgets::two_lines_gap(ui, &top, &bottom, 13.0));
+    let height = gap.map_or(24.0, |gap| {
+        let lines = ui.fonts_mut(|f| (f.row_height(&top) + f.row_height(&bottom)) / 2.0);
+        34.0_f32.max(gap + lines + 4.0)
+    });
     let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::click());
     super::super::widgets::reveal_search_selection(ui, &r, selected);
     let radius = ui.visuals().widgets.inactive.corner_radius;
@@ -858,9 +864,7 @@ pub(crate) fn pick_row_note(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &
     let width = (rect.right() - text_left - 4.0).max(0.0);
     match note {
         Some(note) => {
-            let top = egui::FontId::proportional(12.5);
-            let bottom = egui::FontId::proportional(10.5);
-            let gap = crate::ui::widgets::two_lines_gap(ui, &top, &bottom, 13.0);
+            let gap = gap.unwrap_or(13.0);
             crate::ui::widgets::paint_elided(ui, label, rect.left_center() + Vec2::new(28.0, -gap / 2.0), width, top, p.ink);
             crate::ui::widgets::paint_elided(ui, note, rect.left_center() + Vec2::new(28.0, gap / 2.0), width, bottom, p.muted);
         }

@@ -1,9 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, llmessage/llcachename.cpp,
-//   llmessage/llcachename.h, llmessage/llexperiencecache.cpp,
-//   llmessage/llexperiencecache.h, newview/llenvironment.cpp,
+//   llmessage/llcachename.h, newview/llenvironment.cpp,
 //   newview/llenvironment.h, newview/llfloaterland.cpp,
+//   [Firestorm] llmessage/llexperiencecache.cpp,
+//   llmessage/llexperiencecache.h,
 //   newview/llfloaterland.h, newview/llfloatermyscripts.cpp,
 //   newview/llfloatermyscripts.h, newview/llfloaterscriptlimits.cpp,
 //   newview/llfloaterscriptlimits.h, newview/llfloaterurlentry.cpp,

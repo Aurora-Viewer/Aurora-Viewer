@@ -355,9 +355,9 @@ fn filter_found(mut list: Vec<aurora_net::land::FoundExperience>, max_rating: u8
     list
 }
 
-/// One experience found: name, rating and creator, as the Legacy Viewer's
-/// picker shows its owner column; the card opens the profile. True when it
-/// was clicked.
+/// One experience found: name, rating and creator, as Firestorm's picker
+/// shows its owner column; the card opens the profile. True when it was
+/// clicked.
 fn found_row(ui: &mut egui::Ui, p: &Palette, world: &mut World, e: &aurora_net::land::FoundExperience) -> bool {
     let creator = crate::ui::land::creator_name(world, e.owner).map(|c| aurora_i18n::tr!("ui-experiences-by", creator = c));
     card(ui, p, ("xp_found", e.id), e.name.trim(), e.maturity, None, creator.as_deref())

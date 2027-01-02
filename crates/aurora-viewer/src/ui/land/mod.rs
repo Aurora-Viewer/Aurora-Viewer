@@ -8,9 +8,10 @@
 //   newview/llfloatersellland.h, newview/llfloaterurlentry.cpp,
 //   newview/llfloaterurlentry.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
 //   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
-//   newview/llpanelenvironment.cpp, newview/llpanelexperiencepicker.cpp,
-//   newview/llpanelexperiencepicker.h, newview/llpanellandaudio.cpp,
+//   newview/llpanelenvironment.cpp, newview/llpanellandaudio.cpp,
 //   newview/llpanellandmedia.cpp, llui/llresmgr.cpp, llui/llresmgr.h,
+//   [Firestorm] newview/llpanelexperiencepicker.cpp,
+//   newview/llpanelexperiencepicker.h,
 //   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerparcelmgr.cpp,
 //   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
 //   newview/llviewerregion.h
@@ -1509,7 +1510,7 @@ fn group_link(ui: &mut egui::Ui, p: &Palette, id: Uuid, label: &str) {
 /// ("…" meanwhile). None for a missing owner.
 ///
 /// The experience's `agent_id` is the resident the grid names as its
-/// creator; the Legacy Viewer shows it as the picker's owner column
+/// creator; Firestorm shows it as the picker's owner column
 /// (LLPanelExperiencePicker::filterContent / name_callback,
 /// indra/newview/llpanelexperiencepicker.cpp).
 pub(crate) fn creator_name(world: &mut World, owner: Uuid) -> Option<String> {

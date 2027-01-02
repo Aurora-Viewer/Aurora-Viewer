@@ -146,10 +146,11 @@ fn resolved(world: &World, want_names: &mut HashSet<Uuid>, link: &AppLink) -> Op
         AppLink::Experience(id) if id.is_nil() => aurora_i18n::tr!("ui-chat-applink-experience-none").to_owned(),
         AppLink::Experience(id) => {
             let land = world.land.known_experience(id);
+            let fallback = world.experiences.details.get(id);
             let name = land
                 .filter(|d| !d.invalid())
                 .map(|d| d.name.clone())
-                .or_else(|| world.experiences.details.get(id).map(|d| d.name.clone()));
+                .or_else(|| fallback.filter(|d| !d.invalid()).map(|d| d.name.clone()));
             match name {
                 Some(n) if n.trim().is_empty() => aurora_i18n::tr!("ui-chat-applink-experience-untitled").to_owned(),
                 Some(n) => n,
@@ -157,7 +158,7 @@ fn resolved(world: &World, want_names: &mut HashSet<Uuid>, link: &AppLink) -> Op
                     want(|w| {
                         w.experiences.insert(*id);
                     });
-                    if land.is_some_and(|d| d.invalid()) {
+                    if land.is_some_and(|d| d.invalid()) || fallback.is_some_and(|d| d.invalid()) {
                         aurora_i18n::tr!("ui-chat-applink-experience-untitled").to_owned()
                     } else {
                         "…".to_owned()
@@ -388,6 +389,10 @@ pub(super) fn link_emphasized(
 mod tests {
     use super::*;
 
+    /// Tests that drain the process-wide `WANTED` queue hold this for their
+    /// whole request-and-assert sequence.
+    static WANTED_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn hovering_the_same_name_distinguishes_profile_im_and_pay_in_text_and_bubbles() {
         let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -538,6 +543,7 @@ mod tests {
 
     #[test]
     fn labels_of_the_legacy_entries() {
+        let _guard = WANTED_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let mut names = HashSet::new();
         let label = |url: &str, names: &mut HashSet<Uuid>| {
@@ -603,6 +609,7 @@ mod tests {
         use aurora_net::experience::ExperienceDetails;
         use aurora_net::land::LandEvent;
 
+        let _guard = WANTED_TEST.lock().unwrap_or_else(|e| e.into_inner());
         take_wanted();
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let id = Uuid::from_u128(0xE2);
@@ -613,5 +620,14 @@ mod tests {
             Some(aurora_i18n::tr!("ui-chat-applink-experience-untitled"))
         );
         assert!(take_wanted().experiences.contains(&id));
+        // an invalid fallback in the Experiences cache is not a name either
+        let other = Uuid::from_u128(0xE3);
+        world.experiences.details.insert(other, ExperienceDetails::unknown(other));
+        world.apply(NetEvent::Land(LandEvent::ExperienceInfo(vec![ExperienceDetails::unknown(other)])));
+        assert_eq!(
+            resolved(&world, &mut wants, &AppLink::Experience(other)).as_deref(),
+            Some(aurora_i18n::tr!("ui-chat-applink-experience-untitled"))
+        );
+        assert!(take_wanted().experiences.contains(&other));
     }
 }

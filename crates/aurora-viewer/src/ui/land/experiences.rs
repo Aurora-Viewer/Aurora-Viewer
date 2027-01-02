@@ -13,7 +13,7 @@
 //! "Experiences" (LLPanelLandExperiences with two LLPanelExperienceListEditor:
 //! allowed and blocked experiences, sent as access lists
 //! AL_ALLOW_EXPERIENCE / AL_BLOCK_EXPERIENCE). The classic list shows the name
-//! only, as the Legacy Viewer's list does; the Aurora Manage section and the
+//! only, as Firestorm's list does; the Aurora Manage section and the
 //! experience pickers add the muted creator line (see `describe`).
 
 use super::{Dialog, LandUi, View};
@@ -185,10 +185,10 @@ pub(super) fn open_picker(s: &mut LandUi, world: &mut World, kind: u32) {
 /// not be read, shows untitled, as LLPanelExperienceListEditor::onExperienceDetails
 /// does (ExperienceNameUntitled, indra/newview/llpanelexperiencelisteditor.cpp).
 ///
-/// The creator line is Aurora's: the Legacy Viewer's lists, including About
-/// Land's classic list, show the name only, and two experiences with the same
-/// name cannot be told apart without their creator. The classic list keeps
-/// the Legacy Viewer's name-only rows; this helper is not used there.
+/// The creator line is Aurora's: Firestorm's lists, including About Land's
+/// classic list, show the name only, and two experiences with the same name
+/// cannot be told apart without their creator. The classic list keeps
+/// Firestorm's name-only rows; this helper is not used there.
 pub(super) fn describe(world: &mut World, id: Uuid) -> (String, Option<String>) {
     let Some(owner) = world
         .land
