@@ -22122,9 +22122,9 @@ What the inventory must show with these scenarios:
   kept layer is drawn again every four seconds whatever was told. A caster
   that keeps changing where it stands (a texture a script slides, a
   transparency that pulses: a change again within half a second) is drawn
-  with what moves from its first change until half a second after its
-  last: the map is drawn whole when it starts and when it stops, and is
-  kept without it in between, where it was never kept at all (up to 64 such
+  with what moves from its second change until half a second after its
+  last: the map is drawn whole at its first two changes and when it stops,
+  and is kept without it in between, where it was never kept at all (up to 64 such
   casters; the others draw their maps again at each change). The maps
   are the same to the bit as drawn whole, but for two things: on the one
   frame a layer is drawn, that one map shows what moves a frame late; and

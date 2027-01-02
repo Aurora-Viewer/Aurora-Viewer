@@ -122,33 +122,59 @@ pub(crate) struct Beam {
 /// culling, which bins them with what moves (`CullFrame::restless`). A map
 /// is then kept without them, and their next change draws no map again.
 /// Without this, one such caster in a beam left its map never kept.
+///
+/// A caster is one of them from its second change within [`SETTLE`] of the
+/// one before, until it has not changed for `SETTLE`: a single change (a
+/// level of detail, an edit) draws its maps again once, as it always did.
 #[derive(Debug, Default)]
 pub(crate) struct Restless {
-    /// Each with its last change.
-    list: Vec<([f32; 4], Instant)>,
+    /// The casters that changed within `SETTLE`, by the bits of their
+    /// sphere: their last change, and whether they had changed just before.
+    recent: std::collections::HashMap<[u32; 4], (Instant, bool)>,
+    /// Those that keep changing, for the culling.
+    list: Vec<[f32; 4]>,
     touching: Vec<[f32; 4]>,
 }
 
 impl Restless {
     /// Takes the frame's changes. [`Self::touching`] is then the places
     /// whose maps are to draw again: a caster that came, went or moved; one
-    /// that starts to change, which the kept maps still hold as it was; and
-    /// one that has not changed for [`SETTLE`], which they hold again from
-    /// now on. A caster that changes again within `SETTLE` is not one: no
-    /// map holds it. Beyond `gpu_cull::RESTLESS` such casters, the others
-    /// draw their maps again at each change, as all did.
+    /// that changed, unless it keeps changing (no map holds it then); and
+    /// one that kept changing and has not for `SETTLE`, which the maps hold
+    /// again from now on. Beyond `gpu_cull::RESTLESS` such casters, the
+    /// others draw their maps again at each change, as all did.
     pub fn take(&mut self, changes: &StillChanges, now: Instant) {
         let bits = |s: &[f32; 4]| s.map(f32::to_bits);
         self.touching.clear();
+        // first those that have settled: a change of this frame is then a
+        // first one again
+        let (list, touching) = (&mut self.list, &mut self.touching);
+        self.recent.retain(|sphere, &mut (at, kept_on)| {
+            let waits = now.duration_since(at) < SETTLE;
+            if !waits && kept_on {
+                list.retain(|s| bits(s) != *sphere);
+                touching.push(sphere.map(f32::from_bits));
+            }
+            waits
+        });
         for sphere in &changes.changed {
-            match self.list.iter_mut().find(|(s, _)| bits(s) == bits(sphere)) {
-                Some(known) => known.1 = now,
-                None => {
-                    if self.list.len() < crate::gpu_cull::RESTLESS {
-                        self.list.push((*sphere, now));
-                    }
+            let known = self.recent.get(&bits(sphere)).copied();
+            let kept_on = match known {
+                Some((_, true)) => true,
+                // its second change in a row: apart from now on
+                Some((_, false)) if self.list.len() < crate::gpu_cull::RESTLESS => {
+                    self.list.push(*sphere);
                     self.touching.push(*sphere);
+                    true
                 }
+                _ => {
+                    self.touching.push(*sphere);
+                    false
+                }
+            };
+            // (bounded as what a frame may tell: past it, as before)
+            if known.is_some() || self.recent.len() < MOST_CHANGES {
+                self.recent.insert(bits(sphere), (now, kept_on));
             }
         }
         if changes.changed.is_empty() {
@@ -157,14 +183,6 @@ impl Restless {
             let changed: std::collections::HashSet<[u32; 4]> = changes.changed.iter().map(bits).collect();
             self.touching.extend(changes.bounds.iter().filter(|s| !changed.contains(&bits(s))));
         }
-        let touching = &mut self.touching;
-        self.list.retain(|&(sphere, at)| {
-            let waits = now.duration_since(at) < SETTLE;
-            if !waits {
-                touching.push(sphere);
-            }
-            waits
-        });
     }
 
     pub fn touching(&self) -> &[[f32; 4]] {
@@ -173,11 +191,12 @@ impl Restless {
 
     /// For `CullFrame::restless`.
     pub fn spheres(&self) -> impl ExactSizeIterator<Item = [f32; 4]> + '_ {
-        self.list.iter().map(|known| known.0)
+        self.list.iter().copied()
     }
 
     /// No map is kept: nothing is held apart any more.
     pub fn forget(&mut self) {
+        self.recent.clear();
         self.list.clear();
         self.touching.clear();
     }
@@ -759,10 +778,14 @@ mod tests {
             bounds: changed.iter().chain(moved).copied().collect(),
             changed: changed.to_vec(),
         };
-        // a sign whose texture a script slides ten times a second
+        // a sign whose texture a script slides ten times a second: its
+        // first change is one like any other, its second sets it apart
         restless.take(&told(&[sign], &[]), t0);
         assert_eq!(restless.touching(), [sign]);
-        for step in 1..30 {
+        assert_eq!(restless.spheres().len(), 0);
+        restless.take(&told(&[sign], &[]), t0 + MS * 100);
+        assert_eq!(restless.touching(), [sign]);
+        for step in 2..30 {
             restless.take(&told(&[sign], &[]), t0 + MS * 100 * step);
             assert!(restless.touching().is_empty(), "step {step}");
             assert_eq!(restless.spheres().collect::<Vec<_>>(), [sign]);
@@ -785,6 +808,31 @@ mod tests {
     }
 
     #[test]
+    fn a_caster_that_changes_once_draws_its_maps_again_once() {
+        let (mut restless, t0) = (Restless::default(), Instant::now());
+        let tree = [4.0, 5.0, 6.0, 2.0];
+        let changed = StillChanges {
+            lost: 0,
+            bounds: vec![tree],
+            changed: vec![tree],
+        };
+        // a level of detail: told once, never apart, and nothing told when
+        // it has settled (its maps have held it again since its change)
+        restless.take(&changed, t0);
+        assert_eq!(restless.touching(), [tree]);
+        for ms in [16, 250, 499, 500, 516, 2000] {
+            restless.take(&StillChanges::default(), t0 + MS * ms);
+            assert!(restless.touching().is_empty() && restless.spheres().len() == 0, "{ms} ms");
+        }
+        // changes further apart than it takes to settle: each one told
+        for step in 1..5 {
+            restless.take(&changed, t0 + MS * 2000 + SETTLE * step);
+            assert_eq!(restless.touching(), [tree], "step {step}");
+            assert_eq!(restless.spheres().len(), 0);
+        }
+    }
+
+    #[test]
     fn the_casters_beyond_what_the_culling_is_told_draw_their_maps_again_as_before() {
         let (mut restless, t0) = (Restless::default(), Instant::now());
         let many: Vec<[f32; 4]> = (0..crate::gpu_cull::RESTLESS + 1).map(|i| [i as f32, 0.0, 0.0, 1.0]).collect();
@@ -796,6 +844,9 @@ mod tests {
         restless.take(&changes, t0);
         assert_eq!(restless.touching().len(), many.len());
         restless.take(&changes, t0 + MS * 100);
+        assert_eq!(restless.touching().len(), many.len());
+        assert_eq!(restless.spheres().len(), crate::gpu_cull::RESTLESS);
+        restless.take(&changes, t0 + MS * 200);
         assert_eq!(restless.touching(), [many[crate::gpu_cull::RESTLESS]]);
         assert_eq!(restless.spheres().len(), crate::gpu_cull::RESTLESS);
         restless.forget();
@@ -826,9 +877,12 @@ mod tests {
             };
             steps.push(frame(&mut maps, t0, MS * 16 * i, &[b])[0]);
         }
-        // whole until it has settled after the first change, then kept
+        // whole until it has settled after its second change, then kept
         let captured = steps.iter().position(|s| *s == Step::Capture).expect("captured");
-        assert!(MS * 16 * captured as u32 <= SETTLE + MS * 64, "captured at frame {captured}");
+        assert!(
+            MS * 16 * captured as u32 <= MS * 96 + SETTLE + MS * 64,
+            "captured at frame {captured}"
+        );
         assert!(steps[captured + 1..].iter().all(|s| matches!(s, Step::Held { .. })));
         assert_eq!(restless.spheres().collect::<Vec<_>>(), [sign]);
     }
