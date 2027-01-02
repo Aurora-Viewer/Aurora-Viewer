@@ -22169,9 +22169,11 @@ What the inventory must show with these scenarios:
     made again or the changes were too many to follow.
   - A layer holds every still caster of its square, some three times what
     a frame without layers draws of its cascade, so it is not made in one
-    frame: a band of a quarter of its rows a frame, over four frames. The
-    rows not drawn yet hold nothing, and the still casters that touch them
-    are drawn by the rules of a frame without layers meanwhile: the
+    frame: a band of a quarter of its columns a frame, over four frames
+    (columns run along a level line of the world and hold about as much
+    each; under a slanting sun the ground fills only some of the rows). The
+    columns not drawn yet hold nothing, and the still casters that touch
+    them are drawn by the rules of a frame without layers meanwhile: the
     cascade is whole at every frame. Every four seconds a layer is drawn
     again as it stands, a band a frame too, and one layer at a time.
   - A masked or blended caster whose texture was written (finer levels

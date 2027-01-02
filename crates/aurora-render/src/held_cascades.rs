@@ -35,7 +35,7 @@
 //! A layer is not made in one frame: it holds every still caster of its
 //! square, three times what a frame without layers draws of it, and the
 //! frame that drew one whole was the longest of all. It is made a band of
-//! its rows a frame ([`BANDS`]); where it holds nothing yet
+//! its columns a frame ([`BANDS`]); where it holds nothing yet
 //! ([`Map::holes`]) its still casters are drawn by the rules of a frame
 //! without layers, so the cascade is whole at every frame. Unreal Engine's
 //! virtual shadow maps are spread in the same way, a level of the clipmap
@@ -93,9 +93,13 @@ const REST: Duration = Duration::from_millis(500);
 /// The share of a tile past which its layer is made again instead of its
 /// parts drawn again.
 const MOST_AGAIN: f64 = 0.5;
-/// The bands of its rows a layer is made in, one a frame: a layer's still
-/// casters are some three times what a frame without layers draws of its
-/// cascade, so a band costs less than that frame's own drawing of it.
+/// The bands of its columns a layer is made in, one a frame: a layer's
+/// still casters are some three times what a frame without layers draws of
+/// its cascade, so a band costs less than that frame's own drawing of it.
+/// Of its columns, which run along a level line of the world
+/// ([`Sun::right`]) and hold about as much each: under a slanting sun the
+/// ground fills some of a tile's rows and leaves the others empty, and two
+/// bands of rows out of four held nearly all of a layer's casters.
 const BANDS: u32 = 4;
 /// A layer holds the casters large enough at this share of the pixel scale
 /// it was made under: the scale may fall that far (the dynamic resolution)
@@ -226,7 +230,7 @@ pub(crate) struct Map {
     /// The layer is made anew from this frame: what it held goes first.
     pub anew: bool,
     /// The parts of the tile whose layer holds nothing yet, at most
-    /// `KEPT_HOLES`: the bands of a layer being made that are still to
+    /// `KEPT_HOLES`: the columns of a layer being made that are still to
     /// draw (`CullFrame::kept_holes`).
     pub holes: Vec<Rect>,
     /// `AURORA_KEPT_SUN=check`: the layer is drawn whole again as it stands,
@@ -324,11 +328,11 @@ struct Held {
     /// up.
     window: [i64; 2],
     made: Instant,
-    /// The rows of the layer drawn since it was made, from its first: the
-    /// ones after them hold nothing yet.
-    rows: u32,
+    /// The columns of the layer drawn since it was made, from its first:
+    /// the ones after them hold nothing yet.
+    columns: u32,
     /// An old layer that is drawn again as it stands, a band a frame: the
-    /// rows done.
+    /// columns done.
     again: Option<u32>,
 }
 
@@ -436,20 +440,20 @@ fn shift_of(window: [i64; 2], side: u32) -> [u32; 2] {
     [(n / 2 + window[0]).rem_euclid(n) as u32, (n / 2 - window[1]).rem_euclid(n) as u32]
 }
 
-/// The parts of a tile that hold the rows `from` to `to` (out) of its layer:
-/// up to two, around the tile's edges.
-fn rows_of(from: u32, to: u32, shift: [u32; 2], side: u32) -> Vec<Rect> {
-    let rows = to.min(side).saturating_sub(from);
-    let first = (from + shift[1]) % side;
-    let fits = rows.min(side - first);
-    [(first, fits), (0, rows - fits)]
+/// The parts of a tile that hold the columns `from` to `to` (out) of its
+/// layer: up to two, around the tile's edges.
+fn columns_of(from: u32, to: u32, shift: [u32; 2], side: u32) -> Vec<Rect> {
+    let columns = to.min(side).saturating_sub(from);
+    let first = (from + shift[0]) % side;
+    let fits = columns.min(side - first);
+    [(first, fits), (0, columns - fits)]
         .into_iter()
-        .filter(|&(_, rows)| rows > 0)
-        .map(|(y, rows)| Rect {
-            x0: 0,
-            y0: y,
-            x1: side,
-            y1: y + rows,
+        .filter(|&(_, columns)| columns > 0)
+        .map(|(x, columns)| Rect {
+            x0: x,
+            y0: 0,
+            x1: x + columns,
+            y1: side,
         })
         .collect()
 }
@@ -608,7 +612,7 @@ impl HeldSun {
         let age = if i.check { CHECK_AGE } else { REFRESH };
         // of the layers that could wait, one at a time is made or drawn
         // again: the three do not come due in the same frames
-        let mut busy = self.held.iter().flatten().any(|h| h.rows < i.side || h.again.is_some());
+        let mut busy = self.held.iter().flatten().any(|h| h.columns < i.side || h.again.is_some());
         let mut maps = Vec::with_capacity(CASCADES);
         for (k, fit) in i.fits.iter().enumerate() {
             // the parts to draw again while the layer stands
@@ -630,7 +634,7 @@ impl HeldSun {
                 let strips = strips(h.window, window, i.side)?;
                 let changed = i.changes.bounds.iter().chain(&settled);
                 // (room for the band of a layer being made or drawn again)
-                let band = h.rows < i.side || h.again.is_some();
+                let band = h.columns < i.side || h.again.is_some();
                 let most = KEPT_RECTS - if band { KEPT_HOLES } else { 0 };
                 let parts = gather(strips, changed.filter_map(|s| rect_of(&vp, i.side, *s)).collect(), i.side, most)?;
                 Some((parts, gone))
@@ -660,7 +664,7 @@ impl HeldSun {
                     depth: depth_of(&sun, anchor, i.eye),
                     window: window_of(&sun, anchor, fit.center, fit.radius, i.side),
                     made: now,
-                    rows: 0,
+                    columns: 0,
                     again: None,
                 });
                 parts.clear();
@@ -688,19 +692,19 @@ impl HeldSun {
             // told
             let band = i.side.div_ceil(BANDS);
             let mut holes = Vec::new();
-            if h.rows < i.side {
-                let to = (h.rows + band).min(i.side);
-                let rows = rows_of(h.rows, to, shift, i.side);
-                if anew || parts.len() + rows.len() <= KEPT_RECTS {
-                    parts.extend(rows);
-                    h.rows = to;
+            if h.columns < i.side {
+                let to = (h.columns + band).min(i.side);
+                let columns = columns_of(h.columns, to, shift, i.side);
+                if anew || parts.len() + columns.len() <= KEPT_RECTS {
+                    parts.extend(columns);
+                    h.columns = to;
                 }
-                holes = rows_of(h.rows, i.side, shift, i.side);
+                holes = columns_of(h.columns, i.side, shift, i.side);
             } else if let Some(done) = h.again {
                 let to = (done + band).min(i.side);
-                let rows = rows_of(done, to, shift, i.side);
-                if parts.len() + rows.len() <= KEPT_RECTS {
-                    parts.extend(rows);
+                let columns = columns_of(done, to, shift, i.side);
+                if parts.len() + columns.len() <= KEPT_RECTS {
+                    parts.extend(columns);
                     h.again = (to < i.side).then_some(to);
                 }
             }
@@ -1232,21 +1236,21 @@ mod tests {
         first
     }
 
-    /// The rows of the layer that parts of a tile hold, which are whole
-    /// rows: first in, last out, each.
-    fn rows(parts: &[Rect], shift: [u32; 2]) -> Vec<(u32, u32)> {
-        let mut rows: Vec<(u32, u32)> = parts
+    /// The columns of the layer that parts of a tile hold, which are whole
+    /// columns: first in, last out, each.
+    fn columns(parts: &[Rect], shift: [u32; 2]) -> Vec<(u32, u32)> {
+        let mut columns: Vec<(u32, u32)> = parts
             .iter()
             .flat_map(|part| pieces(*part, shift, SIDE))
-            .map(|piece| (piece.y0, piece.y1))
+            .map(|piece| (piece.x0, piece.x1))
             .collect();
-        rows.sort_unstable();
-        // (a part around the tile's edge is two runs of the same rows)
+        columns.sort_unstable();
+        // (a part around the tile's edge is two runs of the same columns)
         let mut runs: Vec<(u32, u32)> = Vec::new();
-        for (y0, y1) in rows {
+        for (x0, x1) in columns {
             match runs.last_mut() {
-                Some(last) if y0 <= last.1 => last.1 = last.1.max(y1),
-                _ => runs.push((y0, y1)),
+                Some(last) if x0 <= last.1 => last.1 = last.1.max(x1),
+                _ => runs.push((x0, x1)),
             }
         }
         runs
@@ -1577,7 +1581,7 @@ mod tests {
         assert!(made.iter().all(|&n| (4..=10).contains(&n)), "{made:?}");
     }
 
-    /// A layer is made a band of its rows a frame, wherever its tile goes
+    /// A layer is made a band of its columns a frame, wherever its tile goes
     /// meanwhile, and the culling is told where it holds nothing yet.
     #[test]
     fn a_layer_is_made_a_band_a_frame() {
@@ -1597,9 +1601,9 @@ mod tests {
                 assert_eq!(m.anew, frame == 0, "{what}");
                 assert!(m.aged.is_none() && m.holes.len() <= crate::gpu_cull::KEPT_HOLES, "{what}");
                 let done = (frame as u32 + 1) * band;
-                // where it holds nothing yet: the rows after this frame's
+                // where it holds nothing yet: the columns after this frame's
                 assert_eq!(
-                    rows(&m.holes, m.shift),
+                    columns(&m.holes, m.shift),
                     if done < SIDE { vec![(done, SIDE)] } else { vec![] },
                     "{what}"
                 );
@@ -1610,14 +1614,14 @@ mod tests {
                 };
                 assert!(drawn.len() <= KEPT_RECTS, "{what}");
                 if done <= SIDE {
-                    // this frame's band is drawn, every row of it (with the
-                    // strips the tile's move uncovered)
-                    let bands: Vec<Rect> = drawn.iter().copied().filter(|r| r.width() == SIDE).collect();
-                    let held = rows(&bands, m.shift);
-                    assert!(held.iter().any(|&(y0, y1)| y0 <= done - band && y1 >= done), "{what}: {held:?}");
+                    // this frame's band is drawn, every column of it (with
+                    // the strips the tile's move uncovered)
+                    let bands: Vec<Rect> = drawn.iter().copied().filter(|r| r.height() == SIDE).collect();
+                    let held = columns(&bands, m.shift);
+                    assert!(held.iter().any(|&(x0, x1)| x0 <= done - band && x1 >= done), "{what}: {held:?}");
                 } else {
                     // made: the strips alone
-                    assert!(drawn.iter().all(|r| r.width() < SIDE || r.height() < band), "{what}: {drawn:?}");
+                    assert!(drawn.iter().all(|r| r.height() < SIDE || r.width() < band), "{what}: {drawn:?}");
                 }
             }
         }
@@ -1651,23 +1655,23 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_of_a_layer_are_one_or_two_parts_of_its_tile() {
-        let full = |y0, y1| Rect { x0: 0, y0, x1: SIDE, y1 };
-        assert_eq!(rows_of(0, 64, [9, 0], SIDE), [full(0, 64)]);
-        assert_eq!(rows_of(64, 128, [0, 100], SIDE), [full(164, 228)]);
+    fn the_columns_of_a_layer_are_one_or_two_parts_of_its_tile() {
+        let full = |x0, x1| Rect { x0, y0: 0, x1, y1: SIDE };
+        assert_eq!(columns_of(0, 64, [0, 9], SIDE), [full(0, 64)]);
+        assert_eq!(columns_of(64, 128, [100, 0], SIDE), [full(164, 228)]);
         // around the tile's edge
-        assert_eq!(rows_of(64, 128, [0, 160], SIDE), [full(224, 256), full(0, 32)]);
-        assert_eq!(rows_of(192, 256, [0, 64], SIDE), [full(0, 64)]);
-        assert_eq!(rows_of(0, SIDE, [0, 10], SIDE), [full(10, 256), full(0, 10)]);
-        assert!(rows_of(256, 256, [0, 10], SIDE).is_empty());
-        // and back: the parts of the tile are those rows of the layer
+        assert_eq!(columns_of(64, 128, [160, 0], SIDE), [full(224, 256), full(0, 32)]);
+        assert_eq!(columns_of(192, 256, [64, 0], SIDE), [full(0, 64)]);
+        assert_eq!(columns_of(0, SIDE, [10, 0], SIDE), [full(10, 256), full(0, 10)]);
+        assert!(columns_of(256, 256, [10, 0], SIDE).is_empty());
+        // and back: the parts of the tile are those columns of the layer
         for (from, to, shift) in [(0, 64, 0), (64, 128, 160), (100, 256, 77), (0, 256, 255)] {
-            let parts = rows_of(from, to, [5, shift], SIDE);
+            let parts = columns_of(from, to, [shift, 5], SIDE);
             let texels: u64 = parts.iter().map(Rect::area).sum();
             assert_eq!(texels, u64::from(to - from) * u64::from(SIDE));
             for part in parts {
-                for piece in pieces(part, [5, shift], SIDE) {
-                    assert!(piece.y0 >= from && piece.y1 <= to, "{from}..{to} by {shift}: {piece:?}");
+                for piece in pieces(part, [shift, 5], SIDE) {
+                    assert!(piece.x0 >= from && piece.x1 <= to, "{from}..{to} by {shift}: {piece:?}");
                 }
             }
         }
@@ -1794,12 +1798,12 @@ mod tests {
                 if let (Again::Parts(parts), true) = (&m.again, frame > 30) {
                     bands[k] += 1;
                     now += 1;
-                    drawn[k].extend(rows(parts, m.shift));
+                    drawn[k].extend(columns(parts, m.shift));
                 }
             }
             assert!(now <= 1, "frame {frame}: {now} layers drawn again");
         }
-        // twice each, every row of it each time
+        // twice each, every column of it each time
         assert_eq!(bands, [2 * BANDS; CASCADES]);
         let band = SIDE.div_ceil(BANDS);
         let twice: Vec<(u32, u32)> = (0..2 * BANDS).map(|n| (n % BANDS * band, (n % BANDS + 1) * band)).collect();
