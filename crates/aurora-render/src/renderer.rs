@@ -80,6 +80,10 @@ const FEATURE_FACE_SELECT_SLOT: usize = 2;
 /// Bit of `FrameU::features[0]`: a temporal anti-aliasing blends the frames
 /// (common.wgsl FEATURE_TEMPORAL_AA).
 pub(crate) const FEATURE_TEMPORAL_AA: u32 = 2;
+/// Bits of `FrameU::features[3]` (common.wgsl's of the same names): the
+/// volumetric clouds replace the Legacy layer, the far terrain is drawn.
+const FEATURE_VOLUMETRIC_CLOUDS: u32 = 1;
+const FEATURE_FAR_TERRAIN: u32 = 2;
 /// Tries at setting up the XR session for one VR request, and the wait
 /// between them (`render_xr`).
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -16281,6 +16285,11 @@ impl Backend {
         u.selection_color = f.selection_color;
         // (object.wgsl fs_selection_pattern; 0: its procedural stand-in)
         u.features[FEATURE_FACE_SELECT_SLOT] = f.face_select_texture;
+        u.features[3] = if f.far_terrain.is_some() && !f.cutout {
+            FEATURE_FAR_TERRAIN
+        } else {
+            0
+        };
         u.part_joints = [
             [f.part_joints[0], f.part_joints[1], f.part_joints[2], f.part_joints[3]],
             [f.part_joints[4], f.part_joints[5], f.part_joints[6], f.part_joints[7]],
@@ -19994,7 +20003,7 @@ impl Backend {
         self.clouds_now = cloud_params.is_some() && cloud_targets_ok;
         if self.clouds_now {
             // (env.wgsl, features.w: the sky pass leaves the clouds to clouds.rs)
-            main.features[3] = 1;
+            main.features[3] |= FEATURE_VOLUMETRIC_CLOUDS;
         }
         paths |= paths_used(&main);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));

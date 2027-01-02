@@ -438,6 +438,21 @@ fn body_disc(dir: vec3<f32>, body: vec3<f32>, radius: f32, scale: f32, slot: u32
     return sample_tex_level(slot, uv, 0.0);
 }
 
+// How much of the sun or the moon is seen toward `d` (0 to 1): they go down
+// at the far edge of the flat sea, 16 km out, though from high up the sea
+// itself is faded there (`water_far_keep`), and so within 3 degrees instead of
+// at a line. Without this a moon that is down showed under a skybox as a dark
+// disc.
+fn body_over_sea(d: vec3<f32>) -> f32 {
+    let height = frame.camera_pos.z - frame.params.y;
+    // (y: the water is not drawn at all)
+    if (height <= 32.0 || frame_water_air().y > 0.5) {
+        return 1.0;
+    }
+    let edge = -height / length(vec2<f32>(height, 16384.0));
+    return smoothstep(edge - 0.05, edge, d.z);
+}
+
 // Rainbow and 22° halo, port of skyF.glsl's rainbow() and halo22() (Second
 // Life viewer, Copyright (C) Linden Research, Inc., LGPL 2.1). `d` is the
 // cosine between the view and the light. The textures hold Second Life's
@@ -505,19 +520,20 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     // 90 % opacity) blew soft halos out to a white disc with stepped rings and
     // a visible quad (#2782).
     var hidden = 0.0;
+    let over_sea = body_over_sea(d);
     let sd = normalize(frame.sky_sun.xyz);
     if (frame.tex_slots.y != 0u) {
         let s = body_disc(d, sd, 0.5, frame.sky_sun.w, frame.tex_slots.y);
-        c = mix(c, s.rgb, s.a);
+        c = mix(c, s.rgb, s.a * over_sea);
         // the Legacy Viewer's sun quad writes depth and hides every star
         // behind it, even where it is clear: here only as much as it covers
-        hidden = s.a;
+        hidden = s.a * over_sea;
     }
     if (frame.tex_slots.z != 0u) {
         let md = normalize(frame.sky_moon.xyz);
         let m = body_disc(d, md, 0.45, frame.sky_moon.w, frame.tex_slots.z);
-        if (m.a > 2.0 / 255.0) {
-            let fade = select(1.0, clamp(md.z * md.z * 4.0, 0.0, 1.0), md.z > 0.0);
+        if (m.a * over_sea > 2.0 / 255.0) {
+            let fade = over_sea * select(1.0, clamp(md.z * md.z * 4.0, 0.0, 1.0), md.z > 0.0);
             c = mix(c, m.rgb * frame.sky_misc.z, m.a * fade);
             // SL-14113: the moon's kept texels write depth, the stars behind
             // them are hidden
@@ -527,7 +543,7 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     // (frame.features.w: the main view's clouds are composited over the sky
     // by the volumetric layer, clouds.rs; the Legacy layer is skipped)
     var clouds = vec4<f32>(0.0);
-    if (frame.features.w == 0u) {
+    if ((frame.features.w & FEATURE_VOLUMETRIC_CLOUDS) == 0u) {
         clouds = sky_clouds(d);
     }
     c = mix(c, clouds.rgb, clouds.a);
@@ -538,7 +554,7 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     col += (sky_stars(d, col, foot) * (1.0 - hidden) + aurora_sky(d)) * cover;
     if (frame.tex_slots.y == 0u) {
         let mu = dot(d, sd);
-        let disk = smoothstep(0.99955, 0.9997, mu) * clamp(sd.z * 10.0 + 1.0, 0.0, 1.0);
+        let disk = smoothstep(0.99955, 0.9997, mu) * clamp(sd.z * 10.0 + 1.0, 0.0, 1.0) * over_sea;
         col += frame.sun_color.rgb * disk * 6.0 * cover;
     }
     return col;
@@ -1768,6 +1784,29 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
+// How much of the sea is left `along` m away along the ground from a camera
+// `height` m over it, with nothing but sky behind (1: all of it). The flat
+// void water runs out to 16 km, and from a skybox its far edges and corners
+// showed as a grey box under the sky. The Second Life viewer draws nothing
+// past 1,024 m; from that high up the sea here fades into the sky between one
+// and four times the camera's height along the ground, gradually enough to
+// leave no outline. So it fills the view straight down and thins out toward
+// the horizon: fixed distances (256 m to 1,024 m) left a round dark patch on
+// the haze below. Four times 4,096 m is where the sea ends, so from 1,024 m up
+// it is gone by there. Up to 512 m high it reaches the horizon as before, and
+// looks right there. Between 512 m and 1,024 m what is left of the far sea
+// thins out, and its straight edge shows faintly. Left as it is: a
+// curved planet's sea, which ends at its horizon, and the sea between the
+// coasts of the far terrain.
+fn water_far_keep(along: f32, height: f32) -> f32 {
+    if (frame.curvature.z > 0.0 || (frame.features.w & FEATURE_FAR_TERRAIN) != 0u) {
+        return 1.0;
+    }
+    // (under 512 m the first factor is 0: the clamp only keeps the division off 0)
+    let out = along / clamp(height, 512.0, 4096.0);
+    return 1.0 - smoothstep(512.0, 1024.0, height) * smoothstep(1.0, 4.0, out);
+}
+
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
     if(water_fx_on(1u) || water_fx_on(16u)) {
@@ -2628,7 +2667,15 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // with the waves (the human, 2026-11-29)
         color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
-    return vec4<f32>(color, 1.0);
+    // The water pipelines blend premultiplied over the sky already drawn.
+    // Where something lies under the surface (d0: the seabed, and see-through
+    // faces at least half covered), the water stays: it would otherwise show
+    // dry.
+    var keep = 1.0;
+    if (d0 <= 0.0) {
+        keep = water_far_keep(length(rel.xy), frame.camera_pos.z - in.level);
+    }
+    return vec4<f32>(color * keep, keep);
 }
 
 // The planar water reflection's gate (water_gate.rs): [0..4) the counts the
