@@ -7872,6 +7872,14 @@ impl App {
         );
     }
 
+    /// The avatar a hover found at `point`: itself, or the wearer of `idx`.
+    fn avatar_hovered(&self, idx: usize, point: glam::Vec3) -> Option<uuid::Uuid> {
+        match crate::hover_tips::subject_at(&self.world, Some(idx), point) {
+            Some(crate::hover_tips::Subject::Avatar { id, .. }) => Some(id),
+            _ => None,
+        }
+    }
+
     /// The point under the cursor the head looks at (`lookat::cursor_look`):
     /// the hover pick of the last frame, on an object in its frame (an
     /// avatar's from its head, as calcTargetPosition aims), or a global
@@ -16763,8 +16771,7 @@ impl App {
         // found as the hover tips find theirs
         let tag_reveal = self.settings.temporary_name_tags && self.settings.name_tag_hover_reveal;
         let mut on_ray = None;
-        if matches!(self.screen, Screen::World)
-            && !self.build.open
+        let over_world = matches!(self.screen, Screen::World)
             && !self.alt
             && !self.ctrl
             && !self.shift
@@ -16772,8 +16779,8 @@ impl App {
             && !self.camera.mouselook()
             && self.media_cursor.is_none()
             && !self.interface_under_cursor()
-            && !ctx.egui_wants_pointer_input()
-        {
+            && !ctx.egui_wants_pointer_input();
+        if over_world && !self.build.open {
             let hud = self.scene.hover_hud(&self.world, self.cursor_pos);
             if hud.is_some() {
                 self.hover_drawn.cancel(&mut gfx.renderer);
@@ -16809,11 +16816,7 @@ impl App {
             });
             if tag_reveal {
                 let target = on_ray.or(self.look_hover.and_then(|(idx, point)| idx.map(|idx| (idx, point))));
-                self.name_tag_visibility.hovered =
-                    target.and_then(|(idx, point)| match crate::hover_tips::subject_at(&self.world, Some(idx), point) {
-                        Some(crate::hover_tips::Subject::Avatar { id, .. }) => Some(id),
-                        _ => None,
-                    });
+                self.name_tag_visibility.hovered = target.and_then(|(idx, point)| self.avatar_hovered(idx, point));
             }
             if self.demo
                 && ((self.frame_count == 650 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some())
@@ -16856,6 +16859,26 @@ impl App {
                     full.platform_output.cursor_image = self.cursors.image(action, self.media.parcel_status_playing());
                 }
             }
+        } else if over_world && tag_reveal && !self.build.manip.dragging() && self.scene.hover_hud(&self.world, self.cursor_pos).is_none() {
+            // Build is open: the tag alone, without the hover tips, the
+            // cursor of the click action nor the look-at
+            let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
+            let depth = gfx.renderer.hover_pick(self.cursor_pos.0, self.cursor_pos.1);
+            let (point, idx) = self.hover_drawn.pick(
+                &mut gfx.renderer,
+                &mut self.scene,
+                &self.world,
+                self.cursor_pos,
+                ray,
+                depth,
+                self.settings.draw_distance,
+                self.clicks.waiting(),
+            );
+            let on_ray = ray.and_then(|ray| {
+                let far = point.map_or(self.settings.draw_distance, |p| (p - ray.0).length() + 0.05);
+                self.scene.avatar_on_ray(&self.world, ray, far)
+            });
+            self.name_tag_visibility.hovered = on_ray.or(idx.zip(point)).and_then(|(idx, point)| self.avatar_hovered(idx, point));
         } else {
             self.hover_drawn.cancel(&mut gfx.renderer);
         }
