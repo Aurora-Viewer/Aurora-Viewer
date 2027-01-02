@@ -760,14 +760,57 @@ const AVATAR_WET_JOINTS: u32 = 256u;
 @group(1) @binding(6) var<storage, read> edge_fades: array<vec2<u32>>;
 @group(1) @binding(11) var<storage, read> physics_data: array<mat4x4<f32>>;
 
-fn sft_body_base(skel_base: u32, use_prev: bool) -> u32 {
-    if (arrayLength(&physics_data) < 2u) { return PHYSICS_SLOT_NONE; }
-    let hdr = bitcast<vec4<u32>>(physics_data[0][0]);
+const PHYSICS_CHANNEL_BODY: u32 = 0u;
+const PHYSICS_CHANNEL_EXTRA: u32 = 1u;
+const PHYSICS_CHANNEL_STRANDS: u32 = 2u;
+const PHYSICS_CHANNEL_CUSTOM: u32 = 3u;
+
+fn physics_channel_base(skel_base: u32, channel: u32, use_prev: bool) -> u32 {
+    if (arrayLength(&physics_data) < 2u || channel >= 4u) { return PHYSICS_SLOT_NONE; }
+    let hdr0 = bitcast<vec4<u32>>(physics_data[0][0]);
     let skel_idx = skel_base / PALETTE_STRIDE;
-    if (skel_idx >= hdr.x) { return PHYSICS_SLOT_NONE; }
-    let rel = bitcast<u32>(physics_data[1u + (skel_idx >> 2u)][skel_idx & 3u].x);
+    if (skel_idx >= hdr0.x) { return PHYSICS_SLOT_NONE; }
+    let dir = bitcast<vec4<u32>>(physics_data[1u + (skel_idx >> 2u)][skel_idx & 3u]);
+    var rel = PHYSICS_SLOT_NONE;
+    var curr_base = 0u;
+    var prev_base = 0u;
+    if (channel == 0u) {
+        rel = dir.x;
+        curr_base = hdr0.y;
+        prev_base = hdr0.z;
+    } else {
+        var ch_hdr = vec4<u32>(0u);
+        if (channel == 1u) {
+            rel = dir.y;
+            ch_hdr = bitcast<vec4<u32>>(physics_data[0][1]);
+        } else if (channel == 2u) {
+            rel = dir.z;
+            ch_hdr = bitcast<vec4<u32>>(physics_data[0][2]);
+        } else {
+            rel = dir.w;
+            ch_hdr = bitcast<vec4<u32>>(physics_data[0][3]);
+        }
+        curr_base = ch_hdr.x;
+        prev_base = ch_hdr.y;
+    }
     if (rel == PHYSICS_SLOT_NONE) { return PHYSICS_SLOT_NONE; }
-    return select(hdr.y, hdr.z, use_prev) + rel;
+    return select(curr_base, prev_base, use_prev) + rel;
+}
+
+fn physics_channel_stride(channel: u32) -> u32 {
+    if (arrayLength(&physics_data) < 1u || channel >= 4u) { return 0u; }
+    if (channel == 0u) {
+        return bitcast<u32>(physics_data[0][0].w) >> 16u;
+    } else if (channel == 1u) {
+        return bitcast<u32>(physics_data[0][1].z);
+    } else if (channel == 2u) {
+        return bitcast<u32>(physics_data[0][2].z);
+    }
+    return bitcast<u32>(physics_data[0][3].z);
+}
+
+fn sft_body_base(skel_base: u32, use_prev: bool) -> u32 {
+    return physics_channel_base(skel_base, PHYSICS_CHANNEL_BODY, use_prev);
 }
 
 // Bindless textures pooled in pages (textures.rs): a slot's location packs
