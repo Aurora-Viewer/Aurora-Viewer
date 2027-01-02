@@ -22,7 +22,13 @@
 use super::*;
 use crate::{
     ui::menu,
-    world::{bridge::QueryState, poser_consent},
+    world::{
+        bridge::QueryState,
+        poser_consent::{
+            self, CHAT_RANGE,
+            given::{Entry, Standing},
+        },
+    },
 };
 
 /// Where you stand, for the subjects' distance: computed once per menu
@@ -202,16 +208,27 @@ impl Editor {
                 .objects
                 .avatars()
                 .map(|(_, o)| o.full_id)
-                .filter(|id| *id != world.agent_id && allowed(world, *id)),
+                .filter(|id| *id != world.agent_id && self.may_pick(world, *id)),
         );
         ids.sort_unstable();
         ids.dedup();
         ids.retain(|id| *id != self.poser.subject);
         ids
     }
+    /// Whether the poser may turn to `id`: `allowed`, and for a resident who
+    /// is not posed yet, a consent our bridge holds now
+    /// (`poser_consent::State::can_serve`).
+    fn may_pick(&self, world: &World, id: Uuid) -> bool {
+        let resident = || {
+            let object = world.objects.index_of_uuid(&id).and_then(|i| world.objects.get(i));
+            id != world.agent_id && object.is_some_and(|o| o.is_avatar())
+        };
+        let on = self.poser.sessions.contains_key(&id);
+        allowed(world, id) && (on || !resident() || world.poser_consent.can_serve(world, id, false))
+    }
     pub(super) fn pick_subject(&mut self, world: &World, id: Uuid) {
         // without a frame the poser window shows nothing (`show_poser`)
-        if !allowed(world, id) || !has_frame(world, id) {
+        if !self.may_pick(world, id) || !has_frame(world, id) {
             return;
         }
         // a Ctrl + click in the world names it as the menu does
@@ -738,6 +755,21 @@ impl Editor {
                     accent: true,
                     enabled: true,
                 },
+                Status::Always => Consent {
+                    icon: "checks",
+                    label: aurora_i18n::text("poser-always"),
+                    tip: aurora_i18n::text("poser-consent-always"),
+                    accent: true,
+                    enabled: true,
+                },
+                // their Stop is not heard yet: not to be posed before
+                Status::AlwaysWaiting => Consent {
+                    icon: "checks",
+                    label: aurora_i18n::text("poser-always"),
+                    tip: aurora_i18n::text("poser-consent-always-waiting"),
+                    accent: false,
+                    enabled: false,
+                },
                 Status::Refused => Consent {
                     icon: "x",
                     label: aurora_i18n::text("poser-refused"),
@@ -768,7 +800,7 @@ impl Editor {
             match status {
                 Status::Ask if button => self.poser.requests.push(Request::Ask(peer)),
                 Status::Pending if button => self.poser.requests.push(Request::Cancel(peer)),
-                Status::Accepted if button || row => pick = Some(peer),
+                Status::Accepted | Status::Always if button || row => pick = Some(peer),
                 _ => {}
             }
         }
@@ -794,17 +826,230 @@ impl Editor {
                 self.poser.requests.push(Request::RepairBridge);
             }
         }
+        self.always_menu(ui, p, world);
+        self.given_menu(ui, p, world);
         if let Some(id) = pick {
             self.pick_subject(world, id);
             ui.close();
         }
     }
+    /// Who answered "Yes, always", here or away, each with a button that
+    /// removes their permission.
+    fn always_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
+        let people = world.poser_consent.saved.people();
+        if people.is_empty() {
+            return;
+        }
+        let label = aurora_i18n::tr!("poser-always-list", count = people.len()).to_string();
+        let mut remove = None;
+        let row = menu::submenu_heading(ui, p, "checks", &label, true, |ui| {
+            ui.set_width(MENU_W);
+            menu::section(ui, p, aurora_i18n::text("poser-always-hint"));
+            let now = chrono::Utc::now().timestamp();
+            // the latest first
+            let mut people: Vec<_> = people.iter().collect();
+            people.sort_by_key(|person| std::cmp::Reverse(person.since));
+            egui::ScrollArea::vertical().max_height(ALWAYS_H).show(ui, |ui| {
+                for person in people {
+                    let name = shown_name(world, person.id, &person.name);
+                    let since = since(person.since, now);
+                    let remove_tip = aurora_i18n::tr!("poser-always-remove", name = name.clone()).to_string();
+                    let button = RowButton::remove(remove_tip);
+                    if permission_row(ui, p, person.id, &name, &since, &[button]).is_some() {
+                        remove = Some(person.id);
+                    }
+                }
+            });
+        });
+        // AURORA_DEMO_POSER=consent-saved: the list opens by itself
+        demo_open(ui, &row, "poser-always-open");
+        if let Some(id) = remove {
+            self.poser.requests.push(Request::ForgetAlways(id));
+        }
+    }
+    /// Who may pose us, by our own answers (`poser_consent::given`): each
+    /// with the button that takes the permission back, or that takes them off
+    /// the list when they are not here to be told.
+    fn given_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
+        if world.poser_given.is_empty() {
+            return;
+        }
+        let entries = world.poser_given.entries(world, Instant::now());
+        let label = aurora_i18n::tr!("poser-given-list", count = entries.len()).to_string();
+        let mut chosen = None;
+        let row = menu::submenu_heading(ui, p, "user-check", &label, true, |ui| {
+            ui.set_width(MENU_W);
+            menu::section(ui, p, aurora_i18n::text("poser-given-hint"));
+            let now = chrono::Utc::now().timestamp();
+            egui::ScrollArea::vertical().max_height(ALWAYS_H).show(ui, |ui| {
+                for entry in &entries {
+                    chosen = given_row(ui, p, world, entry, now).or(chosen.take());
+                }
+            });
+        });
+        // AURORA_DEMO_POSER=consent-given: the list opens by itself
+        demo_open(ui, &row, "poser-given-open");
+        self.poser.requests.extend(chosen);
+    }
+}
+
+/// A demo opens the submenu of `row` by itself, once `flag` is set.
+fn demo_open(ui: &mut egui::Ui, row: &egui::Response, flag: &'static str) {
+    if ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(flag)))
+        .unwrap_or(false)
+    {
+        use egui::containers::menu::{MenuState, SubMenu};
+        let id = SubMenu::id_from_widget_id(row.id);
+        // egui closes an item it did not see shown in the last frame
+        MenuState::mark_shown(ui.ctx(), id);
+        MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+    }
+}
+
+/// The height of a list of permissions before it scrolls: seven rows.
+const ALWAYS_H: f32 = 7.0 * (ROW_H + ROW_GAP);
+
+/// The name shown for `id`; `saved`: the one kept with the permission, for
+/// someone away whose name is not known yet.
+fn shown_name(world: &World, id: Uuid, saved: &str) -> String {
+    world.social.avatar_names.complete(&id).unwrap_or_else(|| saved.to_owned())
+}
+
+/// "Since" the date of a permission, empty without one.
+fn since(at: i64, now: i64) -> String {
+    let date = crate::ui::inventory::short_date(at, now);
+    if date.is_empty() {
+        date
+    } else {
+        aurora_i18n::tr!("poser-always-since", date = date).to_string()
+    }
+}
+
+/// One resident of the "Can pose me" list, and what was pressed there.
+fn given_row(ui: &mut egui::Ui, p: &Palette, world: &World, entry: &Entry, now: i64) -> Option<Request> {
+    use aurora_i18n::{text, tr};
+    let name = shown_name(world, entry.id, &entry.name);
+    let lasts = entry
+        .since
+        .map_or_else(|| text("poser-given-region").to_string(), |at| since(at, now));
+    let state = match entry.standing {
+        Standing::Here | Standing::Near | Standing::Far => None,
+        Standing::Away => Some(text("poser-given-away")),
+        Standing::Stopping => Some(text("poser-given-stopping")),
+        Standing::NoAnswer { .. } => Some(text("poser-given-no-answer")),
+    };
+    let detail = match state {
+        Some(state) if lasts.is_empty() => state.to_string(),
+        Some(state) => format!("{state} · {lasts}"),
+        None => lasts,
+    };
+    let meters = CHAT_RANGE as i32;
+    // Stop, with its tooltip, unless they are away
+    let stop = match entry.standing {
+        Standing::Here => Some((tr!("poser-given-stop", name = name.clone()).to_string(), true)),
+        Standing::Near | Standing::NoAnswer { near: true } => {
+            Some((tr!("poser-given-stop-near", name = name.clone(), meters = meters).to_string(), true))
+        }
+        Standing::Far | Standing::NoAnswer { near: false } => {
+            Some((tr!("poser-given-far", name = name.clone(), meters = meters).to_string(), false))
+        }
+        Standing::Stopping => Some((text("poser-given-stopping").to_string(), false)),
+        Standing::Away => None,
+    };
+    // off the list alone, when nobody hears our Stop
+    let forget = match entry.standing {
+        Standing::Away => Some(tr!("poser-given-forget-away", name = name.clone()).to_string()),
+        Standing::NoAnswer { .. } => Some(tr!("poser-given-forget", name = name.clone()).to_string()),
+        _ => None,
+    };
+    let mut buttons = Vec::new();
+    let mut requests = Vec::new();
+    if let Some((tip, enabled)) = stop {
+        buttons.push(RowButton {
+            icon: "player-stop-filled",
+            label: Some(text("poser-stop-short")),
+            tip,
+            enabled,
+        });
+        requests.push(Request::StopGiven(entry.id));
+    }
+    if let Some(tip) = forget {
+        buttons.push(RowButton::remove(tip));
+        requests.push(Request::ForgetGiven(entry.id));
+    }
+    let pressed = permission_row(ui, p, entry.id, &name, &detail, &buttons)?;
+    Some(requests.swap_remove(pressed))
+}
+
+/// A button at the right end of a permission's row.
+struct RowButton {
+    icon: &'static str,
+    /// Written under the icon, as the consent button's; None: the icon alone.
+    label: Option<&'static str>,
+    tip: String,
+    enabled: bool,
+}
+impl RowButton {
+    fn remove(tip: String) -> Self {
+        Self {
+            icon: "trash-filled",
+            label: None,
+            tip,
+            enabled: true,
+        }
+    }
+    fn size(&self) -> egui::Vec2 {
+        if self.label.is_some() { CONSENT } else { egui::Vec2::splat(24.0) }
+    }
+}
+
+/// One resident of a list of permissions: their name over `detail`, and at
+/// the right end the buttons; the one pressed.
+fn permission_row(ui: &mut egui::Ui, p: &Palette, id: Uuid, name: &str, detail: &str, buttons: &[RowButton]) -> Option<usize> {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), ROW_H));
+    ui.add_space(ROW_GAP - ui.spacing().item_spacing.y);
+    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.field);
+    // from the right end: the labelled one sits as the consent button does
+    let mut pressed = None;
+    let mut right = rect.right() + 4.0;
+    for (i, b) in buttons.iter().enumerate().rev() {
+        let size = b.size();
+        right -= if b.label.is_some() || i + 1 < buttons.len() { 8.0 } else { 12.0 };
+        let at = egui::Rect::from_center_size(egui::pos2(right - size.x * 0.5, rect.center().y), size);
+        right = at.left();
+        let clicked = if let Some(label) = b.label {
+            let sense = if b.enabled { Sense::click() } else { Sense::hover() };
+            let response = ui.interact(at, ui.scope_id().with(("poser-permission", id, i)), sense);
+            widgets::paint_tile_button(ui, p, at, b.icon, label, false, b.enabled, response.hovered());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, b.enabled, label));
+            response.on_hover_text(b.tip.as_str()).clicked()
+        } else {
+            // (a child of its own: a scope would bring the next row back
+            // under it)
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("poser-permission", id, i)));
+            widgets::icon_button_sized(&mut child, p, b.icon, &b.tip, b.enabled, size.x)
+        };
+        if clicked {
+            pressed = Some(i);
+        }
+    }
+    let left = rect.left() + 10.0;
+    let width = (right - 8.0 - left).max(0.0);
+    let title = egui::FontId::new(13.0, crate::ui::fonts::semibold(ui.ctx()));
+    widgets::paint_elided(ui, name, egui::pos2(left, rect.center().y - 8.0), width, title, p.ink);
+    if !detail.is_empty() {
+        let small = egui::FontId::proportional(11.0);
+        widgets::paint_elided(ui, detail, egui::pos2(left, rect.center().y + 9.0), width, small, p.muted);
+    }
+    pressed
 }
 
 /// The subject menu's width: a People row's.
 pub(super) const MENU_W: f32 = 270.0;
 /// A row's height and the gap between two, as Near you's rich rows.
-const ROW_H: f32 = 42.0;
+pub(super) const ROW_H: f32 = 42.0;
 const ROW_GAP: f32 = 3.0;
 /// The consent button: square-ish, over both lines of the row.
 const CONSENT: egui::Vec2 = egui::vec2(58.0, 34.0);
