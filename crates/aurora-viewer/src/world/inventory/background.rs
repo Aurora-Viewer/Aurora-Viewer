@@ -173,6 +173,43 @@ pub struct BackgroundFetch {
     split: HashSet<Uuid>,
 }
 
+/// The walk leaves Marketplace Listings to its window. Identify the unknown
+/// subset without subtracting it from either diagnostic's original total.
+/// Follow only confirmed edges, even through already loaded listing folders.
+fn listings_detail(inv: &Inventory, unread: usize) -> String {
+    if unread == 0 {
+        return String::new();
+    }
+    let Some(root) = inv.folders.get(&inv.root) else {
+        return String::new();
+    };
+    let mut stack = Vec::new();
+    for id in &root.children {
+        if let Some(f) = inv.folders.get(id)
+            && f.info.type_default == MARKETPLACE_LISTINGS
+        {
+            stack.push((inv.root, *id));
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    while let Some((parent, id)) = stack.pop() {
+        let Some(f) = inv.folders.get(&id) else { continue };
+        if f.library || f.info.parent != parent || id == inv.root || !seen.insert(id) {
+            continue;
+        }
+        if f.state == FetchState::Unknown && !inv.too_big.contains(&id) {
+            count += 1;
+        }
+        stack.extend(f.children.iter().map(|&child| (id, child)));
+    }
+    if count == 0 {
+        String::new()
+    } else {
+        format!(" [not read yet in Marketplace Listings: {count}]")
+    }
+}
+
 impl BackgroundFetch {
     /// LLInventoryModelBackgroundFetch::start(): the root alone first (it
     /// can be huge and its system folders are asked for on their own), the
@@ -394,11 +431,12 @@ impl BackgroundFetch {
         {
             let unfetched = inv.folders.values().filter(|f| f.state != FetchState::Fetched).count();
             log::info!(
-                "inventory background fetch: {} folders and {} items in {:.1} s ({requests} requests, {unfetched} folders left, {} over the server's limit)",
+                "inventory background fetch: {} folders and {} items in {:.1} s ({requests} requests, {unfetched} folders left, {} over the server's limit){}",
                 inv.folders.len() - unfetched,
                 inv.items.len(),
                 since.elapsed().as_secs_f32(),
-                inv.too_big.len()
+                inv.too_big.len(),
+                listings_detail(inv, unfetched),
             );
         }
         out
@@ -567,7 +605,7 @@ impl BackgroundFetch {
         };
         format!(
             "Inventory loading\n\
-             folders: {} known, {} read, {} reading, {} failed, {} not read yet, {} over the server's limit\n\
+             folders: {} known, {} read, {} reading, {} failed, {} not read yet, {} over the server's limit{}\n\
              items: {} known, {} links' originals unreadable, {} confirmed gone\n\
              lost items: {lost_items}\n\
              walk: {}, {} reads in flight (oldest {}), {} queued, {} waiting for a retry (next in {}), {} more asked by the user\n\
@@ -579,6 +617,7 @@ impl BackgroundFetch {
             counts[2],
             counts[3],
             inv.too_big.len(),
+            listings_detail(inv, counts[3]),
             inv.items.len(),
             inv.unreadable_items(),
             inv.missing_items.len(),
