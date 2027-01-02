@@ -78,6 +78,10 @@ impl App {
         let settings = self.settings.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
+        let has_history_key = plan
+            .parts
+            .iter()
+            .any(|p| matches!(p, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey)));
         let spawned = std::thread::Builder::new().name("aurora-uninstall".into()).spawn(move || {
             let mut system = uninstall::system::for_run();
             log::info!(
@@ -85,7 +89,52 @@ impl App {
                 plan.parts.len(),
                 if system.dry_run() { " (dry run)" } else { "" }
             );
-            let (steps, blender) = uninstall::run(&plan, system.as_mut());
+            let (steps, blender) = if has_history_key && !system.dry_run() {
+                // Drain off-frame, then block recreation before key deletion.
+                // Remember the state before this run: an earlier successful
+                // removal left writes disabled, and a failed retry must
+                // preserve that instead of re-enabling recreation.
+                let was_disabled = crate::ui::scripts::history_writes_disabled();
+                crate::ui::scripts::disable_history_writes();
+                let drained = crate::ui::scripts::flush_history_storage(std::time::Duration::from_secs(5));
+                if !drained {
+                    if !was_disabled {
+                        crate::ui::scripts::enable_history_writes();
+                    }
+                    log::warn!("removal from this computer: history writes did not drain; key not deleted");
+                    let (key_parts, rest): (Vec<_>, Vec<_>) = plan
+                        .parts
+                        .into_iter()
+                        .partition(|p| matches!(p, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey)));
+                    let (mut steps, blender) = uninstall::run(&uninstall::Plan { parts: rest }, system.as_mut());
+                    for part in key_parts {
+                        steps.push((
+                            part,
+                            uninstall::Done::Failed(aurora_i18n::tr!("uninstall-script-history-drain-timeout").into()),
+                        ));
+                    }
+                    (steps, blender)
+                } else {
+                    let result = uninstall::run(&plan, system.as_mut());
+                    // The queue drained and writes were disabled so the
+                    // key deletion could not race recreation; if that
+                    // deletion then failed, the key is still there and
+                    // the viewer keeps running — restore writes instead
+                    // of failing every later append until restart. A
+                    // removed or absent key stays disabled.
+                    if !was_disabled
+                        && result.0.iter().any(|(part, done)| {
+                            matches!(part, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey))
+                                && matches!(done, uninstall::Done::Failed(_))
+                        })
+                    {
+                        crate::ui::scripts::enable_history_writes();
+                    }
+                    result
+                }
+            } else {
+                uninstall::run(&plan, system.as_mut())
+            };
             let (remaining, kept) = uninstall::left(&settings, &blender);
             let _ = tx.send(Report {
                 steps,
