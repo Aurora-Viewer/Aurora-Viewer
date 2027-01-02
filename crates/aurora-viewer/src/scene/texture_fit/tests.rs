@@ -224,6 +224,38 @@ fn a_size_noted_between_two_passes_has_the_level_that_the_memory_leaves() {
     assert!(bytes < TextureStreamer::bytes_needed(e));
 }
 
+/// A particle's texture is asked for ahead while no camera sees it
+/// (`note_usage_unseen`): the memory must not take that for its size on
+/// screen, or turning round for a second would blur it.
+#[test]
+fn a_particle_out_of_view_keeps_its_texture_as_long_as_a_face_does() {
+    let levels = |note: fn(&mut TextureStreamer, &Uuid)| {
+        let mut s = crowded();
+        read(&mut s, Instant::now(), 100 * MB);
+        s.recompute_wants();
+        let largest = id(64);
+        let mut levels = vec![s.entries[&largest].want];
+        for _ in 0..3 {
+            for n in 1..64 {
+                s.note_scenery_usage(&id(n), 50.0 * 1.06f32.powi(n as i32));
+            }
+            note(&mut s, &largest);
+            s.recompute_wants();
+            levels.push(s.entries[&largest].want);
+        }
+        levels
+    };
+    let face = levels(|s, id| s.note_usage_away(id, 2000.0));
+    let particle = levels(|s, id| {
+        s.note_usage_unseen(id, 128.0);
+        s.note_usage_away(id, 2000.0);
+    });
+    let shown_small = levels(|s, id| s.note_usage(id, 128.0));
+    assert_eq!(particle, face);
+    assert_eq!(particle[0], 0);
+    assert!(particle[3] < shown_small[3], "{particle:?}, {shown_small:?} when it shows small");
+}
+
 #[test]
 fn nothing_is_lowered_before_its_room_is_needed() {
     let mut s = crowded();

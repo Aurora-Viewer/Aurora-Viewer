@@ -287,7 +287,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_RENDER_SCALE=50..100` | World resolution percentage; turns "Match the display" off for the launch |
 | `AURORA_TEXTURE_BUDGET_MB=256..32768` | Manual texture memory budget for this launch |
 | `AURORA_MAX_TEXTURE_RES=512\|1024\|2048` | Overrides "Maximum texture resolution" (Graphics › Distance and detail) |
-| `AURORA_DEMO_TEXTURE_RES=1` | Boards with 2048 px streamed textures, tinted by the resolution shown |
+| `AURORA_DEMO_TEXTURE_RES=1\|particles[,<n>]` | Boards, or particles, with 2048 px streamed textures, tinted by the resolution shown |
 | `AURORA_TEST_GIFT_LIGHT=1` | F8 plays the light of a gift around our avatar, F9 a gift of ours to the nearest avatar in view; on the grid too, nothing is sent |
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
 | `AURORA_LOG_NAME=<name>` | Name of the log file |
@@ -574,9 +574,17 @@ resolution the GPU shows. Walk up to the large board until it fills most of
 the view (or `AURORA_DEMO_POS="146,138"`): green under 2048, amber within a
 second of choosing 1024, red under 512, and green again when 2048 comes
 back. The smaller boards, further away on screen, stay amber or red
-whatever the setting. With the textures of a cache instead,
-`AURORA_DEMO_STREAM=60,60,j2k=<folder>,size=4` (2048 px files) shows the
-same on real pictures, softer under 512.
+whatever the setting. `AURORA_DEMO_TEXTURE_RES=particles` shows the same
+pictures on three still particles (4, 2 and 0.25 m wide) instead: from
+`AURORA_DEMO_POS="151,138"` the large one fills a 1600x900 window in amber
+(red from `146,138`, where it covers about 500 pixels); blue-grey is a
+particle's texture loaded for 128 pixels whatever its size on screen.
+`particles,<n>` adds n fountains (about 125 particles
+each) sharing eight more textures: with `AURORA_PROFILE=1`, `p_part_list` is
+the time spent on the particles' list and `texture_mb` what all the textures
+take (compare with the same launch without the fountains). With the textures
+of a cache instead, `AURORA_DEMO_STREAM=60,60,j2k=<folder>,size=4` (2048 px
+files) shows the same on real pictures, softer under 512.
 
 To check **Adaptive texture loading** (Graphics › Quality › Distance and
 detail), use separate demo profiles on a cold cache with the same

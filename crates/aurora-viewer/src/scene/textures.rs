@@ -2015,7 +2015,7 @@ pub struct DemoSource {
 
 /// Discard level of a texture of `full` pixels (its largest side) to cover
 /// `px` pixels on screen, among the `levels` its file holds.
-fn discard_for(full: f32, px: f32, levels: Option<u8>) -> u8 {
+pub(super) fn discard_for(full: f32, px: f32, levels: Option<u8>) -> u8 {
     let d = (full / px.max(8.0)).log2().floor().clamp(0.0, 5.0) as u8;
     levels.map_or(d, |l| d.min(l.min(5)))
 }
@@ -4919,17 +4919,29 @@ impl TextureStreamer {
 
     #[inline]
     fn note_visible_usage(&mut self, id: &Uuid, px: f32, user: u8) {
-        self.note_ranked_usage(id, px, 0.0, user);
+        self.note_ranked_usage(id, px, 0.0, user, true);
     }
 
-    /// `waited`: the pixels of `Entry::waited_px`.
+    /// Like `note_usage` for something that no camera sees yet: loaded at
+    /// `px` for when it comes into view. The memory does not take it for
+    /// what shows, so one that was in view fades as an object's does, with
+    /// `note_usage_away`, instead of falling to `px` at once.
     #[inline]
-    fn note_ranked_usage(&mut self, id: &Uuid, px: f32, waited: f32, user: u8) {
+    pub fn note_usage_unseen(&mut self, id: &Uuid, px: f32) {
+        self.note_ranked_usage(id, px, 0.0, TextureUsers::SCENE, false);
+    }
+
+    /// `waited`: the pixels of `Entry::waited_px`. `in_view`: something shows
+    /// it over `px` pixels now.
+    #[inline]
+    fn note_ranked_usage(&mut self, id: &Uuid, px: f32, waited: f32, user: u8, in_view: bool) {
         let at_once = self.follow_growth && self.follows();
         let Some(e) = self.entries.get_mut(id) else { return };
         let first = e.users.current == 0;
         e.users.current |= user;
-        e.sight.tell(px);
+        if in_view {
+            e.sight.tell(px);
+        }
         let shared = user != TextureUsers::REMOTE && e.users.waiting.take().is_some();
         if first && user == TextureUsers::REMOTE && self.scene_priority && e.users.waiting.is_none() {
             e.update_priority(true, Instant::now());
@@ -5003,7 +5015,8 @@ impl TextureStreamer {
     /// the `rank` pixels that the avatar covers, its level that of the `px`
     /// that it will cover itself once it shows.
     pub fn note_usage_waited(&mut self, id: &Uuid, px: f32, rank: f32, remote: bool) {
-        self.note_ranked_usage(id, px, rank, if remote { TextureUsers::REMOTE } else { TextureUsers::SCENE });
+        let user = if remote { TextureUsers::REMOTE } else { TextureUsers::SCENE };
+        self.note_ranked_usage(id, px, rank, user, true);
     }
 
     /// Like `note_usage`, beyond the maximum resolution: what the Legacy

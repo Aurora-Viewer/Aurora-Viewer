@@ -12,6 +12,12 @@
 //! green under 2048, amber under 1024, red under 512. The two others show
 //! it whole, smaller on screen: the GPU draws a coarser level there
 //! whatever the setting, as the Legacy Viewer would.
+//! `particles[,<n>]`: the same pictures on particles instead of boards, each
+//! still and as steady as a sign: 4 m and 2 m cards, and a small one that
+//! has no use for the finest level. A particle's texture was loaded for 128
+//! pixels however large it stood on screen: every card was blue-grey. `n`
+//! adds fountains around the plaza, about 125 particles each, that share
+//! eight more textures (a particle-heavy scene, for the profile).
 //! Not with AURORA_DEMO_STREAM, which has its own demo source.
 
 use super::{HANDLE, floor_at, prim, shape, te};
@@ -37,8 +43,17 @@ const SIDE: u32 = 2048;
 /// even in a small window (the sizing counts the repeats, as the Legacy
 /// Viewer's).
 const BOARDS: [(f32, f32, f32, f32); 3] = [(8.0, 150.0, 138.0, 0.25), (4.0, 150.0, 131.0, 1.0), (2.0, 150.0, 127.5, 1.0)];
+/// Width of the cards of `particles`, where the boards stand.
+const CARDS: [f32; 3] = [4.0, 2.0, 0.25];
+/// Textures the fountains of `particles` share, after the cards'.
+const FOUNTAIN_TEXTURES: usize = 8;
 /// The boards arrive once the loading screen is gone.
 const ARRIVE_FRAME: u64 = 300;
+/// The emitters of `particles` come this many frames after their textures.
+/// The streamer takes a texture of unknown size for one of 512 pixels: noted
+/// before its first level, a particle's 128 pixels loaded two levels too
+/// fine, which the header of a real file never lets happen.
+const EMITTERS_AFTER: u64 = 30;
 /// The level the scenario shows first, as a texture's first bytes (64 px).
 const FIRST_LEVEL: u8 = 5;
 
@@ -48,7 +63,7 @@ fn texture(i: u32) -> Uuid {
 
 fn texture_index(id: &Uuid) -> Option<u32> {
     let n = id.as_u128();
-    (n & !0xFF == TEXTURES && ((n & 0xFF) as usize) < BOARDS.len()).then_some(n as u32 & 0xFF)
+    (n & !0xFF == TEXTURES && ((n & 0xFF) as usize) < BOARDS.len() + FOUNTAIN_TEXTURES).then_some(n as u32 & 0xFF)
 }
 
 /// The tint of a level of `side` pixels.
@@ -96,13 +111,86 @@ fn source() -> DemoSource {
     }
 }
 
+/// A card `width` metres wide showing a texture: one particle at a time on
+/// its emitter, renewed before it goes.
+fn card_particles(width: f32, image: Uuid) -> Vec<u8> {
+    use aurora_prim::particles::*;
+    let ufix16 = |v: f32| ((v * 256.0) as u16).to_le_bytes();
+    let mut out = super::fountain_particles();
+    out[4..8].copy_from_slice(&0u32.to_le_bytes()); // source flags
+    out[8] = LL_PART_SRC_PATTERN_DROP;
+    out[15..17].copy_from_slice(&ufix16(0.5)); // burst rate
+    out[23] = 1; // particles per burst
+    out[30..36].copy_from_slice(&[0, 128, 0, 128, 0, 128]); // no acceleration
+    out[36..52].copy_from_slice(image.as_bytes());
+    let part = PS_SYS_DATA_BLOCK_SIZE;
+    let flags = LL_PART_FOLLOW_SRC_MASK | LL_PART_EMISSIVE_MASK;
+    out[part..part + 4].copy_from_slice(&flags.to_le_bytes());
+    out[part + 4..part + 6].copy_from_slice(&ufix16(1.0)); // max age
+    out[part + 6..part + 14].copy_from_slice(&[255; 8]);
+    out[part + 14..part + 18].copy_from_slice(&[(width * 32.0) as u8; 4]);
+    out
+}
+
+/// The emitters of `particles`: the cards, then `fountains` around the plaza.
+fn emitters(fountains: u32) -> Vec<aurora_net::objects::ObjectUpdate> {
+    let cards = CARDS.iter().zip(&BOARDS).enumerate().map(|(i, (&width, &(_, x, y, _)))| {
+        let height = CARDS[0] * 0.5 + 0.2;
+        (Vec3::new(x, y, floor_at(x, y) + height), card_particles(width, texture(i as u32)))
+    });
+    let ring = (0..fountains).map(|i| {
+        let turn = i as f32 / fountains as f32 * std::f32::consts::TAU;
+        let (x, y) = (136.0 + 14.0 * turn.cos(), 128.0 + 14.0 * turn.sin());
+        let mut particles = super::fountain_particles();
+        let image = texture(BOARDS.len() as u32 + i % FOUNTAIN_TEXTURES as u32);
+        particles[36..52].copy_from_slice(image.as_bytes());
+        (Vec3::new(x, y, floor_at(x, y) + 0.6), particles)
+    });
+    cards
+        .chain(ring)
+        .enumerate()
+        .map(|(i, (at, particles))| {
+            let mut emitter = prim(
+                FIRST_LOCAL_ID + i as u32,
+                at,
+                Quat::IDENTITY,
+                Vec3::splat(0.05),
+                shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+                te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            );
+            emitter.particles = aurora_net::objects::ParticleUpdate::Set(particles);
+            emitter
+        })
+        .collect()
+}
+
 pub struct TextureResDemo {
     sent: bool,
+    emitted: bool,
+    /// `particles`: cards instead of boards, and this many fountains.
+    particles: Option<u32>,
+}
+
+/// The variable's value: None for the boards, else the number of fountains
+/// beside the cards.
+fn parse(value: &str) -> Option<Option<u32>> {
+    match value.trim().split_once(',').unwrap_or((value.trim(), "0")) {
+        ("1", _) => Some(None),
+        ("particles", n) => n.trim().parse().ok().map(|n: u32| Some(n.min(500))),
+        _ => None,
+    }
 }
 
 impl TextureResDemo {
     pub fn from_env() -> Option<Self> {
-        (std::env::var("AURORA_DEMO_TEXTURE_RES").ok()?.trim() == "1").then_some(TextureResDemo { sent: false })
+        let particles = parse(&std::env::var("AURORA_DEMO_TEXTURE_RES").ok()?)?;
+        Some(TextureResDemo {
+            sent: false,
+            emitted: false,
+            particles,
+        })
     }
 
     pub fn tick(
@@ -113,6 +201,20 @@ impl TextureResDemo {
         renderer: &mut Renderer,
         jobs: &Jobs,
     ) {
+        if let Some(fountains) = self.particles
+            && !self.emitted
+            && frame >= ARRIVE_FRAME + EMITTERS_AFTER
+        {
+            self.emitted = true;
+            world.apply(NetEvent::ObjectUpdates {
+                handle: HANDLE,
+                objects: emitters(fountains),
+            });
+            log::info!(
+                "demo texture resolution: three particle cards and {fountains} fountains with 2048 px textures, maximum resolution {} px",
+                textures.max_resolution()
+            );
+        }
         if self.sent || frame < ARRIVE_FRAME {
             return;
         }
@@ -122,11 +224,12 @@ impl TextureResDemo {
         // their first pixels as a download would; the streamer then asks
         // for the level their size on screen and the maximum resolution
         // allow
-        for i in 0..BOARDS.len() as u32 {
+        let count = BOARDS.len() as u32 + self.particles.filter(|n| *n > 0).map_or(0, |_| FOUNTAIN_TEXTURES as u32);
+        for i in 0..count {
             let _ = textures.acquire(renderer, texture(i), TexSource::Asset);
         }
         let pool = textures.staging.clone();
-        jobs.spawn_many((0..BOARDS.len() as u32).collect(), move |i| {
+        jobs.spawn_many((0..count).collect(), move |i| {
             texture_result(
                 texture(i),
                 FIRST_LEVEL,
@@ -136,6 +239,9 @@ impl TextureResDemo {
                 pool.as_deref(),
             )
         });
+        if self.particles.is_some() {
+            return;
+        }
         let objects = BOARDS
             .iter()
             .enumerate()
@@ -190,11 +296,20 @@ mod tests {
     }
 
     #[test]
+    fn the_variable_chooses_boards_or_particles() {
+        assert_eq!(parse("1"), Some(None));
+        assert_eq!(parse("particles"), Some(Some(0)));
+        assert_eq!(parse("particles,96"), Some(Some(96)));
+        assert_eq!((parse("0"), parse("particles,x")), (None, None));
+    }
+
+    #[test]
     fn only_the_boards_textures_are_the_scenarios() {
-        for i in 0..BOARDS.len() as u32 {
+        let count = (BOARDS.len() + FOUNTAIN_TEXTURES) as u32;
+        for i in 0..count {
             assert_eq!(texture_index(&texture(i)), Some(i));
         }
-        assert_eq!(texture_index(&texture(BOARDS.len() as u32)), None);
+        assert_eq!(texture_index(&texture(count)), None);
         assert_eq!(texture_index(&Uuid::from_u128(7)), None);
     }
 }
