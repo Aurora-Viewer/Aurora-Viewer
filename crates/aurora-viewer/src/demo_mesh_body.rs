@@ -533,7 +533,7 @@ mod tests {
         let own = LOCAL..=LOCAL + (CREASE_LAMPS.len() + SLATS) as u32;
         // (the backpack worn again takes the next ids from its root's + 100 up, with no end)
         assert!(*own.end() < super::super::worn::ROOT, "below the ids a backpack worn again takes");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::test_paths::package_dir().join("src");
         let mut named = Vec::new();
         for entry in std::fs::read_dir(&src).expect("the crate's sources") {
             let path = entry.expect("a source file").path();

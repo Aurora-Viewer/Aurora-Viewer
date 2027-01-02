@@ -904,9 +904,9 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
         }
     }
     let mut files = Vec::new();
-    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let source = crate::test_paths::package_dir().join("src");
+    sources(&source, &mut files);
     // neither these tests nor the list itself: a folder is known by its writer
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let ours = [source.join("uninstall/tests.rs"), source.join("uninstall.rs")];
     let mut written = std::collections::BTreeSet::new();
     for file in files.iter().filter(|f| !ours.contains(f)) {

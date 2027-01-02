@@ -853,7 +853,7 @@ mod tests {
     /// `CachedPipelines`.
     #[test]
     fn every_pipeline_goes_through_the_cache() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::test_paths::package_dir().join("src");
         let mut stack = vec![src];
         let mut found = Vec::new();
         while let Some(dir) = stack.pop() {

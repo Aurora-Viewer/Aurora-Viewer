@@ -2,6 +2,9 @@
 //! real repositories: the Git commands of another worktree must change none
 //! of the declared files, a commit or a tag of this checkout must change one.
 
+#[path = "../../test_paths.rs"]
+mod test_paths;
+
 #[path = "../git_watch.rs"]
 mod git_watch;
 
@@ -90,7 +93,7 @@ fn a_missing_path_is_never_declared() {
 #[test]
 fn this_checkout_declares_only_paths_that_exist() {
     // Empty in a source archive without Git.
-    for path in git_watch::watch_list(Path::new(env!("CARGO_MANIFEST_DIR"))) {
+    for path in git_watch::watch_list(&test_paths::package_dir()) {
         assert!(path.exists(), "{}", path.display());
     }
 }

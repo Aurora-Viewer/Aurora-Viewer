@@ -158,8 +158,10 @@ mod tests {
     /// short ones after it, up to the next `;`.
     #[test]
     fn the_ported_code_credits_name_files_that_exist() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let table = NOTICE
+        let crates = crate::test_paths::package_dir().join("..");
+        // the table of the checkout whose files are looked for, not the one built in
+        let notice = std::fs::read_to_string(crates.join("../NOTICE.md")).expect("NOTICE.md at the repository root");
+        let table = notice
             .split("## Authors of the ported code")
             .nth(1)
             .and_then(|s| s.split("\n## ").next())
@@ -196,7 +198,7 @@ mod tests {
         // split, so that this file does not match itself
         let signs = [concat!("ind", "ra/"), concat!("originally ", "LGPL")];
         let notice = concat!("// Original copyright ", "notices of the code");
-        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")];
+        let mut folders = vec![crate::test_paths::package_dir().join("..")];
         let (mut checked, mut bare) = (0, Vec::new());
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).expect("the crates folder is readable") {
@@ -550,8 +552,9 @@ mod tests {
     ///   or on one indented by less than four spaces, or made of [`WORDS`].
     #[test]
     fn everyone_a_files_notices_name_has_a_row_with_that_file() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let credited = credited_files(NOTICE);
+        let crates = crate::test_paths::package_dir().join("..");
+        let notice = std::fs::read_to_string(crates.join("../NOTICE.md")).expect("NOTICE.md at the repository root");
+        let credited = credited_files(&notice);
         let mut folders = vec![crates.clone()];
         let (mut names, mut missing, mut unknown) = (0, Vec::new(), Vec::new());
         while let Some(folder) = folders.pop() {

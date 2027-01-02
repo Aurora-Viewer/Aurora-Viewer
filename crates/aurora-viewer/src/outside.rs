@@ -2581,7 +2581,7 @@ mod tests {
     #[test]
     fn frames_and_passes_are_counted_by_the_viewers_own_window() {
         let mut files = Vec::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        sources(&crate::test_paths::package_dir().join("src"), &mut files);
         assert!(files.len() > 100, "the sources were found");
         let own = [concat!(".cumulative_frame", "_nr()"), concat!(".cumulative_pass", "_nr()")];
         let mut found = Vec::new();

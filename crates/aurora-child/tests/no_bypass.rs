@@ -13,6 +13,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "../../test_paths.rs"]
+mod test_paths;
+
 /// The calls of the standard library that start a program, and what gives
 /// one a file of the viewer's own.
 const FORBIDDEN: &[&str] = &[
@@ -133,7 +136,7 @@ fn found(source: &str) -> Vec<(usize, &'static str)> {
 
 #[test]
 fn every_program_is_started_through_this_crate() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = test_paths::package_dir().join("..");
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&crates).expect("crates folder").flatten() {
         if !OUTSIDE.iter().any(|name| entry.file_name() == *name) {

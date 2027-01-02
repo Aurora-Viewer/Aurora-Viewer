@@ -139,7 +139,7 @@ mod tests {
             }
         }
 
-        visit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+        visit(&crate::test_paths::package_dir().join("src"));
         // pick.rs shares a buffer factory between readback and non-readback
         // buffers, so it selects the rounded size from the usage flags.
         let pick = include_str!("pick.rs");

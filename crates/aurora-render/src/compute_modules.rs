@@ -105,7 +105,6 @@ fn compute_only(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn only_metal_leaves_the_loops_counter_out() {
@@ -226,7 +225,7 @@ mod tests {
     /// (A source put together by a function is not seen here.)
     #[test]
     fn a_compute_shader_file_goes_through_create_compute_module() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::test_paths::package_dir().join("src");
         let mut stack = vec![src.clone()];
         let mut found = Vec::new();
         while let Some(dir) = stack.pop() {
@@ -1057,7 +1056,7 @@ mod tests {
     /// in WGSL inside the Rust sources (a `for (var …` or `for (; …`).
     #[test]
     fn every_loop_of_the_shaders_ends() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::test_paths::package_dir().join("src");
         let mut stack = vec![src.clone()];
         let mut unknown = Vec::new();
         let mut listed = vec![0usize; ENDING.len()];

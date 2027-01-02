@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn each_account_keeps_its_own_session_on_disk_across_a_restart() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let dir = crate::test_paths::package_dir()
             .join("../../target/unit-test-user-data")
             .join(format!("login-wait-{}", uuid::Uuid::new_v4()));
         let path = dir.join(FILE);

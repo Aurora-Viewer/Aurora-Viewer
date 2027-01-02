@@ -8,6 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "../../test_paths.rs"]
+mod test_paths;
+
 /// What builds a client or a socket around the rule, or asks the system
 /// resolver for a name (which tells the network what is visited).
 const FORBIDDEN: &[&str] = &[
@@ -200,7 +203,7 @@ fn reviewed(raw: &[&str], n: usize) -> bool {
 
 #[test]
 fn production_code_follows_the_proxy_rule() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = test_paths::package_dir().join("..");
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&crates).expect("crates folder").flatten() {
         // the build gate is a compiler wrapper, not a part of the viewer;

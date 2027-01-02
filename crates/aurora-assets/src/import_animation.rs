@@ -767,7 +767,7 @@ mod tests {
         }
     }
     fn avatar_skeleton() -> Skeleton {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../aurora-viewer/assets/character/avatar_skeleton.xml");
+        let path = crate::test_paths::package_dir().join("../aurora-viewer/assets/character/avatar_skeleton.xml");
         Skeleton::parse(&std::fs::read(path).expect("avatar skeleton")).expect("skeleton")
     }
 

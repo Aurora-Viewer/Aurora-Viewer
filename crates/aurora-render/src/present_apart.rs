@@ -145,7 +145,7 @@ mod tests {
     /// A window that shows its pictures by itself would meet the orders.
     #[test]
     fn every_window_shows_its_pictures_here() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::test_paths::package_dir().join("src");
         let (mut left, mut shown) = (vec![src], 0);
         while let Some(path) = left.pop() {
             if path.is_dir() {

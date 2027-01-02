@@ -156,6 +156,11 @@ mod stream_title;
 mod sys_probe;
 mod system_info;
 mod system_notify;
+#[cfg(test)]
+#[path = "../../test_paths.rs"]
+mod test_paths;
+#[cfg(test)]
+mod test_paths_guard;
 mod text_validation;
 mod theme;
 mod tolerant;

@@ -1448,7 +1448,7 @@ mod tests {
     fn root_skin_overrides_load_without_touching_the_wearers_skeleton() {
         let mut w = fixture();
         let lib = w.avatar_lib.clone();
-        let cache = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let cache = crate::test_paths::package_dir()
             .join("../../target/animesh-tests")
             .join(Uuid::new_v4().to_string());
         let mut scene = super::super::Scene::new(cache, lib.clone());

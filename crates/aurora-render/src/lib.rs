@@ -271,6 +271,9 @@ mod sun_shafts;
 mod terrain_tests;
 #[cfg(test)]
 mod test_gpu;
+#[cfg(test)]
+#[path = "../../test_paths.rs"]
+mod test_paths;
 pub mod tex_anim;
 pub mod texture_costs;
 pub mod textures;

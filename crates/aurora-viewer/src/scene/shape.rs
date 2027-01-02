@@ -731,10 +731,10 @@ mod tests {
     use super::*;
 
     fn load() -> (Skeleton, Rig, ShapeParams) {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/");
-        let sk = Skeleton::parse(&std::fs::read(format!("{dir}avatar_skeleton.xml")).unwrap()).unwrap();
+        let dir = crate::test_paths::package_dir().join("assets/character");
+        let sk = Skeleton::parse(&std::fs::read(dir.join("avatar_skeleton.xml")).unwrap()).unwrap();
         let rig = Rig::new(&sk);
-        let p = ShapeParams::parse(&std::fs::read(format!("{dir}avatar_lad.xml")).unwrap(), &sk, &rig);
+        let p = ShapeParams::parse(&std::fs::read(dir.join("avatar_lad.xml")).unwrap(), &sk, &rig);
         (sk, rig, p)
     }
 
