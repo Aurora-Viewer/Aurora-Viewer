@@ -593,13 +593,61 @@ pub fn row_bounds(under: Rect, folded: bool) -> Rect {
     }
 }
 
-fn pill_width(ui: &egui::Ui, fav: &Favorite) -> f32 {
-    let w = ui
-        .painter()
-        .layout_no_wrap(fav.name.clone(), FontId::proportional(12.0), Color32::PLACEHOLDER)
-        .size()
-        .x;
-    5.0 + PILL_THUMB + 6.0 + w.ceil() + 9.0
+fn text_width(ctx: &egui::Context, text: String) -> f32 {
+    ctx.fonts_mut(|f| f.layout_no_wrap(text, FontId::proportional(12.0), Color32::PLACEHOLDER).size().x)
+}
+
+fn pill_width(ctx: &egui::Context, fav: &Favorite) -> f32 {
+    5.0 + PILL_THUMB + 6.0 + text_width(ctx, fav.name.clone()).ceil() + 9.0
+}
+
+/// Width of the content, only the visible pills plus an overflow button if needed.
+#[derive(Debug)]
+struct RowFit {
+    width: f32,
+    fits: usize,
+    more: f32,
+}
+
+fn fit_row(widths: &[f32], max_width: f32, empty_width: f32, more_width: impl Fn(usize) -> f32) -> RowFit {
+    // In addition to the pills, leave the fold button, outer padding and
+    // the same one gap used between all of the row's controls.
+    let base = PAD * 2.0 + SLOT + GAP;
+    let room = (max_width - base).max(0.0);
+    if widths.is_empty() {
+        return RowFit {
+            width: (base + empty_width.min(room)).min(max_width),
+            fits: 0,
+            more: 0.0,
+        };
+    }
+    let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+    if total <= room {
+        return RowFit {
+            width: base + total,
+            fits: widths.len(),
+            more: 0.0,
+        };
+    }
+    let mut used = 0.0;
+    let mut fits = 0;
+    // The full row would not fit. Reserve the overflow button (whose
+    // label changes with the hidden count) while choosing each visible pill.
+    while fits + 1 < widths.len() {
+        let next = used + widths[fits] + if fits > 0 { GAP } else { 0.0 };
+        if next + GAP + more_width(widths.len() - fits - 1) > room {
+            break;
+        }
+        used = next;
+        fits += 1;
+    }
+    let gap = if fits > 0 { GAP } else { 0.0 };
+    let more = more_width(widths.len() - fits).min((room - used - gap).max(0.0));
+    RowFit {
+        width: (base + used + gap + more).min(max_width),
+        fits,
+        more,
+    }
 }
 
 /// The row of favourites under the place island (F2): one pill per
@@ -614,7 +662,22 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
         crate::ui::widgets::popup_vertical(crate::ui::bar_scale::screen(ctx), under, ROW_HEIGHT, super::islands::MARGIN);
     let top = if above { anchor - ROW_HEIGHT } else { anchor };
     let bounds = row_bounds(under, view.folded);
-    let rect = bounds.translate(Vec2::new(0.0, top - bounds.top()));
+    let screen = crate::ui::bar_scale::screen(ctx);
+    // Keep even the overflow/fold controls inside the viewport if the
+    // navigation block was moved to a very narrow right-hand position.
+    let minimum = (PAD * 2.0 + SLOT * 2.0 + GAP + 12.0).min(screen.width());
+    let left = bounds.left().clamp(screen.left(), (screen.right() - minimum).max(screen.left()));
+    let max_width = bounds.width().max(minimum).min((screen.right() - left).max(0.0));
+    let more_w = |n: usize| 6.0 + ICON + 6.0 + text_width(ctx, aurora_i18n::tr!("favorites-more", n = n as i64).to_string()) + 6.0;
+    let widths: Vec<f32> = if view.folded {
+        Vec::new()
+    } else {
+        view.list.iter().map(|f| pill_width(ctx, f)).collect()
+    };
+    let empty_width = 6.0 + 15.0 + 6.0 + text_width(ctx, aurora_i18n::tr!("favorites-row-empty").to_owned()) + 6.0;
+    let fit = fit_row(&widths, max_width, empty_width, more_w);
+    let width = if view.folded { bounds.width().min(max_width) } else { fit.width };
+    let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, ROW_HEIGHT));
     if view.folded {
         // a tab under the place island's left end
         area(ctx, p, "favorites_tab", rect, |ui| {
@@ -660,46 +723,21 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
         }
         let mut x = rect.left() + PAD;
         if view.list.is_empty() {
-            let hint = ui.painter().layout_no_wrap(
-                aurora_i18n::tr!("favorites-row-empty").to_owned(),
-                FontId::proportional(12.0),
-                p.muted_dim,
-            );
             let icon = Rect::from_center_size(Pos2::new(x + 6.0 + 7.5, cy), Vec2::splat(15.0));
             paint_icon(ui, icons, "bookmarks-filled", icon, 15.0, p.muted_dim);
-            crate::ui::widgets::paint_ink_left(ui.painter(), hint, Pos2::new(icon.right() + 6.0, cy), p.muted_dim);
+            let text_x = icon.right() + 6.0;
+            let hint = cut(
+                ui,
+                aurora_i18n::tr!("favorites-row-empty"),
+                FontId::proportional(12.0),
+                p.muted_dim,
+                fold.left() - GAP - text_x - 6.0,
+            );
+            crate::ui::widgets::paint_ink_left(ui.painter(), hint, Pos2::new(text_x, cy), p.muted_dim);
             return;
         }
-        // as many pills as fit before the "more" slot and the fold button
-        let measure = ui.painter().clone();
-        let more_w = |n: usize| {
-            let t = aurora_i18n::tr!("favorites-more", n = n as i64);
-            6.0 + ICON
-                + 6.0
-                + measure
-                    .layout_no_wrap(t.to_string(), FontId::proportional(12.0), Color32::PLACEHOLDER)
-                    .size()
-                    .x
-                + 6.0
-        };
         let end = fold.left() - GAP;
-        let widths: Vec<f32> = view.list.iter().map(|f| pill_width(ui, f)).collect();
-        let total: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-        let fits = if x + total <= end {
-            view.list.len()
-        } else {
-            let mut n = 0;
-            let mut used = 0.0;
-            while n < widths.len() {
-                let next = used + widths[n] + if n > 0 { GAP } else { 0.0 };
-                if x + next + GAP + more_w(view.list.len() - n - 1) > end {
-                    break;
-                }
-                used = next;
-                n += 1;
-            }
-            n
-        };
+        let fits = fit.fits;
         let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
         let mut rects = Vec::with_capacity(fits);
         for (i, fav) in view.list.iter().take(fits).enumerate() {
@@ -745,19 +783,19 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
         }
         if fits < view.list.len() {
             let n = view.list.len() - fits;
-            let more = Rect::from_min_size(Pos2::new(x, cy - PILL_H / 2.0), Vec2::new(more_w(n), PILL_H));
+            let more = Rect::from_min_size(Pos2::new(x, cy - PILL_H / 2.0), Vec2::new(fit.more, PILL_H));
             let resp = ui.interact(more, Id::unique("bars_favorites_more"), Sense::click());
             let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
             slot_face(ui, p, more, resp.hovered() || open, false);
             let ink = slot_ink(p, resp.hovered() || open, true);
             let icon = Rect::from_center_size(Pos2::new(more.left() + 6.0 + ICON / 2.0, cy), Vec2::splat(ICON));
             paint_icon(ui, icons, "chevrons-right", icon, ICON, ink);
-            let t = ui.painter().layout_no_wrap(
-                aurora_i18n::tr!("favorites-more", n = n as i64).to_string(),
-                FontId::proportional(12.0),
-                ink,
-            );
-            crate::ui::widgets::paint_ink_left(ui.painter(), t, Pos2::new(icon.right() + 6.0, cy), ink);
+            let label = aurora_i18n::tr!("favorites-more", n = n as i64).to_string();
+            let text_room = more.right() - icon.right() - 12.0;
+            if text_room > 0.0 {
+                let t = cut(ui, &label, FontId::proportional(12.0), ink, text_room);
+                crate::ui::widgets::paint_ink_left(ui.painter(), t, Pos2::new(icon.right() + 6.0, cy), ink);
+            }
             menu::dropdown_placed(
                 &resp,
                 p,
@@ -765,6 +803,7 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
                 Some((egui::RectAlign::BOTTOM_START, 10.0)),
                 |ui| menu_body(ui, p, icons, view, &mut out),
             );
+            resp.on_hover_text(label);
         }
         let zone = Rect::from_min_max(rect.min, Pos2::new(end, rect.bottom()));
         if let Some(a) = drop_on(ui, p, zone, &rects, false) {
@@ -968,6 +1007,88 @@ mod tests {
         assert_eq!(folded.min, Pos2::new(10.0, 54.0));
         assert_eq!(folded.height(), ROW_HEIGHT);
         assert!(folded.width() < row.width());
+    }
+
+    #[test]
+    fn expanded_row_hugs_its_last_pill_or_overflow_control() {
+        let base = PAD * 2.0 + SLOT + GAP;
+        let more = |_| 40.0;
+        let fit = fit_row(&[80.0, 60.0], 1000.0, 100.0, more);
+        assert_eq!(fit.fits, 2);
+        assert_eq!(fit.width, base + 80.0 + GAP + 60.0);
+        assert_eq!(fit.more, 0.0);
+
+        let fit = fit_row(&[80.0, 60.0, 90.0], base + 155.0, 100.0, more);
+        assert_eq!(fit.fits, 1);
+        assert_eq!(fit.more, 40.0);
+        assert_eq!(fit.width, base + 80.0 + GAP + 40.0);
+
+        let fit = fit_row(&[80.0, 60.0], base + 20.0, 100.0, more);
+        assert_eq!(fit.fits, 0);
+        assert_eq!(fit.more, 20.0);
+        assert_eq!(fit.width, base + 20.0);
+
+        let fit = fit_row(&[], 1000.0, 100.0, more);
+        assert_eq!(fit.width, base + 100.0);
+    }
+
+    #[test]
+    fn fold_button_is_next_to_actual_last_visible_control() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::default();
+        let mut view = View::default();
+        let make = |name: &str| Favorite {
+            item: Uuid::new_v4(),
+            asset: Uuid::nil(),
+            name: name.into(),
+            region: String::new(),
+            rating: "",
+            global: None,
+            slurl: None,
+            thumbnail: None,
+        };
+        view.list = vec![make("Sandbox1"), make("Sandbox2")];
+        let under = Rect::from_min_size(Pos2::new(10.0, 8.0), Vec2::new(1000.0, 38.0));
+        let draw = |view: &View, under: Rect| {
+            let mut r = Rect::NOTHING;
+            for _ in 0..3 {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                        ..Default::default()
+                    },
+                    |_| {
+                        r = row(&ctx, &p, &icons, view, under).0;
+                    },
+                )
+                .textures_delta
+                .clear();
+            }
+            r
+        };
+        let expanded = draw(&view, under);
+        let last = ctx
+            .read_response(Id::unique(("bars_favorites_pill", view.list[1].item)))
+            .unwrap()
+            .rect;
+        let fold = ctx.read_response(Id::unique("bars_favorites_fold")).unwrap().rect;
+        assert!((fold.left() - last.right() - GAP).abs() < 0.5);
+        assert!((expanded.right() - fold.right() - PAD).abs() < 0.5);
+        assert!(expanded.width() < under.width() / 2.0);
+
+        view.list.push(make("More bookmarks"));
+        assert!(draw(&view, under).width() > expanded.width());
+        let narrow = Rect::from_min_size(under.min, Vec2::new(150.0, under.height()));
+        let expanded = draw(&view, narrow);
+        let more = ctx.read_response(Id::unique("bars_favorites_more")).unwrap().rect;
+        let fold = ctx.read_response(Id::unique("bars_favorites_fold")).unwrap().rect;
+        assert!((fold.left() - more.right() - GAP).abs() < 0.5);
+        assert!(expanded.width() <= narrow.width() + 2.0);
+        view.folded = true;
+        assert!(draw(&view, under).width() < expanded.width());
     }
 
     #[test]
