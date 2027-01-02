@@ -1,8 +1,8 @@
-//! Rolling disk cache: textures, meshes, materials, animations, sounds and
-//! environment settings (shared by every region of a grid, keyed by asset id),
-//! per-region object caches, the inventory cache and copied pictures. Another
-//! grid has a store of its own for its assets ([`grid_store`]): the same id
-//! can be another asset there. A background thread
+//! Rolling disk cache: textures, meshes, materials, animations, sounds,
+//! gestures and environment settings (shared by every region of a grid, keyed
+//! by asset id), per-region object caches, the inventory cache and copied
+//! pictures. Another grid has a store of its own for its assets
+//! ([`grid_store`]): the same id can be another asset there. A background thread
 //! keeps the total under the size limit by evicting the least recently used
 //! files. The directories are only walked at startup, when that limit changes or
 //! the bytes written since push the estimate over it, and every 30 minutes (cheap
@@ -25,7 +25,7 @@ pub use packs::{flush as flush_packs, forget_texture, meshes as mesh_pack, textu
 /// Sub-directories managed by the cache. Every folder written through
 /// [`write`] belongs here, or the walks never see it: never trimmed, never
 /// counted.
-pub const DIRS: [&str; 10] = [
+pub const DIRS: [&str; 11] = [
     "tex",
     "mesh",
     "mat",
@@ -35,6 +35,7 @@ pub const DIRS: [&str; 10] = [
     "sound",
     "settings",
     "terrain",
+    "gesture",
     CLIPBOARD_IMAGES,
 ];
 
@@ -46,7 +47,7 @@ pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 /// The folders of [`DIRS`] whose files are named by an asset id alone: each
 /// grid has its own ([`grid_store`]). The others say themselves whose they
 /// are (a region, an agent) or come from no grid.
-const PER_GRID: [&str; 6] = ["tex", "mesh", "mat", "anim", "sound", "settings"];
+const PER_GRID: [&str; 7] = ["tex", "mesh", "mat", "anim", "sound", "settings", "gesture"];
 
 /// Where the stores of the other grids are, inside the store: one folder per
 /// grid, with the folders of [`PER_GRID`].
@@ -1596,6 +1597,29 @@ mod tests {
         cache.clear();
         until(&|| !cache.is_clearing());
         assert!(files.iter().all(|(file, _)| !file.exists()), "cleared on every grid");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #3683: named by an asset id alone, they are in the store of their grid,
+    /// where the walks must look for them.
+    #[test]
+    fn the_gestures_of_another_grid_are_counted() {
+        use crate::settings::GridChoice::{Custom, SecondLife};
+        let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
+        let id = uuid::Uuid::from_u128(7);
+        let stores = [
+            grid_store(&root, &SecondLife, aurora_net::login::SL_MAIN_GRID),
+            grid_store(&root, &Custom, "http://login.example.org/"),
+        ];
+        let files = stores.map(|store| path(&store, "gesture", &id, "gesture"));
+        assert_ne!(files[0], files[1]);
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"1234").unwrap();
+        }
+        let Scan { files: found, sizes, .. } = scan(&root);
+        assert_eq!(found.len(), 2);
+        assert_eq!(sizes[DIRS.iter().position(|d| *d == "gesture").unwrap()], 8);
         let _ = std::fs::remove_dir_all(&root);
     }
 

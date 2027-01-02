@@ -1050,9 +1050,13 @@ pub async fn preview(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid)
 /// (LLViewerAssetStorage over llcorehttp: HttpPolicy::stageAfterCompletion
 /// retries an HttpStatus::isRetryable failure 5 times, 1 s doubling
 /// backoff). A gesture loaded at login gave up at its first timeout or 503
-/// and stayed inactive for the session (#4178).
-pub async fn preview_retried(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, String> {
-    preview_with_retries(http, cap, kind, asset, crate::fetch::RetryPolicy::FIRESTORM, &PREVIEW_GATE).await
+/// and stayed inactive for the session (#4178). A load that is not `urgent`
+/// (nobody waits for it) leaves slots free for the others
+/// ([`BACKGROUND_SLOTS`]).
+pub async fn preview_retried(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid, urgent: bool) -> Result<Vec<u8>, String> {
+    let policy = crate::fetch::RetryPolicy::FIRESTORM;
+    let background = (!urgent).then_some(&BACKGROUND_GATE);
+    preview_with_retries(http, cap, kind, asset, policy, &PREVIEW_GATE, background).await
 }
 
 async fn preview_with_retries(
@@ -1062,10 +1066,18 @@ async fn preview_with_retries(
     asset: Uuid,
     policy: crate::fetch::RetryPolicy,
     gate: &tokio::sync::Semaphore,
+    background: Option<&tokio::sync::Semaphore>,
 ) -> Result<Vec<u8>, String> {
     let mut retry = 0;
     loop {
-        match preview_attempt(http, cap, kind, asset, gate).await {
+        // before the gate's own slot, and let go with it during a retry's wait
+        let background_slot = match background {
+            Some(background) => background.acquire().await.ok(),
+            None => None,
+        };
+        let attempt = preview_attempt(http, cap, kind, asset, gate).await;
+        drop(background_slot);
+        match attempt {
             Ok(bytes) => return Ok(bytes),
             Err(failure) if failure.retryable && retry < policy.retries => {
                 log::debug!(
@@ -1110,6 +1122,13 @@ impl PreviewFailure {
 pub(crate) const PREVIEW_SLOTS: usize = 8;
 
 static PREVIEW_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PREVIEW_SLOTS);
+
+/// Of the [`PREVIEW_SLOTS`], those the loads nobody waits for may take: the
+/// Gestures window reads its whole list, which the reference viewers do not,
+/// and a gesture the resident opens or plays must not wait behind it (#3683).
+const BACKGROUND_SLOTS: usize = PREVIEW_SLOTS - 2;
+
+static BACKGROUND_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(BACKGROUND_SLOTS);
 
 /// One request of [`preview`], under a slot of `gate` ([`PREVIEW_GATE`];
 /// a test passes its own).
@@ -2547,7 +2566,7 @@ mod tests {
         ])
         .await;
         assert_eq!(
-            preview_with_retries(&http, &url, "gesture_id", id(1), FAST, &gate())
+            preview_with_retries(&http, &url, "gesture_id", id(1), FAST, &gate(), None)
                 .await
                 .as_deref(),
             Ok(&b"gesture"[..])
@@ -2555,12 +2574,16 @@ mod tests {
         assert_eq!(task.await.expect("server"), 3);
 
         let (url, task) = status_server(vec![("404 Not Found", b""), ("200 OK", b"gesture")]).await;
-        assert!(preview_with_retries(&http, &url, "gesture_id", id(1), FAST, &gate()).await.is_err());
+        assert!(
+            preview_with_retries(&http, &url, "gesture_id", id(1), FAST, &gate(), None)
+                .await
+                .is_err()
+        );
         drop(http);
         let http = crate::test_http_client();
         let (more, more_task) = status_server(vec![("503 Service Unavailable", b""); 7]).await;
         assert!(
-            preview_with_retries(&http, &more, "gesture_id", id(1), FAST, &gate())
+            preview_with_retries(&http, &more, "gesture_id", id(1), FAST, &gate(), None)
                 .await
                 .is_err()
         );
@@ -2590,7 +2613,7 @@ mod tests {
             let (http, cap, gate) = (http.clone(), cap.clone(), gate.clone());
             loads.spawn(async move {
                 let policy = crate::fetch::RetryPolicy::FIRESTORM;
-                preview_with_retries(&http, &cap, "gesture_id", id(100 + n), policy, &gate).await
+                preview_with_retries(&http, &cap, "gesture_id", id(100 + n), policy, &gate, None).await
             });
         }
         while let Some(load) = loads.join_next().await {
@@ -2598,6 +2621,54 @@ mod tests {
         }
         let peak = counts.busy_peak.load(Ordering::SeqCst);
         assert!((1..=PREVIEW_SLOTS).contains(&peak), "{peak} asked at once");
+    }
+
+    /// #3683: a gesture opened while the Gestures window reads its list goes
+    /// out at once: the list's loads leave slots free, and never hold more
+    /// than [`BACKGROUND_SLOTS`] of them.
+    #[tokio::test]
+    async fn an_urgent_load_does_not_wait_behind_the_background_ones() {
+        use std::sync::atomic::Ordering;
+        let answers = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let (addr, counts) = crate::test_http::gated_server(answers.clone()).await;
+        let busy = async |wanted: usize| {
+            let reached = async {
+                while counts.busy.load(Ordering::SeqCst) < wanted {
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(20), reached).await.is_ok()
+        };
+        let http = crate::test_http_client();
+        let cap = format!("http://{addr}/asset");
+        let gates = std::sync::Arc::new((gate(), tokio::sync::Semaphore::new(BACKGROUND_SLOTS)));
+        let mut loads = tokio::task::JoinSet::new();
+        let mut load = |asset: u128, urgent: bool| {
+            let (http, cap, gates) = (http.clone(), cap.clone(), gates.clone());
+            let policy = crate::fetch::RetryPolicy::FIRESTORM;
+            loads.spawn(async move {
+                let background = (!urgent).then_some(&gates.1);
+                preview_with_retries(&http, &cap, "gesture_id", id(asset), policy, &gates.0, background).await
+            });
+        };
+        for n in 0..32 {
+            load(100 + n, false);
+        }
+        assert!(busy(BACKGROUND_SLOTS).await, "the list takes the slots it may");
+        load(1, true);
+        assert!(
+            busy(BACKGROUND_SLOTS + 1).await,
+            "the opened one goes out with none of the list answered"
+        );
+        assert_eq!(
+            counts.busy_peak.load(Ordering::SeqCst),
+            BACKGROUND_SLOTS + 1,
+            "the list kept to its slots"
+        );
+        answers.add_permits(33);
+        while let Some(load) = loads.join_next().await {
+            assert_eq!(load.expect("load").as_deref(), Ok(&b"ok"[..]));
+        }
     }
 }
 
