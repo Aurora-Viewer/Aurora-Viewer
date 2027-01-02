@@ -736,10 +736,10 @@ impl ParticleManager {
         // view keeps what it has for a while (as the faces behind the
         // camera)
         for (texture, covered) in &self.covered {
-            textures.note_usage_unseen(texture, covered.wanted());
             if let Some(px) = covered.shown() {
                 textures.note_usage(texture, px);
             }
+            textures.note_usage_unseen(texture, covered.wanted());
             textures.note_usage_away(texture, covered.away);
         }
         self.images.retain(|texture, image| {
