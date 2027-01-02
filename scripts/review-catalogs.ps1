@@ -24,15 +24,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $previous = (Resolve-Path -LiteralPath $PreviousEnglish).ProviderPath
-# A failed `git show ... > file` leaves an empty file, against which every
-# translated message would count as changed.
-if ((Get-Item -LiteralPath $previous).Length -eq 0) {
-    throw "The previous English file is empty: $previous"
-}
 $current = if ($CurrentEnglish) {
     (Resolve-Path -LiteralPath $CurrentEnglish).ProviderPath
 } else {
     Join-Path $repo 'crates/aurora-i18n/locales/en.ftl'
+}
+# A failed `git show ... > file` leaves an empty file: as the previous English
+# it lists every translation as changed, as the current one every key as
+# removed. -Force also finds hidden files.
+foreach ($english in $previous, $current) {
+    if ((Get-Item -LiteralPath $english -Force).Length -eq 0) {
+        throw "The English file is empty: $english"
+    }
 }
 $catalogs = @(Get-ChildItem -LiteralPath $CatalogDirectory -Filter '*.ftl' -File |
     Where-Object { $_.Extension -eq '.ftl' -and $_.BaseName -notin 'en', 'en-GB', 'en-AU', 'fr', 'ja' } | Sort-Object Name)
@@ -62,6 +65,11 @@ try {
     if (!$artifact) { throw 'Cargo did not report a catalog_delta executable.' }
 
     $null = New-Item -ItemType Directory -Path $reports -Force
+    # If a catalogue fails, no report of an earlier run may pass for a new one.
+    foreach ($catalog in $catalogs) {
+        $report = Join-Path $reports ($catalog.BaseName + '.txt')
+        if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -Force }
+    }
     foreach ($catalog in $catalogs) {
         $report = Join-Path $reports ($catalog.BaseName + '.txt')
         $worklist = & {
