@@ -414,7 +414,12 @@ fn opened_landmark(opened: bool, panel: Option<&PlaceProfile>) -> Option<&PlaceP
 /// A frame's list is short-lived: its places stay inline.
 #[allow(clippy::large_enum_variant)]
 enum Line {
-    Title(&'static str),
+    Section {
+        section: usize,
+        title: &'static str,
+        count: usize,
+        open: bool,
+    },
     Place(Key, Place),
 }
 
@@ -496,7 +501,7 @@ impl PlacesUi {
             && let Some(Line::Place(k, place)) = lines.iter().find(|l| match l {
                 Line::Place(Key::Landmark(_), _) => true,
                 Line::Place(Key::Visit(_), _) => self.aurora.source == Source::History,
-                Line::Title(_) => false,
+                Line::Section { .. } => false,
             })
         {
             self.aurora.demo_open = false;
@@ -570,16 +575,26 @@ impl PlacesUi {
                 let mut out = Vec::new();
                 let now = now_secs();
                 for (section, indices) in history_sections(history, "", now, history_offset(self.history_zone, now)) {
-                    let mut first = true;
+                    let mut matched = Vec::new();
                     for i in indices {
                         let Some(place) = cat.place(Key::Visit(i), history) else { continue };
                         if !place.matches(filter) && !tphistory::history_matches(&history[i].title, filter) {
                             continue;
                         }
-                        if std::mem::take(&mut first) {
-                            out.push(Line::Title(tphistory::history_sections()[section]));
-                        }
-                        out.push(Line::Place(Key::Visit(i), place));
+                        matched.push((i, place));
+                    }
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    let open = !filter.is_empty() || !self.collapsed.contains(&section);
+                    out.push(Line::Section {
+                        section,
+                        title: tphistory::history_sections()[section],
+                        count: matched.len(),
+                        open,
+                    });
+                    if open {
+                        out.extend(matched.into_iter().map(|(i, place)| Line::Place(Key::Visit(i), place)));
                     }
                 }
                 out
@@ -698,7 +713,42 @@ impl PlacesUi {
         }
     }
 
+    /// Expand / Collapse all for History sections, following Aurora's Legacy
+    /// Places (`places.rs::history_gear_menu`, `self.collapsed`).
+    fn history_fold_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
+        let now = now_secs();
+        let present: Vec<usize> = history_sections(&world.tp_storage.items, "", now, history_offset(self.history_zone, now))
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect();
+        let filtering = !self.filter.trim().is_empty();
+        let any_closed = !filtering && present.iter().any(|s| self.collapsed.contains(s));
+        let any_open = !filtering && present.iter().any(|s| !self.collapsed.contains(s));
+        if menu::item_if(
+            ui,
+            p,
+            "square-rounded-chevrons-down-filled",
+            aurora_i18n::tr!("ui-places-expand-all-folders"),
+            any_closed,
+        ) {
+            self.collapsed.clear();
+        }
+        if menu::item_if(
+            ui,
+            p,
+            "square-rounded-chevrons-up-filled",
+            aurora_i18n::tr!("ui-places-collapse-all-folders"),
+            any_open,
+        ) {
+            self.collapsed.extend(0..tphistory::history_sections().len());
+            self.aurora.selected = None;
+            self.selected = None;
+        }
+    }
+
     fn history_options(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut Vec<PlacesAction>) {
+        self.history_fold_menu(ui, p, world);
+        menu::separator(ui, p);
         super::history_zone_menu(ui, p, self.history_zone, actions);
         super::legacy_history_menu(ui, p, world, self.demo_import_menu, actions);
         menu::separator(ui, p);
@@ -936,14 +986,35 @@ impl PlacesUi {
         let mut rects: Vec<(Rect, Uuid)> = Vec::new();
         for l in lines {
             let (key, place) = match l {
-                Line::Title(t) => {
+                Line::Section {
+                    section,
+                    title,
+                    count,
+                    open,
+                } => {
+                    // Follows Aurora's Legacy Places (`places.rs::history_list`, `self.collapsed`).
                     ui.add_space(10.0);
-                    let at = ui.cursor().min + Vec2::new(10.0, 0.0);
-                    let bounds = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 20.0));
-                    if ui.is_rect_visible(bounds) {
-                        section(ui, p, t, at);
+                    let filter_empty = self.filter.trim().is_empty();
+                    let count_text = count.to_string();
+                    let resp = widgets::collapsing_header(
+                        ui,
+                        p,
+                        ui.make_persistent_id(("places-history-section", *section)),
+                        title.ui_upper(),
+                        Some(&count_text),
+                        *open,
+                        filter_empty,
+                    );
+                    if resp.clicked() && filter_empty {
+                        if *open {
+                            self.collapsed.insert(*section);
+                        } else {
+                            self.collapsed.remove(section);
+                        }
                     }
-                    ui.add_space(20.0);
+                    if ui.is_rect_visible(resp.rect) || (popup_open && resp.context_menu_opened()) {
+                        menu::context_menu(&resp, p, |ui| self.history_fold_menu(ui, p, world));
+                    }
                     continue;
                 }
                 Line::Place(k, place) => (*k, place),
@@ -1711,7 +1782,17 @@ impl PlacesUi {
             .iter()
             .filter(|l| !matches!(l, Line::Place(Key::Visit(_), _)) || self.aurora.source == Source::History)
             .map(|l| match l {
-                Line::Title(t) => Line::Title(t),
+                Line::Section {
+                    section,
+                    title,
+                    count,
+                    open,
+                } => Line::Section {
+                    section: *section,
+                    title,
+                    count: *count,
+                    open: *open,
+                },
                 Line::Place(k, pl) => Line::Place(*k, pl.clone()),
             })
             .collect();
@@ -2820,5 +2901,184 @@ mod tests {
                 assert_eq!(places.aurora.selected, None, "navigation cancels the pending click");
             }
         }
+    }
+
+    #[test]
+    fn aurora_history_sections_fold_expand_and_open_while_filtering() {
+        let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let now = now_secs();
+        let mut world = World::new(library);
+        world.inventory = inventory();
+        // Stored oldest-first because `history_sections` walks `tp_storage.items` in reverse.
+        world.tp_storage.items = vec![
+            HistoryItem {
+                title: "Older Spot".into(),
+                global: DVec3::new(256_080.0, 256_340.0, 22.0),
+                date: now - 86_400.0 * 3.0,
+                slurl: String::new(),
+            },
+            HistoryItem {
+                title: "Today Spot".into(),
+                global: DVec3::new(256_040.0, 256_300.0, 22.0),
+                date: now - 60.0,
+                slurl: String::new(),
+            },
+        ];
+        let env = Env {
+            sort: PlacesSort::default(),
+            favorites: &[],
+            can_delete: &|_| true,
+        };
+        let mut places = PlacesUi::default();
+        places.aurora.source = Source::History;
+        let images = std::collections::HashMap::new();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let mut names = HashSet::new();
+        let mut wanted_images = HashSet::new();
+        let mut groups = HashSet::new();
+
+        let place_names = |places: &PlacesUi, world: &World| -> Vec<String> {
+            let cat = model::catalog(&world.inventory, &world.landmarks, &world.map, &world.tp_storage.items, false);
+            places
+                .lines(&cat, &world.tp_storage.items, &env)
+                .into_iter()
+                .filter_map(|l| match l {
+                    Line::Place(_, place) => Some(place.name),
+                    Line::Section { .. } => None,
+                })
+                .collect()
+        };
+        let place_count = |places: &PlacesUi, world: &World| place_names(places, world).len();
+        let text_pos = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Pos2 {
+            fn find(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + Vec2::new(6.0, t.galley.size().y * 0.5)),
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|s| find(&s.shape, label)).expect(label)
+        };
+        let mut run = |events: Vec<egui::Event>, places: &mut PlacesUi| -> Vec<egui::epaint::ClippedShape> {
+            let cat = model::catalog(&world.inventory, &world.landmarks, &world.map, &world.tp_storage.items, false);
+            let lines = places.lines(&cat, &world.tp_storage.items, &env);
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut c = Ctx {
+                        p: &p,
+                        world: &world,
+                        images: &images,
+                        emoji: &mut emoji,
+                        want_names: &mut names,
+                        wanted_images: &mut wanted_images,
+                        want_groups: &mut groups,
+                    };
+                    places.rows(ui, &mut c, &lines, false, &mut actions);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let mut click = |button: egui::PointerButton, label: &str, places: &mut PlacesUi| {
+            let shapes = run(vec![], places);
+            let pos = text_pos(&shapes, label);
+            for pressed in [true, false] {
+                run(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    places,
+                );
+            }
+        };
+
+        let first_section = {
+            let cat = model::catalog(&world.inventory, &world.landmarks, &world.map, &world.tp_storage.items, false);
+            places
+                .lines(&cat, &world.tp_storage.items, &env)
+                .into_iter()
+                .find_map(|l| match l {
+                    Line::Section { section, title, .. } => Some((section, title)),
+                    _ => None,
+                })
+                .expect("first history section")
+        };
+        let first_header = first_section.1.ui_upper();
+        assert_eq!(place_count(&places, &world), 2);
+
+        // Click first section header (Today) to collapse it.
+        click(egui::PointerButton::Primary, &first_header, &mut places);
+        assert!(places.collapsed.contains(&first_section.0));
+        assert_eq!(place_names(&places, &world), vec!["Older Spot"]);
+
+        // Filtering opens the collapsed section temporarily; clearing folds it again.
+        places.filter = "Today Spot".into();
+        assert_eq!(place_names(&places, &world), vec!["Today Spot"]);
+        places.filter.clear();
+        assert!(places.collapsed.contains(&first_section.0));
+        assert_eq!(place_names(&places, &world), vec!["Older Spot"]);
+
+        // Click the collapsed section header again to expand it.
+        click(egui::PointerButton::Primary, &first_header, &mut places);
+        assert!(!places.collapsed.contains(&first_section.0));
+        assert_eq!(place_count(&places, &world), 2);
+
+        // Context menu Collapse all folds both sections and clears selection.
+        places.aurora.selected = Some(Key::Visit(0));
+        click(egui::PointerButton::Secondary, &first_header, &mut places);
+        click(
+            egui::PointerButton::Primary,
+            aurora_i18n::tr!("ui-places-collapse-all-folders"),
+            &mut places,
+        );
+        assert_eq!(place_count(&places, &world), 0);
+        assert_eq!(places.aurora.selected, None);
+
+        // Context menu Expand all reopens both sections.
+        click(egui::PointerButton::Secondary, &first_header, &mut places);
+        click(
+            egui::PointerButton::Primary,
+            aurora_i18n::tr!("ui-places-expand-all-folders"),
+            &mut places,
+        );
+        assert_eq!(place_count(&places, &world), 2);
+    }
+
+    #[test]
+    fn history_section_header_grows_with_large_text() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 2.0);
+        let p = theme.palette();
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                height = widgets::collapsing_header(ui, &p, egui::Id::unique("test-history-header"), "TODAY", Some("12"), true, true)
+                    .rect
+                    .height();
+            },
+        );
+        output.textures_delta.clear();
+        assert!(height > 24.0, "expected header to grow past 24 px at 2x text scale, got {height}");
     }
 }
