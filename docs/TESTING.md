@@ -8649,8 +8649,8 @@ both open states and the selection count. Capture at frame 620.
   the beams it stands in as whole for half a second, then their layers
   drawn again. In a run that captures a frame (`AURORA_CAPTURE`) the
   seconds are counted in frames, 60 to a second, so that the same frame
-  shows the same crate. `slide`: the crate keeps its size and its texture
-  slides that often instead, as a script steps one on a timer: with
+  shows the same crate. `slide`: the crate stands under one of the projectors,
+  keeps its size, and its texture slides that often instead, as a script steps one on a timer: with
   `0.1,slide`, `AURORA_KEPT_LAMPS=check` must count the maps of its beams
   as kept again half a second after the start, where each step drew them
   whole. `still`: no box spins, so that a

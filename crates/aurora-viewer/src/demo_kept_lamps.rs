@@ -11,8 +11,9 @@
 //! size that often, as one edited in place: its shadow is the new size in
 //! the same frame, and the maps of the projectors it stands under are drawn
 //! whole until they settle again (in a run that captures a frame, the
-//! seconds are frames, 60 to a second). `slide`: the crate keeps its size
-//! and its texture slides that often instead, as a script steps one on a
+//! seconds are frames, 60 to a second). `slide`: the crate stands under one
+//! of the projectors, keeps its size, and its texture slides that often
+//! instead, as a script steps one on a
 //! timer: under half a second, its maps are kept without it. `still`: no box spins, so that a
 //! capture of the same frame is the same picture with the maps kept and
 //! drawn whole. `shuttle`: a green box goes to and fro under four of the
@@ -174,6 +175,11 @@ fn shuttle_at(seconds: f32) -> Vec3 {
 const CRATE_AT: Vec3 = Vec3::new(0.0, 0.0, 3.0);
 /// Its two sizes (m).
 const CRATE_SIZES: [f32; 2] = [0.6, 1.2];
+/// Where it stands with `slide`, when it stays small: right under one of
+/// the projectors, in its beam.
+const SLIDE_AT: Vec3 = Vec3::new(0.5 * LAMP_STEP, 0.5 * LAMP_STEP, 2.0);
+/// The projectors' field of view (radians).
+const LAMP_FOV: f32 = 1.4;
 
 pub fn events() -> Vec<NetEvent> {
     let Some(scenario) = scenario() else {
@@ -236,7 +242,7 @@ pub fn events() -> Vec<NetEvent> {
                     }),
                     light_image: Some(aurora_prim::extra::LightImageParams {
                         texture: BLANK_TEXTURE,
-                        params: Vec3::new(1.4, 0.0, 0.0),
+                        params: Vec3::new(LAMP_FOV, 0.0, 0.0),
                     }),
                     ..Default::default()
                 },
@@ -292,6 +298,7 @@ fn crate_prim(step: u32, slide: bool) -> aurora_net::objects::ObjectUpdate {
     let (look, centre, level) = layout();
     let across = Vec3::new(-look.y, look.x, 0.0);
     let grown = !slide && step % 2 == 1;
+    let stands = if slide { SLIDE_AT } else { CRATE_AT };
     let mut faces = te([0.95, 0.45, 0.1, 1.0], 0, false, 0.0);
     if let Some(entry) = std::sync::Arc::get_mut(&mut faces).filter(|_| slide) {
         for face in entry.faces.iter_mut() {
@@ -300,7 +307,7 @@ fn crate_prim(step: u32, slide: bool) -> aurora_net::objects::ObjectUpdate {
     }
     prim(
         CRATE_ID,
-        Vec3::new(centre.x, centre.y, level) + look * CRATE_AT.x + across * CRATE_AT.y + Vec3::Z * CRATE_AT.z,
+        Vec3::new(centre.x, centre.y, level) + look * stands.x + across * stands.y + Vec3::Z * stands.z,
         Quat::from_rotation_z(look.y.atan2(look.x)),
         Vec3::splat(CRATE_SIZES[usize::from(grown)]),
         shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
@@ -416,6 +423,14 @@ mod tests {
             .collect();
         assert!(offsets.windows(2).all(|w| w[0] != w[1]) && offsets.iter().all(|o| (-1.0..=1.0).contains(o)));
         assert_eq!(crate_prim(1, true).scale, crate_prim(0, true).scale);
+        // ... and stands whole in the beam of the projector above it
+        let half = (LAMPS_SIDE - 1) as f32 * 0.5 * LAMP_STEP;
+        let lamp = Vec3::new(2.0 * LAMP_STEP - half, 2.0 * LAMP_STEP - half, LAMP_HEIGHT);
+        let (below, aside) = (lamp.z - SLIDE_AT.z, lamp.truncate().distance(SLIDE_AT.truncate()));
+        assert!(
+            aside + CRATE_SIZES[0] < below * (LAMP_FOV * 0.5).tan(),
+            "{aside} m aside, {below} m below"
+        );
         assert_ne!(crate_prim(1, false).scale, crate_prim(0, false).scale);
         assert_eq!(parse("0"), None);
         assert_eq!(parse(""), None);
