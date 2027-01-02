@@ -66,6 +66,7 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
+mod dlss_start;
 mod fg_count;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
@@ -74,6 +75,13 @@ pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-
 /// once the device is open.
 pub fn dlss_support() -> DlssSupport {
     dlss::support()
+}
+/// DLSS was chosen while the viewer runs, for the first time, and is not made
+/// yet: the window will stand still as NVIDIA's library starts, which
+/// Preferences says (dlss_start.rs). Never with Streamline, which does not
+/// hold it.
+pub fn dlss_starting() -> bool {
+    dlss_start::starting()
 }
 /// Tries DLSS again after Streamline refused it (Preferences' button,
 /// `DlssSupport::Failed`, or under Ray Reconstruction once refused):

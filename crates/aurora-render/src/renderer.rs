@@ -14987,6 +14987,18 @@ impl Backend {
         matches!(self.settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(self.settings.dlss)
     }
 
+    /// The DLSS chosen in Preferences is made, or was refused: applied, with
+    /// no pipelines of Ray Reconstruction's to compile, nor a resize or a
+    /// photo to wait for, what draws now stays. The settings say DLSS only
+    /// once the pipelines it needs are there (`settings_meanwhile`).
+    fn dlss_start_over(&self) -> bool {
+        self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+            || (self.dlss_wanted()
+                && self.dlss_due.get().is_none()
+                && self.snapshot_window.is_none()
+                && self.rr_compiled == self.rr_here(&self.settings))
+    }
+
     /// Even when the surface and device live on, the old tracer will
     /// receive no more frames to collect its bottom levels (#7388).
     fn stop_tracing(&mut self) {
@@ -17428,6 +17440,11 @@ impl Backend {
                 Ok(result) => {
                     // (the headset draws no second camera)
                     self.withdraw_second_build();
+                    // (nor the window's own view: a choice under way there is
+                    // the eyes' now)
+                    if crate::dlss_start::starting() {
+                        crate::dlss_start::over();
+                    }
                     return (result, self.xr_world.is_some());
                 }
                 Err(packet) => *packet,
@@ -17540,7 +17557,7 @@ impl Backend {
             self.withdraw_second_build();
             return;
         }
-        let packet = match asked {
+        let mut packet = match asked {
             SecondAsked::Waits => return,
             SecondAsked::Draws(packet) => *packet,
             SecondAsked::Not => {
@@ -17559,6 +17576,14 @@ impl Backend {
                 return;
             }
         };
+        // (DLSS's first start holds the window whichever view asks for it:
+        // the choice waits here with the window's, `dlss_start::waits`)
+        if crate::dlss_start::waiting()
+            && let Some(second) = &self.second
+        {
+            let drawn = &second.backend.settings;
+            (packet.settings.aa, packet.settings.dlss) = (drawn.aa, drawn.dlss);
+        }
         let size = [packet.surface.width, packet.surface.height];
         self.draw_second_view(packet);
         // (its first settings refused by the video memory: made again on a
@@ -18143,7 +18168,13 @@ impl Backend {
         if rt_sooner {
             self.rt_aside.sooner(Instant::now());
         }
-        let settings = self.with_rt_aside(settings, memory_reported, held || rt_held || params.film_job.is_some());
+        let mut settings = self.with_rt_aside(settings, memory_reported, held || rt_held || params.film_job.is_some());
+        // (where DLSS's first start holds the window: once Preferences has
+        // said so)
+        let dlss = matches!(settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(settings.dlss);
+        if !self.external && crate::dlss_start::waits(dlss) {
+            (settings.aa, settings.dlss) = (self.settings.aa, self.settings.dlss);
+        }
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         // (a test remake is due though no setting changed)
@@ -18163,6 +18194,9 @@ impl Backend {
         self.follow_st_build();
         self.retry_dlss_if_asked();
         self.dlss_after_resize();
+        if !self.external && crate::dlss_start::starting() && self.dlss_start_over() {
+            crate::dlss_start::over();
+        }
         self.follow_metalfx();
         // the start is over: made, and its settings applied, with nothing
         // refused

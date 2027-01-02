@@ -2498,6 +2498,7 @@ ui-options-dlss-quality = Mode DLSS
 ui-options-dlss-quality-help = De combien le monde est calculé plus petit que la fenêtre. DLAA garde la taille de la fenêtre et lisse seulement les bords.
 ui-options-dlss-dlaa = DLAA (100 %)
 ui-options-dlss-fallback = DLSS ne peut pas démarrer, FSR dessine à sa place : { $why }
+ui-options-dlss-starting = DLSS démarre. Le viewer peut cesser de répondre pendant un moment.
 ui-options-dlss-no-device = Les fichiers DLSS sont installés, mais cette carte graphique ou son pilote n'a pas ouvert DLSS. Le journal dit pourquoi.
 ui-options-dlss-failed = La bibliothèque de NVIDIA a refusé DLSS sur cette carte graphique pendant que le viewer tournait. Le journal dit pourquoi.
 ui-options-dlss-off = DLSS est désactivé pour cette session (AURORA_DLSS=0).

@@ -2423,6 +2423,7 @@ ui-options-dlss-quality = ＤＬＳＳモード
 ui-options-dlss-quality-help = ワールドをウィンドウよりどれだけ小さく描画するかを選びます。ＤＬＡＡはウィンドウのサイズのまま、エッジだけを滑らかにします。
 ui-options-dlss-dlaa = ＤＬＡＡ（１００％）
 ui-options-dlss-fallback = ＤＬＳＳを開始できないため、代わりにＦＳＲが描画します：{ $why }
+ui-options-dlss-starting = ＤＬＳＳを開始しています。ビューアがしばらく応答しなくなることがあります。
 ui-options-dlss-no-device = ＤＬＳＳファイルはインストールされていますが、このグラフィックカードまたはドライバーがＤＬＳＳを開けませんでした。理由はログにあります。
 ui-options-dlss-failed = ビューアの実行中に、ＮＶＩＤＩＡのライブラリがこのグラフィックカードでのＤＬＳＳを拒否しました。理由はログにあります。
 ui-options-dlss-off = この実行ではＤＬＳＳはオフです（AURORA_DLSS=0）。

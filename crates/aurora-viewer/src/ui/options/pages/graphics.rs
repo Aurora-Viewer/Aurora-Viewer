@@ -565,6 +565,7 @@ fn anti_aliasing(cx: &mut Cx) {
     let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
     cx.keywords(&words.join(" "));
     let install = std::cell::Cell::new(false);
+    let drawn = cx.drawn;
     cx.row(label, hint, &fields!(antialiasing, dlss), |ui, s| {
         // (`AURORA_DLSS` for a test overrides the setting: the list shows
         // what draws, aurora_render::dlss_wanted)
@@ -585,6 +586,15 @@ fn anti_aliasing(cx: &mut Cx) {
     #[cfg(any(windows, target_os = "linux"))]
     if install.get() {
         cx.st.dlss_install.ask();
+    }
+    // chosen while the viewer runs, NVIDIA's library holds the window as it
+    // starts (not with Streamline): said before it does, wherever the row
+    // was chosen from
+    let starting = aurora_render::dlss_starting();
+    #[cfg(test)]
+    let starting = starting || cx.st.dlss_starting;
+    if cx.st.dlss == aurora_render::DlssSupport::Ready && starting {
+        cx.note_where_drawn(drawn, tr!("ui-options-dlss-starting"));
     }
     // (DLSS saved but kept out by `AURORA_DLSS=0`: the list shows FSR, which
     // draws, and the note still says why)
