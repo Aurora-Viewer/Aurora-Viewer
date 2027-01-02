@@ -131,6 +131,23 @@ impl Bench {
         }
     }
 
+    /// Frames until the places are listed: many are, on another thread.
+    fn list_places(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let sources = Sources {
+                places: &self.places,
+                ..Default::default()
+            };
+            if !self.search.saved.stirs(&sources) {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "the places are never listed");
+            self.idle(1);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     fn type_in(&mut self, text: &str) {
         self.frame(vec![Event::Text(text.to_owned())]);
         self.settle();
@@ -875,6 +892,7 @@ fn the_help_ranks_the_name_of_many_places_once() {
             place
         })
         .collect();
+    b.list_places();
     b.idle(40);
     let ranked = |b: &Bench| b.search.list.take_names_ranked();
     assert_eq!(ranked(&b), 0, "only for the help");
@@ -904,6 +922,7 @@ fn the_help_ranks_the_name_of_many_places_once() {
     assert!(b.text_at(tr!("command-search-help-place")).is_some());
     // the place goes
     b.places.truncate(499);
+    b.list_places();
     b.idle(40);
     assert_eq!(ranked(&b), 1);
     assert!(b.text_at(tr!("command-search-help-place")).is_none());
