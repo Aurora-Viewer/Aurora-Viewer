@@ -293,6 +293,10 @@ impl Editor {
         }
         self.poser.gesture = None;
         self.poser.move_shift = None;
+        // a held turn key's next repeat is a step of its own, counted from
+        // the pose shown and not from the angles of the turn undone
+        self.poser.turned = None;
+        self.poser.angles = None;
         self.refresh = true;
     }
     /// Upload as animation with Also .bvh off: the joints changed on the
