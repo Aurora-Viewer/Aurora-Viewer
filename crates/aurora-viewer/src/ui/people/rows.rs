@@ -537,6 +537,7 @@ pub(super) fn select(
         if resp.dragged() && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
             egui::DragAndDrop::set_payload(ui.ctx(), crate::ui::call_invite::PersonDrag(id));
         }
+        crate::ui::call_invite::PersonDrag::note_chosen(resp, id, sel);
     }
     if resp.secondary_clicked() && !sel.contains(&id) {
         *sel = vec![id];
