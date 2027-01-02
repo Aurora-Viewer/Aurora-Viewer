@@ -329,6 +329,9 @@ pub(super) struct Session {
     pub base: Arc<Pose>,
     pub pose: Arc<Pose>,
     pub enabled: bool,
+    /// Start posing was pressed after Stop: the next pose layers take the
+    /// subject's pose of now as the new start (#3236).
+    pub restart: bool,
     pub undo: Vec<Arc<Pose>>,
     pub redo: Vec<Arc<Pose>>,
 }
@@ -345,9 +348,28 @@ impl Session {
             base: pose.clone(),
             pose,
             enabled: true,
+            restart: false,
             undo: Vec::new(),
             redo: Vec::new(),
         }
+    }
+    /// The window's Start / Stop posing button. Stop lets the animations
+    /// play again; Start poses from what they show then, not from the
+    /// first capture of this subject (#3236).
+    pub fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+        self.restart = self.enabled;
+    }
+    /// Start again from `pose`, the subject as it stands now: Reset all
+    /// returns to it, and the edits made before Stop stay one Undo away.
+    pub fn restart_from(&mut self, pose: Pose) {
+        self.restart = false;
+        let pose = Arc::new(pose);
+        if (0..self.pose.rotations.len()).any(|bone| self.edited(bone)) || !self.pose.locks.is_empty() {
+            self.checkpoint();
+        }
+        self.base = pose.clone();
+        self.pose = pose;
     }
     pub fn rebase(&mut self, rest: Arc<SkeletonBase>) {
         if !self.rest_initialized {
