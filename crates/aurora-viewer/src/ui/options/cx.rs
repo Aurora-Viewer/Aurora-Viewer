@@ -1149,6 +1149,25 @@ impl<'a> Cx<'a> {
         if self.mode != Mode::Show || self.pick.is_some() {
             return;
         }
+        self.text_line(text);
+    }
+
+    /// `note` for the row just declared, wherever that row was drawn: in the
+    /// search, in the modified view and borrowed too. `before` is `drawn`
+    /// from before the row: a row not drawn has no note (nor has the command
+    /// palette's, a control in its slot).
+    pub fn note_where_drawn(&mut self, before: usize, text: &str) {
+        if self.drawn == before {
+            return;
+        }
+        // (a borrowed row leaves the block around it open)
+        if self.pick.is_none() {
+            self.end_block();
+        }
+        self.text_line(text);
+    }
+
+    fn text_line(&mut self, text: &str) {
         self.end_line();
         let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
         self.ui.horizontal(|ui| {

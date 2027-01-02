@@ -2457,6 +2457,86 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
     assert_eq!(s.font_scale, 1.2, "the text size is reset with Appearance");
 }
 
+/// While DLSS starts, its line stands right under the anti-aliasing row,
+/// wherever that row is drawn: on its page, in the search, among the changed
+/// settings and in Phototools. Not in a search or a section without the row,
+/// nor in a pass that draws nothing.
+#[test]
+fn the_line_of_dlsss_start_follows_the_anti_aliasing_row() {
+    use aurora_i18n::tr;
+    #[derive(Clone, Copy, Debug)]
+    enum Where {
+        Pass(Mode),
+        Search(&'static str),
+        Phototools(PhotoSection),
+    }
+    let (row, line) = (tr!("ui-options-anti-aliasing"), tr!("ui-options-dlss-starting"));
+    let other = tr!("ui-options-blend-order");
+    let drawn = |at: Where, starting: bool| {
+        let p = crate::theme::Theme::default().palette();
+        let d = Settings::default();
+        // (a changed setting)
+        let mut s = Settings {
+            antialiasing: if d.antialiasing == 7 { 5 } else { 7 },
+            ..Settings::default()
+        };
+        let mut st = OptionsUi {
+            dlss: aurora_render::DlssSupport::Ready,
+            dlss_starting: starting,
+            ..Default::default()
+        };
+        let mut r = OptionsResult::default();
+        let mut frames = Frames::new();
+        frames.screen_size.y = 3000.0;
+        // (the second frame has the rows' measures)
+        let mut frame = || {
+            frames.run(Vec::new(), |ui| {
+                // (wide enough for each control beside its label)
+                ui.set_width(900.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (mode, query) = match at {
+                    Where::Phototools(section) => {
+                        phototools_section(ui, &p, &mut s, &mut st, section, None);
+                        return;
+                    }
+                    Where::Pass(mode) => (mode, String::new()),
+                    Where::Search(words) => (Mode::Search, cx::fold(words)),
+                };
+                let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, mode, &query);
+                run_page(&mut cx, Page::Graphics, (mode == Mode::Show).then_some(4));
+            })
+        };
+        frame();
+        frame()
+    };
+    for at in [
+        Where::Pass(Mode::Show),
+        Where::Pass(Mode::Modified),
+        Where::Search(row),
+        Where::Phototools(PhotoSection::ImageQuality),
+    ] {
+        let texts = drawn(at, true);
+        let lines: Vec<_> = texts.iter().filter(|t| t.source == line).collect();
+        assert_eq!(lines.len(), 1, "{at:?}");
+        let above = texts.iter().filter(|t| t.source == row).map(|t| t.rect.bottom());
+        let gap = above.map(|bottom| lines[0].rect.top() - bottom).filter(|gap| *gap >= 0.0);
+        let gap = gap.reduce(f32::min).unwrap_or_else(|| panic!("{at:?}: no row above the line"));
+        assert!(gap < 20.0, "{at:?}: {gap} points under the row");
+        assert!(!drawn(at, false).iter().any(|t| t.source == line), "{at:?}: DLSS is not starting");
+    }
+    let texts = drawn(Where::Search(other), true);
+    assert!(texts.iter().any(|t| t.source == other), "the search draws the other row");
+    assert!(!texts.iter().any(|t| t.source == row || t.source == line));
+    for at in [
+        Where::Phototools(PhotoSection::GeneralRender),
+        Where::Pass(Mode::Count),
+        Where::Pass(Mode::Reset),
+        Where::Pass(Mode::Collect),
+    ] {
+        assert!(!drawn(at, true).iter().any(|t| t.source == line), "{at:?}");
+    }
+}
+
 /// Preferences › Build gathers the Build window's construction settings and
 /// the script editor's in its tabs. The working toggles stay in the Build
 /// window, and the script rows of Chat and Confirmations keep their page.

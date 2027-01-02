@@ -2492,6 +2492,7 @@ ui-options-dlss-quality = DLSS mode
 ui-options-dlss-quality-help = Choose how much smaller than the window to draw the world. DLAA keeps the window’s size and only smooths the edges.
 ui-options-dlss-dlaa = DLAA (100%)
 ui-options-dlss-fallback = DLSS cannot start, so FSR draws instead: { $why }
+ui-options-dlss-starting = Starting DLSS. The viewer may stop responding for a while.
 ui-options-dlss-no-device = The DLSS files are installed, but this graphics card or its driver did not open DLSS. The log says why.
 ui-options-dlss-failed = Could not run DLSS on this graphics card while the viewer was running: NVIDIA’s library did not accept it. The log says why.
 ui-options-dlss-off = DLSS is off for this run (AURORA_DLSS=0).
