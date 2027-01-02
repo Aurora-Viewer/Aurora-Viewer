@@ -2089,6 +2089,7 @@ favorites-pill-hints = Click to teleport · drag to change the order · right-cl
 favorites-drag-to-order = Drag to change the order
 favorites-view-edit = View / edit landmark
 favorites-no-match = No favorite matches the filter.
+favorites-drop-not-landmark = Only landmarks can be added to the favorites.
 bug-demo-warning = Offline demo: no report is sent.
 bug-demo-title = Example: a texture stays gray
 bug-demo-steps = Open the offline demo and look at the panels.

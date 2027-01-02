@@ -21049,6 +21049,87 @@ impl App {
                 self.settings.favorites_row_folded = folded;
                 self.settings.save();
             }
+            FavAction::Add(ids) => self.add_favorites(&ids),
+            FavAction::Delete(item) => self.move_favorite(item, 14),
+            FavAction::ToLandmarks(item) => self.move_favorite(item, 3),
+        }
+    }
+
+    /// Landmarks dropped on the favourites: copied into the Favorites
+    /// folder (a no-copy one moved), as LLFavoritesBarCtrl::
+    /// handleNewFavoriteDragAndDrop. This build's own.
+    fn add_favorites(&mut self, ids: &[uuid::Uuid]) {
+        use crate::world::inventory::actions;
+        let inv = &self.world.inventory;
+        let Some(folder) = actions::system(inv, crate::world::favorites::FOLDER_FAVORITES) else {
+            return;
+        };
+        let mut change = aurora_net::inventory::operations::Mutation::default();
+        let mut moved = Vec::new();
+        let mut skipped = 0;
+        for id in ids {
+            let Some(it) = inv.items.get(id) else {
+                skipped += 1;
+                continue;
+            };
+            // a landmark, or a link to one
+            let landmark = it.asset_type == 3
+                || (it.asset_type == 24
+                    && actions::original(inv, *id)
+                        .and_then(|o| inv.items.get(&o))
+                        .is_some_and(|o| o.asset_type == 3));
+            if !landmark || actions::under(inv, *id, folder) {
+                skipped += 1;
+                continue;
+            }
+            let copyable = it.asset_type == 24 || actions::held(inv, it) & actions::COPY != 0 || actions::library(inv, *id);
+            if copyable {
+                match actions::copy_tree(inv, *id, folder) {
+                    Ok(c) => {
+                        change.operations.extend(c.operations);
+                        change.copies.extend(c.copies);
+                        change.refresh.extend(c.refresh);
+                    }
+                    Err(_) => skipped += 1,
+                }
+            } else {
+                moved.push(*id);
+            }
+        }
+        if !moved.is_empty() {
+            let worn: std::collections::HashSet<uuid::Uuid> = crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect();
+            match actions::move_selection(inv, &moved, folder, &self.settings.inventory.protected, &worn) {
+                Ok(c) => {
+                    change.operations.extend(c.operations);
+                    change.copies.extend(c.copies);
+                    change.refresh.extend(c.refresh);
+                }
+                Err(reason) => self.world.system_message(reason),
+            }
+        }
+        if skipped > 0 && change.operations.is_empty() && change.copies.is_empty() {
+            self.world.system_message(aurora_i18n::tr!("favorites-drop-not-landmark"));
+            return;
+        }
+        if change.operations.is_empty() && change.copies.is_empty() {
+            return;
+        }
+        change.refresh.dedup();
+        self.world.favorites.expect_added();
+        self.edit_inventory(change, true, uuid::Uuid::nil());
+    }
+
+    /// A favourite to the Trash (`kind` 14) or the Landmarks folder (3).
+    fn move_favorite(&mut self, item: uuid::Uuid, kind: i32) {
+        use crate::world::inventory::actions;
+        let inv = &self.world.inventory;
+        let Some(to) = actions::system(inv, kind) else {
+            return;
+        };
+        let worn: std::collections::HashSet<uuid::Uuid> = crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect();
+        match actions::move_selection(inv, &[item], to, &self.settings.inventory.protected, &worn) {
+            Ok(change) => self.edit_inventory(change, false, uuid::Uuid::nil()),
+            Err(reason) => self.world.system_message(reason),
         }
     }
 

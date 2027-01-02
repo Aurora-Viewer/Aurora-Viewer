@@ -2035,6 +2035,7 @@ favorites-pill-hints = クリック：テレポート・ドラッグ：順番を
 favorites-drag-to-order = ドラッグして順番を変更
 favorites-view-edit = ランドマークを表示／編集
 favorites-no-match = フィルタに一致するお気に入りはありません。
+favorites-drop-not-landmark = お気に入りに追加できるのはランドマークだけです。
 bug-demo-warning = オフラインデモ：レポートは送信されません。
 bug-demo-title = 例：テクスチャが灰色のままになる
 bug-demo-steps = オフラインデモを開いてパネルを見ます。

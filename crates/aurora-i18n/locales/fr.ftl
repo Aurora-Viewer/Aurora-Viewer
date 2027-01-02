@@ -2095,6 +2095,7 @@ favorites-pill-hints = Clic : se téléporter · glisser : changer l'ordre · cl
 favorites-drag-to-order = Glisser pour changer l'ordre
 favorites-view-edit = Voir / modifier le repère
 favorites-no-match = Aucun favori ne correspond au filtre.
+favorites-drop-not-landmark = Seuls les repères peuvent être ajoutés aux favoris.
 bug-demo-warning = Démo hors ligne : aucun rapport n’est envoyé.
 bug-demo-title = Exemple : une texture reste grise
 bug-demo-steps = Ouvrir la démo hors ligne et regarder les panneaux.
