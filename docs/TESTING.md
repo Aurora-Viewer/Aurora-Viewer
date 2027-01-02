@@ -7126,8 +7126,15 @@ both open states and the selection count. Capture at frame 620.
   `flat` keeps it off for the before / after (`demo_horizon.rs`). The camera
   stands over the sea at the demo region's southern edge, that many metres
   above the water (1 to 3000), and looks level to the south over the void
-  water. What to look at: flat, the sea runs out to the middle of the
-  picture; curved, it ends at a sharp horizon just under the middle, with
+  water. What to look at: flat, up to 512 m high (`10:flat`, `300:flat`) the
+  sea runs out to the middle of the picture; between 512 and 1,024 m
+  (`800:flat`) the far sea thins out and its straight edge shows faintly;
+  from higher (`1500:flat`, `3000:flat`) it fades softly into the sky
+  between one and four times the camera's height along the ground (1,500 m
+  to 6,000 m from 1,500 m up), with no straight edge or corner: a little sea
+  is left at the bottom of the picture. Straight down it fills the view,
+  with no round patch (no switch stands there: fly up over the region and
+  look down); curved, it ends at a sharp horizon just under the middle, with
   the sky below it (from 10 m on the Earth only ~0.1°, 2 px at 1080p; from
   300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 1,000 km are raised to it). The sea
   has no seam or step where the region's cells meet the far slabs, and

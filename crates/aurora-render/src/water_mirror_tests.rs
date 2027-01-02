@@ -184,3 +184,72 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::ComputePipel
     let found: Vec<[f32; 4]> = bytemuck::cast_slice(&readback.slice(..size).get_mapped_range().expect("mapped")).to_vec();
     found
 }
+
+/// How much of the flat void sea is left (`water_far_keep`), by the camera's
+/// height over it and the distance along the ground. At 300 m the whole sea
+/// was gone past 1 km once, for a look only from 10 and 3,000 m; then the view
+/// straight down ended in a round patch, the same size from every height.
+#[test]
+fn the_sea_is_whole_from_a_flying_height_and_ends_softly_from_above_on_gpu() {
+    let env = crate::env_wgsl().replace("\r\n", "\n");
+    let keep = crate::blend_tests::shader_function(&env, "water_far_keep", &[]);
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let far_terrain = common
+        .lines()
+        .find(|line| line.starts_with("const FEATURE_FAR_TERRAIN:"))
+        .expect("the far terrain's bit");
+    // (z: a curved planet, w: the far terrain is drawn)
+    let source = format!(
+        "struct F {{ curvature: vec4<f32>, features: vec4<u32> }};
+var<private> frame: F;
+{far_terrain}
+{keep}
+fn rule(v: vec4<f32>) -> f32 {{
+    frame.curvature.z = v.z;
+    frame.features.w = u32(v.w);
+    return water_far_keep(v.x, v.y);
+}}"
+    );
+    // The sea's far edge, 16 km out, and its corners.
+    let (edge, corner) = (16_384.0, 23_170.0);
+    // along, height, curved, far terrain; the least and the most that is left
+    let cases: [([f32; 4], f32, f32); 23] = [
+        // at the water and under it: no division by 0
+        ([0.0, 0.0, 0.0, 0.0], 1.0, 1.0),
+        ([corner, 0.0, 0.0, 0.0], 1.0, 1.0),
+        ([corner, -20.0, 0.0, 0.0], 1.0, 1.0),
+        ([1_024.0, 10.0, 0.0, 0.0], 1.0, 1.0),
+        ([corner, 10.0, 0.0, 0.0], 1.0, 1.0),
+        ([1_024.0, 300.0, 0.0, 0.0], 1.0, 1.0),
+        ([corner, 300.0, 0.0, 0.0], 1.0, 1.0),
+        ([corner, 512.0, 0.0, 0.0], 1.0, 1.0),
+        ([edge, 600.0, 0.0, 0.0], 0.9, 0.95),
+        ([800.0, 800.0, 0.0, 0.0], 1.0, 1.0),
+        ([edge, 800.0, 0.0, 0.0], 0.35, 0.45),
+        // whole as far out as the camera is high, gone at four times that
+        ([1_024.0, 1_024.0, 0.0, 0.0], 1.0, 1.0),
+        ([4_096.0, 1_024.0, 0.0, 0.0], 0.0, 0.0),
+        ([1_500.0, 1_500.0, 0.0, 0.0], 1.0, 1.0),
+        ([3_000.0, 1_500.0, 0.0, 0.0], 0.7, 0.78),
+        ([6_000.0, 1_500.0, 0.0, 0.0], 0.0, 0.0),
+        ([3_000.0, 3_000.0, 0.0, 0.0], 1.0, 1.0),
+        ([12_000.0, 3_000.0, 0.0, 0.0], 0.0, 0.0),
+        ([corner, 3_000.0, 0.0, 0.0], 0.0, 0.0),
+        // never later than at the sea's own edge
+        ([4_096.0, 8_000.0, 0.0, 0.0], 1.0, 1.0),
+        ([edge, 8_000.0, 0.0, 0.0], 0.0, 0.0),
+        // left as it is: a curved planet, and the far terrain's coasts
+        ([corner, 3_000.0, 1.0, 0.0], 1.0, 1.0),
+        ([corner, 3_000.0, 0.0, 2.0], 1.0, 1.0),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|case| case.0).collect();
+    let Some(kept) = crate::blend_tests::evaluate(&source, &inputs) else {
+        return;
+    };
+    for ((at, least, most), kept) in cases.iter().zip(kept) {
+        assert!(
+            kept >= least - 1e-4 && kept <= most + 1e-4,
+            "{kept} left at {at:?}, not {least} to {most}"
+        );
+    }
+}

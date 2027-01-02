@@ -211,7 +211,7 @@ struct Frame {
     spot_lights: array<vec4<i32>, 4>,
     spot_fade: array<vec4<f32>, 4>,
     contact: vec4<f32>,         // x: 1 = the contact shadows' mask is read (main view), y: 1 = blended faces opaque to the eye cast it
-    features: vec4<u32>,        // x: FEATURE_* bits, in every pass (main view, reflections, probes); y: the rain's shelter map + 1 (0: none); z: FEATURE_FACE_SELECT_SLOT; w: 1 where the volumetric clouds replace the Legacy layer (main view)
+    features: vec4<u32>,        // x: FEATURE_* bits, in every pass (main view, reflections, probes); y: the rain's shelter map + 1 (0: none); z: FEATURE_FACE_SELECT_SLOT; w: FEATURE_VOLUMETRIC_CLOUDS (main view), FEATURE_FAR_TERRAIN
     // Motion vectors (main view; zero in the other passes), without the TAA
     // jitter: this frame's view-projection for positions relative to `eye`,
     // the last frame's for the same positions, and this frame's clip space
@@ -332,6 +332,13 @@ const FEATURE_TEMPORAL_AA: u32 = 2u;
 // frame.features.z: the slot of the face-select pattern's texture (0: the
 // procedural stand-in), see FEATURE_FACE_SELECT_SLOT in renderer.rs
 const FEATURE_FACE_SELECT_SLOT: u32 = 2u;
+
+// frame.features.w: the volumetric clouds replace the Legacy layer (the main
+// view's bit alone)
+const FEATURE_VOLUMETRIC_CLOUDS: u32 = 1u;
+// frame.features.w: the far terrain is drawn (far_terrain.wgsl), in every
+// pass; not folded into the pipelines, its first tiles come at any time
+const FEATURE_FAR_TERRAIN: u32 = 2u;
 
 fn deferred_emissive_off() -> bool {
     return (frame_features_x() & FEATURE_NO_EMISSIVE) != 0u;
