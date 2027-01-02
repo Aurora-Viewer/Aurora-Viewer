@@ -137,56 +137,58 @@ fn strip(
     // manager shows its `state.message`, until a later save succeeds.
     let message_id = egui::Id::unique(("ao_mini_set", "message"));
     let ready = quick::swimming_guard(catalog, account, prefs);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        // the grip, in the line's middle
-        let (grip, _) = ui.allocate_exact_size(Vec2::new(GRIP, FIELD.y), egui::Sense::hover());
-        widgets::paint_glyph(ui.painter(), "grip-vertical", grip.center(), 13.0, p.muted_dim);
-        let field = now_playing(ui, p, catalog, runtime, account, busy, manager_open, close, out);
-        strip_menu(&field, p, manager_open, close);
-        let tip = aurora_i18n::text(if account.enabled { "ao-turn-off" } else { "ao-turn-on" });
-        if toggle_button(ui, p, "power", tip, account.enabled, true).clicked() {
-            account.enabled = !account.enabled;
-            if account.enabled {
-                runtime.stands = true;
-                runtime.paused = false;
+    let field = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            // the grip, in the line's middle
+            let (grip, _) = ui.allocate_exact_size(Vec2::new(GRIP, FIELD.y), egui::Sense::hover());
+            widgets::paint_glyph(ui.painter(), "grip-vertical", grip.center(), 13.0, p.muted_dim);
+            let field = now_playing(ui, p, catalog, runtime, account, busy, manager_open, close, out);
+            let tip = aurora_i18n::text(if account.enabled { "ao-turn-off" } else { "ao-turn-on" });
+            if toggle_button(ui, p, "power", tip, account.enabled, true).clicked() {
+                account.enabled = !account.enabled;
+                if account.enabled {
+                    runtime.stands = true;
+                    runtime.paused = false;
+                }
+                out.push(Action::Preferences);
             }
-            out.push(Action::Preferences);
-        }
-        let set = catalog.selected(account.selected);
-        let mut draw = |ui: &mut egui::Ui, icon: &str, _word: Option<&str>, tip: &str, on: bool, enabled: bool| {
-            quick::icon_toggle(ui, p, icon, tip, on, enabled, BUTTON)
-        };
-        quick::cycle_buttons(ui, set, inv, runtime, account.enabled, busy, &mut draw, out);
-        let sits = set.is_some_and(|s| s.sits);
-        if toggle_button(ui, p, "armchair", aurora_i18n::tr!("ao-sits"), sits, !busy && set.is_some()).clicked()
-            && let Some(set) = set
-        {
-            quick::save_sits(ui, inv, set, !sits, message_id, out);
-        }
-        let shown = prefs.swimming && ready;
-        // the reason swimming waits, as the toolbar panel says it
-        let tip = if ready {
-            aurora_i18n::tr!("movement-swimming")
-        } else if catalog.failed {
-            aurora_i18n::tr!("ao-fetch-failed")
-        } else if catalog.loading {
-            aurora_i18n::tr!("ao-loading")
-        } else {
-            aurora_i18n::tr!("ao-swim-required")
-        };
-        if toggle_button(ui, p, "swimming", tip, shown, ready).clicked() {
-            prefs.set_water_mode(false, !shown, ready);
-        }
-        if toggle_button(ui, p, "walk", aurora_i18n::tr!("movement-water-walk"), prefs.water_walk, true).clicked() {
-            prefs.set_water_mode(true, !prefs.water_walk, ready);
-        }
-        // Opens (or expands) the full AO window; the mini window stays
-        // open, unlike FloaterAO::onClickMore (see the module comment).
-        if toggle_button(ui, p, "settings-filled", aurora_i18n::tr!("ao-quick-manager"), false, true).clicked() {
-            widgets::open_floater(ui.ctx(), "ao", manager_open);
-        }
-    });
+            let set = catalog.selected(account.selected);
+            let mut draw = |ui: &mut egui::Ui, icon: &str, _word: Option<&str>, tip: &str, on: bool, enabled: bool| {
+                quick::icon_toggle(ui, p, icon, tip, on, enabled, BUTTON)
+            };
+            quick::cycle_buttons(ui, set, inv, runtime, account.enabled, busy, &mut draw, out);
+            let sits = set.is_some_and(|s| s.sits);
+            if toggle_button(ui, p, "armchair", aurora_i18n::tr!("ao-sits"), sits, !busy && set.is_some()).clicked()
+                && let Some(set) = set
+            {
+                quick::save_sits(ui, inv, set, !sits, message_id, out);
+            }
+            let shown = prefs.swimming && ready;
+            // the reason swimming waits, as the toolbar panel says it
+            let tip = if ready {
+                aurora_i18n::tr!("movement-swimming")
+            } else if catalog.failed {
+                aurora_i18n::tr!("ao-fetch-failed")
+            } else if catalog.loading {
+                aurora_i18n::tr!("ao-loading")
+            } else {
+                aurora_i18n::tr!("ao-swim-required")
+            };
+            if toggle_button(ui, p, "swimming", tip, shown, ready).clicked() {
+                prefs.set_water_mode(false, !shown, ready);
+            }
+            if toggle_button(ui, p, "walk", aurora_i18n::tr!("movement-water-walk"), prefs.water_walk, true).clicked() {
+                prefs.set_water_mode(true, !prefs.water_walk, ready);
+            }
+            // Opens (or expands) the full AO window; the mini window stays
+            // open, unlike FloaterAO::onClickMore (see the module comment).
+            if toggle_button(ui, p, "settings-filled", aurora_i18n::tr!("ao-quick-manager"), false, true).clicked() {
+                widgets::open_floater(ui.ctx(), "ao", manager_open);
+            }
+            field
+        })
+        .inner;
     if let Some(message) = ui.data(|d| d.get_temp::<String>(message_id)) {
         ui.label(RichText::new(message).color(p.warn));
     }
@@ -194,12 +196,21 @@ fn strip(
     if catalog.failed {
         ui.label(RichText::new(aurora_i18n::tr!("ao-fetch-failed")).color(p.warn));
     }
+    // A right click anywhere on the strip (grip, buttons or glass margins)
+    // opens the strip's menu at the pointer, not only on the now-playing box.
+    let strip_rect = ui.min_rect().expand(MARGIN);
+    let secondary_pos = ui
+        .ctx()
+        .input(|i| i.pointer.secondary_clicked().then_some(i.pointer.interact_pos()).flatten());
+    let on_strip = secondary_pos
+        .is_some_and(|pos| !field.secondary_clicked() && strip_rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id()));
+    strip_menu(&field, p, on_strip, manager_open, close);
 }
 
 /// The strip's right-click menu: the full AO window, and closing the strip.
 /// (An id of its own: a left click on the same field lists the sets.)
-fn strip_menu(response: &egui::Response, p: &Palette, manager_open: &mut bool, close: &mut bool) {
-    super::super::menu::context_menu_of_button(response, p, |ui| {
+fn strip_menu(response: &egui::Response, p: &Palette, also: bool, manager_open: &mut bool, close: &mut bool) {
+    super::super::menu::context_menu_also(response, p, also, |ui| {
         if super::super::menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ao-quick-manager")) {
             widgets::open_floater(ui.ctx(), "ao", manager_open);
         }
@@ -285,28 +296,29 @@ fn now_playing(
         p.ink,
     );
     let response = response.on_hover_text(aurora_i18n::tr!("ao-mini-sets-tip"));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, &name));
-    if busy || catalog.sets.is_empty() {
-        return response;
-    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     // in the order "Your sets" gives them
     let sets = account.ordered(&catalog.sets);
     super::super::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-        for set in sets {
-            let tag = if set.default {
-                aurora_i18n::tr!("ao-loads-at-login")
-            } else if set.swimming_ready() {
-                aurora_i18n::tr!("ao-swim-ready-tag")
-            } else {
-                ""
-            };
-            let icon = if set.id == account.selected { "check" } else { "" };
-            if super::super::menu::item_tag(ui, p, icon, &set.name, tag) && account.selected != set.id {
-                account.selected = set.id;
-                out.push(Action::Preferences);
-            }
+        if !sets.is_empty() {
+            ui.add_enabled_ui(!busy, |ui| {
+                for set in sets {
+                    let tag = if set.default {
+                        aurora_i18n::tr!("ao-loads-at-login")
+                    } else if set.swimming_ready() {
+                        aurora_i18n::tr!("ao-swim-ready-tag")
+                    } else {
+                        ""
+                    };
+                    let icon = if set.id == account.selected { "check" } else { "" };
+                    if super::super::menu::item_tag(ui, p, icon, &set.name, tag) && !busy && account.selected != set.id {
+                        account.selected = set.id;
+                        out.push(Action::Preferences);
+                    }
+                }
+            });
+            super::super::menu::separator(ui, p);
         }
-        super::super::menu::separator(ui, p);
         if super::super::menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ao-manage-sets")) {
             widgets::open_floater(ui.ctx(), "ao", manager_open);
         }
