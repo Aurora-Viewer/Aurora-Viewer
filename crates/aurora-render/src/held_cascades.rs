@@ -478,6 +478,11 @@ struct Held {
     made: Instant,
     /// The shares of its casters the layer holds, of [`SHARES`].
     shares: u32,
+    /// How many steps of depth the cascade's tile may be from the layer's
+    /// ([`steps_of`]): the tile's depths follow the cascade's centre, which
+    /// a turn of the view takes around the eye, and the layer holds only
+    /// the casters within the tile's depths wherever that puts them.
+    steps: i64,
     /// For [`History`]: how it was made, what was drawn again in it since,
     /// and how far its window went each way (least and most, across and
     /// up).
@@ -609,8 +614,20 @@ fn gone(h: &Held, fit: &Fit, i: &Inputs) -> Option<f32> {
         && i.reach <= h.reach * REACH_MOST
         && i.scale >= h.scale
         && i.scale <= h.scale / SCALE_HELD * SCALE_MOST;
+    // (a cascade whose centre went further from the eye than the layer was
+    // made for: its tile's depths could leave a caster of the layer out)
+    let within = (depth_of(&h.sun, h.anchor, fit.center) - h.depth).abs() <= h.steps;
     let gone = (h.eye.distance(i.eye) / DRIFT).max(turn(h.sun.light, i.light) / LIGHT_TURN);
-    (stands && gone < 1.0).then_some(gone)
+    (stands && within && gone < 1.0).then_some(gone)
+}
+
+/// How many steps of depth a cascade's tile can be from those of a layer
+/// made for `eye`, while the eye stays within [`DRIFT`] of it and the
+/// cascade's centre as far from the eye as it is: the layer's depths are
+/// the eye's, the tile's its centre's, which is on any side of the eye as
+/// the view turns.
+fn steps_of(fit: &Fit, eye: Vec3) -> i64 {
+    ((f64::from(fit.center.distance(eye)) + f64::from(DRIFT)) / DEPTH_STEP).ceil() as i64
 }
 
 /// A layer for the frame's cascade, which holds nothing yet.
@@ -629,6 +646,7 @@ fn fresh(fit: &Fit, i: &Inputs) -> Held {
         window,
         made: i.now,
         shares: 0,
+        steps: steps_of(fit, i.eye),
         way: Way::Place,
         again: [0; 2],
         went: [window; 2],
@@ -655,9 +673,16 @@ fn map_of(h: &Held, fit: &Fit, side: u32, window: [i64; 2], layer: u32) -> Map {
         layer,
         light: h.sun.light,
         eye: [h.eye.x, h.eye.y, h.eye.z, DRIFT],
-        // (a step of depth and the near plane short of the layer's
-        // depths, and a little more for the roundings)
-        rule: [h.reach, h.scale, (r + pad - DEPTH_STEP - 0.6) as f32, 0.0],
+        // (short of the layer's depths by the steps the tile's may be from
+        // them, one more for the layer's own and the near plane, and a
+        // little more for the roundings: within the tile's depths wherever
+        // the view looks)
+        rule: [
+            h.reach,
+            h.scale,
+            (r + pad - DEPTH_STEP * (h.steps + 1) as f64 - 0.6).max(0.0) as f32,
+            0.0,
+        ],
     }
 }
 
@@ -2098,6 +2123,46 @@ mod tests {
         }
         // (30 m: each some four to eight times)
         assert!(made.iter().all(|&n| (4..=10).contains(&n)), "{made:?}");
+    }
+
+    /// A caster the rule of a layer takes is within the depths of the
+    /// cascade's tile wherever the view looks while the layer stands: the
+    /// tile's depths follow the cascade's centre, which a turn of the view
+    /// takes to the other side of the eye.
+    #[test]
+    fn a_kept_caster_is_within_the_tile_s_depths_wherever_the_view_looks() {
+        let changes = StillChanges::default();
+        let eye = Vec3::new(120.0, 80.0, 25.0);
+        let i = inputs(eye, &changes, Instant::now());
+        for (k, first) in i.fits.iter().enumerate() {
+            let h = fresh(first, &i);
+            let rule = map_of(&h, first, SIDE, h.window, 0).rule;
+            let ahead = first.center.distance(eye);
+            for toward in [-1.0f32, 1.0] {
+                // at the far end of what the rule takes along the light
+                let radius = 1.0;
+                let caster = eye + light() * (toward * (rule[2] - radius - 0.01));
+                assert!((caster - eye).dot(light()).abs() + radius <= rule[2]);
+                for way in [Vec3::X, -Vec3::X, light(), -light(), Vec3::Y] {
+                    let fit = Fit {
+                        center: eye + way * ahead,
+                        radius: first.radius,
+                    };
+                    assert!(gone(&h, &fit, &i).is_some());
+                    let window = window_of(&h.sun, h.anchor, fit.center, h.radius, SIDE);
+                    let m = map_of(&h, &fit, SIDE, window, 0);
+                    for end in [-radius, radius] {
+                        let z = m.vp.project_point3(caster + light() * end).z;
+                        assert!(
+                            (0.0..=1.0).contains(&z),
+                            "cascade {k}, caster {toward} along the light, the view {way}: depth {z}"
+                        );
+                        let z = m.layer_vp.project_point3(caster + light() * end).z;
+                        assert!((0.0..=1.0).contains(&z), "cascade {k}: the layer's depth {z}");
+                    }
+                }
+            }
+        }
     }
 
     /// `AURORA_KEPT_SUN=check`: a comparison carries what its layer went

@@ -22155,8 +22155,14 @@ What the inventory must show with these scenarios:
   a still caster came, went, moved or changed. It then lays the layer over
   the tile and draws over it what moves, the terrain, and the still casters
   too near a limit to be kept: within 8 m of the shadow distance or of the
-  fade at the draw distance, or too small on screen to cast from 8 m
-  further. A caster whose faces changed where it stands (a level of detail)
+  fade at the draw distance, too small on screen to cast from 8 m
+  further, or near an end of the cascade's depths (400 m to the sun's
+  side of its sphere and behind it). The tile's depths follow the
+  cascade's centre, which a turn of the view takes around the eye, so a
+  layer holds the casters that are within them wherever the view looks:
+  those less far from the eye along the light than the sphere's radius
+  and 400 m, less the distance from the eye to the cascade's centre and
+  some 24 to 40 m. A caster whose faces changed where it stands (a level of detail)
   is drawn with what moves for half a second, while it fades in.
   - A layer is made again when the eye has gone 5 to 7 m from where it was
     made (one layer at a time), when the cascade's size, the shadow
@@ -22205,8 +22211,7 @@ What the inventory must show with these scenarios:
     under the finer one's square too, where the nearest of the two depths
     is kept (there the picture is the one of `AURORA_SHADOW_LEGACY=separate`,
     which the filling from the finer map differs from by a texel of the
-    coarser one here and there); a still caster more than 400 m nearer the sun than a
-    cascade's sphere, which a frame without layers cut off, casts; and the
+    coarser one here and there); and the
     chessboard a half-clear face casts through is the layer's, so it stays
     on the face as the camera moves where it was the tile's. The texels are
     the same grid's.
