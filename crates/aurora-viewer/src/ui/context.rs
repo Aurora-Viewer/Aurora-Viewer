@@ -220,6 +220,9 @@ pub struct ObjectFacts {
     pub detach: bool,
     /// The prim the menu is about (nil in the menus of avatars and land).
     pub id: Uuid,
+    /// Simulator identity of that prim, for Touch (`Object.Touch`). None in
+    /// the menus of avatars and land, and until the clicked object is known.
+    pub key: Option<ObjKey>,
     /// enable_object_touch: the prim or its parent handles touches.
     pub touch: bool,
     /// enable_object_sit: not already sitting on it.
