@@ -16852,6 +16852,7 @@ impl App {
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
             self.command_search.demo_input(self.frame_count, &mut raw);
+            raw.events.extend(crate::ik_edit::poser::drag_demo_events(self.frame_count));
             raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
