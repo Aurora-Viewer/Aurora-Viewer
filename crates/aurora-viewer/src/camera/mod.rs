@@ -2588,6 +2588,20 @@ impl Camera {
         });
     }
 
+    /// Left-drag orbit after ClickOnAvatarKeepsCamera. When `after_aim` is
+    /// true, drop the aim transition so the orbit follows the mouse at once
+    /// (no ZoomTime glide under the pointer). A repeated press that skipped
+    /// [`Self::focus_own_surface`] keeps a running aim and leaves smoothing
+    /// on, so clicking again before ZoomTime ends does not snap.
+    pub fn begin_keep_camera_orbit(&mut self, after_aim: bool) {
+        if after_aim {
+            self.anim = None;
+            self.smoothing_stop = true;
+            self.focus_offset = self.focus_offset_target;
+        }
+        self.begin_drag(false);
+    }
+
     pub fn end_drag(&mut self) {
         // (its zoom ends its glide: `follow_drag_zoom`)
         self.tool = None;
@@ -2726,9 +2740,12 @@ impl Camera {
     }
 
     /// Left-drag on our avatar with ClickOnAvatarKeepsCamera: orbit the view
-    /// without turning the agent (Legacy Viewer while stationary). Uses the
-    /// same full-window 360° scale and sensitivity as [`Self::drag`].
-    pub fn avatar_keep_orbit_drag(&mut self, dx: f32, dy: f32, width: f32, sensitivity: f32, agent: &mut AgentState) {
+    /// without turning the agent (Firestorm while stationary). Same rate and
+    /// path as [`Self::orbit_drag`] (the right drag) once past LLToolCamera's
+    /// slop, so left and right feel the same after the click has aimed at
+    /// the body. The Second Life viewer and Firestorm wait for that small
+    /// movement before the camera tool starts orbiting.
+    pub fn avatar_keep_orbit_drag(&mut self, dx: f32, dy: f32, sensitivity: f32, agent: &mut AgentState) {
         let Some(t) = &mut self.tool else {
             return;
         };
@@ -2739,15 +2756,7 @@ impl Camera {
         if !t.outside_x && !t.outside_y {
             return;
         }
-        let (dx, dy) = (dx * sensitivity, dy * sensitivity);
-        let k = TAU / width.max(1.0);
-        if self.focus_on_avatar && self.third_person() {
-            self.orbit_yaw -= dx * k;
-            self.pitch_by(dy * k);
-        } else {
-            self.orbit_around(-dx * k, agent);
-            self.orbit_over(dy * k);
-        }
+        self.orbit_drag(dx, dy, sensitivity, agent);
     }
 
     /// Mouselook: the mouse turns the avatar and tilts its view.
@@ -10676,24 +10685,194 @@ mod tests {
     #[test]
     fn avatar_keep_orbit_drag_does_not_turn_the_avatar_while_stationary() {
         // ClickOnAvatarKeepsCamera while still on follow: left-drag orbits
-        // (orbit_yaw) without mouse-steer turning the agent.
+        // (orbit_yaw) without mouse-steer turning the agent, at the right
+        // drag's rate.
         let (mut w, mut cam, s, _) = focused_object();
         cam.set_focus_on_avatar(true, false, false, &mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
         w.agent.yaw = 0.0;
         let heading = w.agent.yaw;
         let focus = (cam.focus_point(), cam.focus_object_id());
-        cam.begin_drag(false);
-        cam.avatar_keep_orbit_drag(2.0, 0.0, 1280.0, 1.0, &mut w.agent);
+        cam.begin_keep_camera_orbit(true);
+        cam.avatar_keep_orbit_drag(2.0, 0.0, 1.0, &mut w.agent);
+        assert_eq!(cam.orbit_yaw, 0.0, "inside the drag threshold");
         assert_eq!(w.agent.yaw, heading, "inside the drag threshold");
-        cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, 1.0, &mut w.agent);
+        cam.avatar_keep_orbit_drag(256.0, 0.0, 1.0, &mut w.agent);
         assert_eq!(w.agent.yaw, heading, "stationary keep-camera orbit must not steer");
         assert_eq!((cam.focus_point(), cam.focus_object_id()), focus);
-        assert!(cam.orbit_yaw.abs() > 0.1, "the follow camera orbited");
+        assert!((cam.orbit_yaw + 256.0 * DRAG_RATE).abs() < 1e-5, "same turn as the right drag");
         cam.fold_orbit(&mut w.agent);
         assert!(
-            (w.agent.yaw - (-256.0 * TAU / 1280.0)).abs() < 1e-5,
+            (w.agent.yaw + 256.0 * DRAG_RATE).abs() < 1e-5,
             "movement folds the orbit into heading"
+        );
+    }
+
+    #[test]
+    fn keep_camera_left_orbit_matches_right_drag_rate_around_a_hit() {
+        // After aiming at the body, left keep-camera orbit and right drag
+        // move the detached focus offset by the same amount for the same
+        // motion (same orbit_drag path and DRAG_RATE).
+        let (mut w, mut cam, s, _) = focused_object();
+        cam.set_focus_on_avatar(true, false, false, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        let hit = cam.avatar.position + Vec3::new(0.15, 0.2, 0.9);
+        let object = pick_focus_object(&w, w.objects.index_of_uuid(&w.agent_id).unwrap(), Instant::now());
+        cam.focus_own_surface(hit, object, None, &s);
+        cam.begin_keep_camera_orbit(true);
+        let before = cam.focus_offset_target;
+        cam.avatar_keep_orbit_drag(200.0, 0.0, 1.0, &mut w.agent);
+        let left = cam.focus_offset_target;
+        let (mut w2, mut cam2, s2, _) = focused_object();
+        cam2.set_focus_on_avatar(true, false, false, &mut w2.agent, &s2);
+        settle(&mut cam2, &mut w2, &s2);
+        cam2.focus_own_surface(hit, object, None, &s2);
+        cam2.begin_keep_camera_orbit(true);
+        cam2.orbit_drag(200.0, 0.0, 1.0, &mut w2.agent);
+        let right = cam2.focus_offset_target;
+        assert!((left - right).length() < 1e-4, "left {left} vs right {right}");
+        assert!((left - before).length() > 0.01, "orbit should move the focus offset");
+    }
+
+    #[test]
+    fn a_sub_threshold_keep_camera_move_does_not_orbit() {
+        // LLToolCamera's slop: a click's tiny motion must not start the orbit.
+        let (mut w, mut cam, s, _) = focused_object();
+        cam.set_focus_on_avatar(true, false, false, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        let hit = cam.avatar.position + Vec3::new(0.15, 0.2, 0.9);
+        let object = pick_focus_object(&w, w.objects.index_of_uuid(&w.agent_id).unwrap(), Instant::now());
+        cam.focus_own_surface(hit, object, None, &s);
+        cam.begin_keep_camera_orbit(true);
+        let before = (cam.focus_offset_target, cam.orbit_yaw, cam.pitch);
+        cam.avatar_keep_orbit_drag(SLOP_RANGE - 1.0, 0.0, 1.0, &mut w.agent);
+        assert_eq!(cam.focus_offset_target, before.0, "focus offset inside the slop");
+        assert_eq!(cam.orbit_yaw, before.1, "orbit yaw inside the slop");
+        assert_eq!(cam.pitch, before.2, "pitch inside the slop");
+        cam.avatar_keep_orbit_drag(1.0, 0.0, 1.0, &mut w.agent);
+        assert_ne!(cam.focus_offset_target, before.0, "past the slop the focus offset moves");
+    }
+
+    #[test]
+    fn a_repeated_keep_camera_press_keeps_smoothing() {
+        // With smoothing on, releasing mid-orbit and pressing the avatar again
+        // without a new aim must not snap the eye to the unfinished goal.
+        let quick = CameraSettings {
+            smoothing: 0.0,
+            zoom_time: 0.0,
+            ..Default::default()
+        };
+        let s = CameraSettings {
+            smoothing: *SMOOTHING_RANGE.end(),
+            ..quick.clone()
+        };
+        let lagging = |after_aim: bool| {
+            let mut w = hover_world(false);
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &quick);
+            let idx = w.objects.index_of_uuid(&w.agent_id).unwrap();
+            let object = pick_focus_object(&w, idx, Instant::now());
+            let hit = cam.avatar.position + Vec3::new(0.1, -0.25, 0.85);
+            cam.focus_own_surface(hit, object, None, &quick);
+            cam.begin_keep_camera_orbit(true);
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            cam.end_drag();
+            cam.begin_keep_camera_orbit(false);
+            cam.avatar_keep_orbit_drag(220.0, 0.0, 1.0, &mut w.agent);
+            cam.end_drag();
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            let mid = cam.position;
+            cam.begin_keep_camera_orbit(after_aim);
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            cam.position.distance(mid)
+        };
+        let kept = lagging(false);
+        let snapped = lagging(true);
+        assert!(snapped > 0.5, "an after-aim press jumps toward the unfinished goal: {snapped}");
+        assert!(
+            kept < snapped * 0.25,
+            "a repeated press must keep smoothing ({kept}), not jump like after_aim ({snapped})"
+        );
+    }
+
+    #[test]
+    fn a_repeated_keep_camera_press_keeps_a_running_aim() {
+        // Alt-aim starts a ZoomTime glide. A later plain press that skips
+        // re-aiming must leave that glide alone: clearing it snapped the
+        // viewing direction to the unfinished focus.
+        let s = CameraSettings {
+            smoothing: 0.0,
+            zoom_time: 1.0,
+            ..Default::default()
+        };
+        let mut w = hover_world(false);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let idx = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let object = pick_focus_object(&w, idx, Instant::now());
+        let hit = cam.avatar.position + Vec3::new(0.2, 0.35, 1.1);
+        cam.alt_focus(hit, object, (hit + Vec3::X, Vec3::NEG_X), &mut w.agent, &s);
+        assert!(cam.anim.is_some(), "alt focus starts the aim transition");
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(cam.anim.is_some(), "aim still running after one frame");
+        let mid_target = cam.target;
+        cam.begin_keep_camera_orbit(false);
+        assert!(cam.anim.is_some(), "a press without a new aim keeps the transition");
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(
+            cam.target.distance(mid_target) < 0.2,
+            "kept aim continues from the mid glide, not the final focus: mid {mid_target} now {}",
+            cam.target
+        );
+        // By contrast, after_aim cancels the transition and takes the final focus.
+        let mut snapped = hover_world(false);
+        let mut cam2 = Camera::default();
+        settle(&mut cam2, &mut snapped, &s);
+        cam2.alt_focus(hit, object, (hit + Vec3::X, Vec3::NEG_X), &mut snapped.agent, &s);
+        cam2.update(&mut snapped, &s, &frame(1.0 / 60.0));
+        let mid2 = cam2.target;
+        cam2.begin_keep_camera_orbit(true);
+        cam2.update(&mut snapped, &s, &frame(1.0 / 60.0));
+        assert!(
+            cam2.target.distance(mid2) > cam.target.distance(mid_target),
+            "after_aim jumps farther toward the final focus than a kept aim"
+        );
+    }
+
+    #[test]
+    fn a_second_keep_camera_aim_while_already_on_self_does_not_shrink_distance() {
+        // Re-aiming at the near surface each left press used to shorten the
+        // orbit radius. Once unlocked on our avatar, a later aim keeps the
+        // prior distance (app skips focus_own_surface; this checks the
+        // distance helper the orbit path relies on).
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut w = hover_world(false);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let idx = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let object = pick_focus_object(&w, idx, Instant::now());
+        let hit = cam.avatar.position + Vec3::new(0.1, -0.25, 0.85);
+        cam.focus_own_surface(hit, object, None, &s);
+        cam.anim = None;
+        for _ in 0..30 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        let distance = cam.focus_offset_target.length();
+        assert!(distance > 1.0, "{distance}");
+        // Simulate the app skipping a second aim: distance must stay put
+        // across an orbit that matches the right drag.
+        cam.begin_keep_camera_orbit(false);
+        cam.avatar_keep_orbit_drag(120.0, 40.0, 1.0, &mut w.agent);
+        for _ in 0..10 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        assert!(
+            (cam.focus_offset_target.length() - distance).abs() < 0.05,
+            "orbit changed distance from {distance} to {}",
+            cam.focus_offset_target.length()
         );
     }
 
@@ -10726,8 +10905,8 @@ mod tests {
 
     #[test]
     fn keep_camera_click_aims_at_the_hit_without_snapping_behind() {
-        // Legacy Viewer: pickCallback always, setFocusOnAvatar only when the
-        // option is off. Keep position/lens; focus moves to the body hit.
+        // The Second Life viewer: pickCallback always, setFocusOnAvatar only
+        // when the option is off. Keep position/lens; focus moves to the body hit.
         let (mut w, mut cam, s, _) = focused_object();
         cam.set_focus_on_avatar(true, false, false, &mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
@@ -10742,8 +10921,8 @@ mod tests {
         assert!((cam.fov_y - fov).abs() < 1e-5, "lens kept");
         w.agent.yaw = 0.0;
         let heading = w.agent.yaw;
-        cam.begin_drag(false);
-        cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, 1.0, &mut w.agent);
+        cam.begin_keep_camera_orbit(true);
+        cam.avatar_keep_orbit_drag(256.0, 0.0, 1.0, &mut w.agent);
         assert_eq!(w.agent.yaw, heading, "orbit around the hit must not steer");
         assert!((cam.focus_target - hit).length() < 1e-3, "focus stays on the hit");
     }
@@ -10878,8 +11057,8 @@ mod tests {
                 "the posed surface received the joint offset twice"
             );
             let heading = world.agent.yaw;
-            camera.begin_drag(false);
-            camera.avatar_keep_orbit_drag(150.0, 0.0, 1280.0, 1.0, &mut world.agent);
+            camera.begin_keep_camera_orbit(true);
+            camera.avatar_keep_orbit_drag(150.0, 0.0, 1.0, &mut world.agent);
             camera.update(&mut world, &settings, &input);
             assert_eq!(world.agent.yaw, heading);
             assert!(camera.target.abs_diff_eq(hit, 1e-3));
@@ -10959,28 +11138,40 @@ mod tests {
     #[test]
     fn slow_vertical_drags_keep_tilting_at_a_low_sensitivity() {
         let (width, sensitivity, moves) = (7680.0, 0.1, 200);
-        let step = sensitivity * TAU / width;
-        assert!(step < 1e-4, "{step}: under the old threshold");
         for steering in [true, false] {
+            // Keep-camera uses the right-drag rate: a full pixel at sensitivity
+            // 0.1 is above the old 1e-4 pitch threshold, so move a tenth of a
+            // pixel there while steering keeps a full pixel of width-scaled turn.
+            let dy = if steering { 1.0 } else { 0.1 };
+            let step = if steering {
+                sensitivity * TAU / width
+            } else {
+                sensitivity * DRAG_RATE * dy
+            };
+            assert!(step < 1e-4, "{step}: under the old threshold");
             let s = CameraSettings::default();
             let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
             let mut cam = Camera::default();
             settle(&mut cam, &mut w, &s);
             let mut agent = w.agent.clone();
-            cam.begin_drag(steering);
-            let mut drag = |cam: &mut Camera, dy: f32| {
+            if steering {
+                cam.begin_drag(true);
+            } else {
+                cam.begin_keep_camera_orbit(true);
+            }
+            let mut drag = |cam: &mut Camera, amount: f32| {
                 if steering {
-                    cam.drag(ToolMode::Zoom, 0.0, dy, width, sensitivity, &mut agent);
+                    cam.drag(ToolMode::Zoom, 0.0, amount, width, sensitivity, &mut agent);
                 } else {
-                    cam.avatar_keep_orbit_drag(0.0, dy, width, sensitivity, &mut agent);
+                    cam.avatar_keep_orbit_drag(0.0, amount, sensitivity, &mut agent);
                 }
             };
-            // past the slop, there and back
+            // past the camera-tool slop, there and back
             drag(&mut cam, SLOP_RANGE);
             drag(&mut cam, -SLOP_RANGE);
             let before = cam.pitch;
             for _ in 0..moves {
-                drag(&mut cam, 1.0);
+                drag(&mut cam, dy);
             }
             let tilted = cam.pitch - before;
             let expected = step * moves as f32;
