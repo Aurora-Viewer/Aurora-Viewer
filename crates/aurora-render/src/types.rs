@@ -3796,7 +3796,9 @@ pub struct RenderStats {
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).
     /// None until the backend has answered a frame, and while pipelines
-    /// compile (a set for another G-buffer format leaves them as asked).
+    /// compile (a set for another G-buffer format leaves them as asked). As
+    /// asked too once the driver failed to compile them for good
+    /// (renderer.rs `SetsFailed`): the frames do without them from then on.
     pub settings: Option<RenderSettings>,
     /// The same, given while pipelines compile too when the picture would be
     /// the same with them (`ShaderPaths::photo_waits`): what a photo waits

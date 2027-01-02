@@ -4201,6 +4201,12 @@ pub(crate) struct Backend {
     /// The pipelines being compiled for other samples, SSR, another
     /// G-buffer format or Ray Reconstruction, if any.
     pipeline_build: Option<PipelineBuild>,
+    /// The sets that came with a pipeline missing ([`SetsFailed`]).
+    sets_failed: SetsFailed,
+    /// The set the frames draw with is one of them: taken all the same, with
+    /// no other to draw with (the start's, or a photo's without Ray
+    /// Reconstruction). A whole one takes its place as soon as there is one.
+    set_incomplete: bool,
     /// This frame draws a photo or film frame, or belongs to a photo drawn
     /// in parts (its whole drawn small, its tiles, the frames between
     /// them: `FrameParams::photo_job`) or a 360° capture: a
@@ -7400,6 +7406,86 @@ struct PipelineBuild {
     done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines, bool)>,
 }
 
+/// What a set of the scene's pipelines is compiled for: the samples, the
+/// G-buffer's format, Ray Reconstruction's base colour and the optional
+/// shader paths, as in [`PipelineBuild`].
+type SetKey = (u32, Option<wgpu::TextureFormat>, bool, ShaderPaths);
+
+impl PipelineBuild {
+    fn key(&self) -> SetKey {
+        (self.samples, self.gbuf, self.albedo, self.paths)
+    }
+}
+
+/// The sets with every shader path that came with a pipeline missing. There
+/// is none to take in their place (`PathUse::keep_all` is for the others),
+/// and each pass that sets a missing pipeline voids its whole frame: the
+/// frames keep the set they have. Apple's compiler, once it died on one set,
+/// may refuse pipelines of the next that it takes a moment later (M4): each
+/// is compiled again, [`Self::TRIES`] times in all. It stays known when
+/// others fail too, as in [`StFailed`].
+#[derive(Debug, Default)]
+struct SetsFailed(Vec<SetFailed>);
+
+#[derive(Debug)]
+struct SetFailed {
+    key: SetKey,
+    tries: u32,
+    wait: crate::gpu_alloc::Backoff,
+}
+
+/// What a frame does without the set its settings want, which came with a
+/// pipeline missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetMissing {
+    /// It is compiled again in a moment, or one with every path is: a photo
+    /// and a capture wait for it, as while it compiles.
+    Again,
+    /// It is compiled no more: nothing waits for it, which would be for ever.
+    Never,
+}
+
+impl SetsFailed {
+    const TRIES: u32 = 3;
+
+    /// `key` came with a pipeline missing: what its frames do, and the tries
+    /// it had.
+    fn failed(&mut self, key: SetKey, now: Instant) -> (SetMissing, u32) {
+        let at = self.0.iter().position(|f| f.key == key).unwrap_or_else(|| {
+            self.0.push(SetFailed {
+                key,
+                tries: 0,
+                wait: Default::default(),
+            });
+            self.0.len() - 1
+        });
+        let set = &mut self.0[at];
+        set.tries += 1;
+        set.wait.failed(now);
+        let missing = if set.tries < Self::TRIES {
+            SetMissing::Again
+        } else {
+            SetMissing::Never
+        };
+        (missing, set.tries)
+    }
+
+    /// `key` came whole.
+    fn made(&mut self, key: SetKey) {
+        self.0.retain(|f| f.key != key);
+    }
+
+    /// What a frame that wants `key` does `now`; none: it may be compiled.
+    fn missing(&self, key: SetKey, now: Instant) -> Option<SetMissing> {
+        let set = self.0.iter().find(|f| f.key == key)?;
+        if set.tries >= Self::TRIES {
+            Some(SetMissing::Never)
+        } else {
+            (!set.wait.ready(now)).then_some(SetMissing::Again)
+        }
+    }
+}
+
 /// A shader reload compiling on a worker thread (shader_reload.rs), for
 /// the samples, G-buffer and soft shadows the scene drew with when it started.
 struct ReloadBuild {
@@ -8280,18 +8366,20 @@ impl Backend {
     /// an error scope: what they make again belongs to the start, and a
     /// refused one is remade with the rest (the shadow atlas and the probes
     /// keep the set made before instead, `make_shadows`, `make_probes`).
-    fn apply_frame_settings(&mut self, mut settings: RenderSettings) {
+    /// Gives what [`Self::apply_settings`] does.
+    fn apply_frame_settings(&mut self, mut settings: RenderSettings) -> Option<SetMissing> {
         if self.seed.is_none() {
             crate::gpu_alloc::remake_test(&mut settings.shadow_resolution, &mut settings.probe_slots);
-            self.apply_settings(settings);
+            let missing = self.apply_settings(settings);
             crate::gpu_alloc::remake_test_done();
-            return;
+            return missing;
         }
         let device = self.device.clone();
-        let ((), oom, invalid) = crate::gpu_alloc::scoped_apart(&device, || self.apply_settings(settings));
+        let (missing, oom, invalid) = crate::gpu_alloc::scoped_apart(&device, || self.apply_settings(settings));
         if !self.remake && crate::gpu_alloc::start_remade(oom, invalid, self.oom.targets, self.lost.get()) {
             self.refused_at_start();
         }
+        missing
     }
 
     fn make(init: BackendInit, egui_later: bool, schedule: pipeline_batch::Schedule<'_>) -> Result<Backend, RenderError> {
@@ -9205,7 +9293,7 @@ impl Backend {
             )
             .ok_or_else(|| RenderError::Device("the renderer is not wanted any more".into()))
         };
-        let failed_before = pipelines_failed();
+        let mut failed_before = pipelines_failed();
         let (mut pipelines, mut impostor_pipelines) = make(shader_paths)?;
         // (as a set that fails later, `apply_settings`)
         let keep_all = shader_paths != ShaderPaths::ALL && pipelines_failed() != failed_before && !lost.get();
@@ -9215,7 +9303,16 @@ impl Backend {
                 shader_paths.names()
             );
             shader_paths = ShaderPaths::ALL;
+            failed_before = pipelines_failed();
             (pipelines, impostor_pipelines) = make(shader_paths)?;
+        }
+        // (every path in, and one missing all the same: drawn with until a
+        // whole set is there, `SetsFailed`)
+        let mut sets_failed = SetsFailed::default();
+        let set_incomplete = pipelines_failed() != failed_before && !lost.get();
+        if set_incomplete {
+            sets_failed.failed((msaa_samples, gbuf_pipelines, rr, shader_paths), Instant::now());
+            log::warn!("pipelines with every shader path failed to compile at the start: compiled again in a moment");
         }
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
@@ -9598,6 +9695,8 @@ impl Backend {
             finishers: Helpers::new(2, "aurora-render-finish", finish_encoder),
             msaa_samples,
             pipeline_build: None,
+            sets_failed,
+            set_incomplete,
             capturing: false,
             rr_latched: false,
             capture_open: crate::dlss::CaptureOpen::default(),
@@ -12003,6 +12102,7 @@ impl Backend {
                 unclipped_depth: false,
             },
         );
+        batch.break_for_test();
         let mut done = batch.compile(device, schedule)?;
         let mut wet = |(full, fast): (pipeline_batch::Slot, Option<pipeline_batch::OptionalSlot>)| {
             let full = full.resolve(&mut done);
@@ -13595,6 +13695,7 @@ impl Backend {
         let (samples, gbuf, paths) = (self.msaa_samples, self.gbuf_pipelines, self.shader_paths);
         log::warn!("snapshot: Ray Reconstruction refused for the captures: compiling super resolution's pipelines for them");
         self.pipeline_build = None;
+        let failed_before = pipelines_failed();
         let (scene, impostors) = Self::make_pipelines(
             &self.device,
             &self.frame_layout,
@@ -13615,6 +13716,8 @@ impl Backend {
         )
         .expect("immediate pipelines cannot be cancelled");
         self.rr_compiled = false;
+        // (drawn with all the same, the frame has no other)
+        self.set_incomplete = pipelines_failed() != failed_before;
         // (makes the targets again, `rebuild_targets`)
         self.apply_settings_with(self.settings, Some((samples, gbuf, scene, impostors)));
     }
@@ -14280,8 +14383,10 @@ impl Backend {
     }
 
     /// Apply quality settings (rebuilds pipelines / targets only when
-    /// needed). The anisotropy belongs to the scene's texture table.
-    pub fn apply_settings(&mut self, s: RenderSettings) {
+    /// needed). The anisotropy belongs to the scene's texture table. Gives
+    /// what the frame does without its set of pipelines, where that one came
+    /// with a pipeline missing.
+    fn apply_settings(&mut self, s: RenderSettings) -> Option<SetMissing> {
         let samples = scene_samples(&self.msaa_supported, s.aa);
         let paths = self.paths_wanted(&s);
         let albedo = self.rr_here(&s);
@@ -14290,17 +14395,21 @@ impl Backend {
         // new set, which is swapped in as it is)
         let paths_alone = (samples, gbuf, albedo) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled)
             && paths & ShaderPaths::SETTINGS == self.shader_paths & ShaderPaths::SETTINGS;
-        if (samples, gbuf, albedo, paths) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths) {
+        let set: SetKey = (samples, gbuf, albedo, paths);
+        let current: SetKey = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
+        if set == current && !self.set_incomplete {
             // (a set still compiling for other samples is no longer wanted)
             self.pipeline_build = None;
             self.apply_settings_with(s, None);
-            return;
+            return None;
         }
-        if self
-            .pipeline_build
-            .as_ref()
-            .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.paths) != (samples, gbuf, albedo, paths))
-        {
+        if self.pipeline_build.as_ref().is_none_or(|b| b.key() != set) {
+            if let Some(missing) = self.sets_failed.missing(set, Instant::now()) {
+                // (nor is one still compiling for other settings)
+                self.pipeline_build = None;
+                self.apply_settings_meanwhile(s, paths_alone);
+                return Some(missing);
+            }
             if paths_alone {
                 log::info!(
                     "compiling the scene's pipelines with the shader paths {} (were {})",
@@ -14332,9 +14441,7 @@ impl Backend {
             self.pipeline_workers.extend(worker);
             self.pipeline_build = Some(build);
         }
-        let Some(build) = &self.pipeline_build else {
-            return;
-        };
+        let build = self.pipeline_build.as_ref()?;
         // (a set done while a photo or film frame is drawn waits for its
         // end, `capturing`)
         let done = if self.capturing || self.snapshot_window.is_some() {
@@ -14342,49 +14449,15 @@ impl Backend {
         } else {
             build.done.try_recv()
         };
-        match done {
-            Ok((_, _, true)) if paths != ShaderPaths::ALL => {
-                // a set without some paths that the driver could not
-                // compile: dropped, the frames keep the set they have and
-                // the next one takes every path, as at the start (Apple's
-                // compiler on an M5 crashed on such sets, which it took with
-                // every path, `ShaderPaths::apply`)
-                log::warn!(
-                    "pipelines with the shader paths {} failed to compile: dropped, every path kept from now on",
-                    paths.names()
-                );
-                self.path_use.keep_all();
-                self.pipeline_build = None;
-            }
-            Ok((scene, impostors, _)) => {
-                log::info!(
-                    "pipelines for {samples} sample(s), shader paths {}, ready in {} ms{}",
-                    paths.names(),
-                    build.started.elapsed().as_millis(),
-                    if build.cached { ", from the pipeline cache" } else { "" }
-                );
-                crate::pipeline_cache::set_made(build.set);
-                self.pipeline_build = None;
-                self.shader_paths = paths;
-                if paths_alone {
-                    self.pipelines = scene;
-                    self.impostors.set_pipelines(impostors);
-                    self.apply_settings_with(s, None);
-                    return;
-                }
-                self.rr_compiled = albedo;
-                self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
-            }
+        let (scene, impostors, failed) = match done {
+            Ok(made) => made,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                // (what can be drawn without the set now, the rest with it)
-                let now = settings_meanwhile(&self.settings, s, paths_alone);
-                if now != self.settings {
-                    self.apply_settings_with(now, None);
-                }
+                self.apply_settings_meanwhile(s, paths_alone);
+                return None;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 log::error!("the pipeline worker stopped: compiling them on the render thread");
-                self.pipeline_build = None;
+                let failed_before = pipelines_failed();
                 let (scene, impostors) = Self::make_pipelines(
                     &self.device,
                     &self.frame_layout,
@@ -14404,10 +14477,64 @@ impl Backend {
                     pipeline_batch::Schedule::Immediate,
                 )
                 .expect("immediate pipelines cannot be cancelled");
-                self.shader_paths = paths;
-                self.rr_compiled = albedo;
-                self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
+                (scene, impostors, pipelines_failed() != failed_before)
             }
+        };
+        let build = self.pipeline_build.take()?;
+        if failed && paths != ShaderPaths::ALL {
+            // a set without some paths that the driver could not
+            // compile: dropped, the frames keep the set they have and
+            // the next one takes every path, as at the start (Apple's
+            // compiler on an M5 crashed on such sets, which it took with
+            // every path, `ShaderPaths::apply`)
+            log::warn!(
+                "pipelines with the shader paths {} failed to compile: dropped, every path kept from now on",
+                paths.names()
+            );
+            self.path_use.keep_all();
+            return Some(SetMissing::Again);
+        }
+        if failed {
+            // (nor is one with every path drawn with: `SetsFailed`)
+            let (missing, tries) = self.sets_failed.failed(set, Instant::now());
+            log::warn!(
+                "pipelines for {samples} sample(s) with every shader path failed to compile ({tries} of {}): dropped, the frames keep the set they have{}",
+                SetsFailed::TRIES,
+                match missing {
+                    SetMissing::Again => ", compiled again in a moment",
+                    SetMissing::Never => " and it is not tried again",
+                }
+            );
+            self.apply_settings_meanwhile(s, paths_alone);
+            return Some(missing);
+        }
+        log::info!(
+            "pipelines for {samples} sample(s), shader paths {}, ready in {} ms{}",
+            paths.names(),
+            build.started.elapsed().as_millis(),
+            if build.cached { ", from the pipeline cache" } else { "" }
+        );
+        crate::pipeline_cache::set_made(build.set);
+        self.sets_failed.made(set);
+        self.set_incomplete = false;
+        self.shader_paths = paths;
+        if paths_alone {
+            self.pipelines = scene;
+            self.impostors.set_pipelines(impostors);
+            self.apply_settings_with(s, None);
+        } else {
+            self.rr_compiled = albedo;
+            self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
+        }
+        None
+    }
+
+    /// What can be drawn of `s` without the set of pipelines it wants
+    /// (`settings_meanwhile`), the rest with that set.
+    fn apply_settings_meanwhile(&mut self, s: RenderSettings, paths_alone: bool) {
+        let now = settings_meanwhile(&self.settings, s, paths_alone);
+        if now != self.settings || (paths_alone && !self.settings_applied) {
+            self.apply_settings_with(now, None);
         }
     }
 
@@ -14575,6 +14702,7 @@ impl Backend {
         if scene {
             self.pipelines = made.scene;
             self.impostors.set_pipelines(made.impostors);
+            self.set_incomplete = false;
         }
         let water = self.water_effects.set_shaders(&build.water, made.water);
         let stochastic = match (&self.st_pipes, made.stochastic) {
@@ -14591,6 +14719,7 @@ impl Backend {
         }
         // (the new files may make what the ones before could not)
         self.st_failed = StFailed::default();
+        self.sets_failed = SetsFailed::default();
         if !done {
             // what was made or asked meanwhile (a settings change, a resize
             // of the water) may come from the files before the reload
@@ -17824,7 +17953,8 @@ impl Backend {
             // the settings the frame asks for, as part of the remake: the
             // atlases they make again could still be refused
             if !fresh.remake {
-                fresh.apply_frame_settings(settings);
+                // (the next frame asks again for a set that is missing)
+                let _ = fresh.apply_frame_settings(settings);
             }
             fresh
         });
@@ -18147,13 +18277,17 @@ impl Backend {
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         // (a test remake is due though no setting changed)
+        // (a set that came with a pipeline missing is asked for at each
+        // frame, drawn with or not)
+        let mut missing = None;
         if settings != self.settings
             || crate::gpu_alloc::remake_due()
             || self.pipeline_build.is_some()
+            || self.set_incomplete
             || self.rr_compiled != self.rr_here(&settings)
             || self.paths_wanted(&settings) != self.shader_paths
         {
-            self.apply_frame_settings(settings);
+            missing = self.apply_frame_settings(settings);
         }
         // (at each frame until its worker is done, whatever else the
         // settings wait for)
@@ -18171,13 +18305,20 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         // (as the user asked them: ray tracing put aside is the renderer's own)
+        // (and as asked where their pipelines cannot be made: a photo and a
+        // capture would wait for them for ever)
         let asked = RenderSettings {
             ray_tracing_aside: false,
-            ..self.settings
+            ..if missing == Some(SetMissing::Never) {
+                settings
+            } else {
+                self.settings
+            }
         };
-        stats.settings = self.pipeline_build.is_none().then_some(asked);
+        let again = missing == Some(SetMissing::Again);
+        stats.settings = (self.pipeline_build.is_none() && !again).then_some(asked);
         // (`Renderer::photo_ready`)
-        stats.photo_settings = (!self.photo_waits()).then_some(asked);
+        stats.photo_settings = (!self.photo_waits() && !again).then_some(asked);
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
@@ -28494,6 +28635,53 @@ mod tests {
         // samples may still be made
         assert_eq!(st_step(4, None, None, Some(4), true), StStep::Wait);
         assert_eq!(st_step(1, None, None, Some(4), true), StStep::Start);
+    }
+
+    #[test]
+    fn a_set_with_a_pipeline_missing_is_made_again_then_left() {
+        let t0 = Instant::now();
+        let after = |ms| t0 + Duration::from_millis(ms);
+        let set: SetKey = (4, None, false, ShaderPaths::ALL);
+        let mut failed = SetsFailed::default();
+        assert_eq!(failed.missing(set, t0), None, "never tried: compiled");
+        // a moment after each failure, a little longer each time
+        assert_eq!(failed.failed(set, t0), (SetMissing::Again, 1));
+        assert_eq!(failed.missing(set, after(1_900)), Some(SetMissing::Again));
+        assert_eq!(failed.missing(set, after(2_100)), None, "compiled again");
+        assert_eq!(failed.failed(set, after(10_000)), (SetMissing::Again, 2));
+        assert_eq!(failed.missing(set, after(13_900)), Some(SetMissing::Again));
+        assert_eq!(failed.missing(set, after(14_100)), None);
+        // the last: nothing waits for it any more, however late
+        assert_eq!(failed.failed(set, after(20_000)), (SetMissing::Never, SetsFailed::TRIES));
+        assert_eq!(failed.missing(set, after(3_600_000)), Some(SetMissing::Never));
+    }
+
+    #[test]
+    fn a_failed_set_says_nothing_of_the_others() {
+        let t0 = Instant::now();
+        let set: SetKey = (4, None, false, ShaderPaths::ALL);
+        let mut failed = SetsFailed::default();
+        for _ in 0..SetsFailed::TRIES {
+            failed.failed(set, t0);
+        }
+        let others: [SetKey; 4] = [
+            (1, None, false, ShaderPaths::ALL),
+            (4, Some(wgpu::TextureFormat::Rgba16Unorm), false, ShaderPaths::ALL),
+            (4, None, true, ShaderPaths::ALL),
+            (4, None, false, ShaderPaths::PROBE),
+        ];
+        for other in others {
+            assert_eq!(failed.missing(other, t0), None, "{other:?}");
+        }
+        // another that fails too does not bring the first one back: a photo
+        // that goes from one to the other would wait for it again
+        failed.failed(others[0], t0);
+        assert_eq!(failed.missing(set, t0), Some(SetMissing::Never));
+        assert_eq!(failed.missing(others[0], t0), Some(SetMissing::Again));
+        // one that came whole is as if it had never failed
+        failed.made(others[0]);
+        assert_eq!(failed.missing(others[0], t0), None);
+        assert_eq!(failed.missing(set, t0), Some(SetMissing::Never));
     }
 
     #[test]

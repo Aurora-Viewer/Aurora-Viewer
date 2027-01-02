@@ -7620,7 +7620,12 @@ fn once_offset(step: vec3<f32>, ray: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 
 // `eval_material_base` with the derivatives given.
-fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f32>, gy: vec2<f32>) -> Material {
+// (`_noinline`: our naga keeps it a call on Metal. With the material's code
+// and the whole lighting in one function, Apple's shader compiler made an
+// instruction it cannot encode, "Failed to encode.", and died, on an M4: the
+// pass was refused with the shadows, the screen's effects and the probes in
+// and the water's effects out, and with it every pipeline compiling then.)
+fn once_material_noinline(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f32>, gy: vec2<f32>) -> Material {
     var m: Material;
     let pbr = (rec.flags.x & FLAG_PBR) != 0u;
     let own = (rec.flags.x & FLAG_LEGACY_MAT) != 0u && !has_tex_anim(rec);
@@ -7812,7 +7817,7 @@ fn once_shade(in: OnceVs) -> Shaded {
     rez_fw = fwidth(vo.world_pos);
     // (the frame's mip bias, as `sample_tex` takes it)
     let bias = exp2(frame_tex_lod_x());
-    let m = once_material(vo, rec, b.x, front, unpack2x16float(a.z) * bias, unpack2x16float(a.w) * bias);
+    let m = once_material_noinline(vo, rec, b.x, front, unpack2x16float(a.z) * bias, unpack2x16float(a.w) * bias);
     return shade_material(vo, m);
 }
 
