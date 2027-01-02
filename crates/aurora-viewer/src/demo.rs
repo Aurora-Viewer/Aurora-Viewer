@@ -2488,7 +2488,8 @@ pub fn conv_scroll_new(world: &mut crate::world::World, scrolled: bool) {
 /// workspace (ui/chat/workspace.rs), on the lines of the bubbles scenario
 /// and a few more. Flags, joined by ":": `local`, `im` (the default),
 /// `busy`, `group` (members' panel open) for the conversation shown;
-/// `compact` for the Compact style; `narrow` (460 px: the rail),
+/// `compact` for the Compact style; `slim` for the slim conversation
+/// list, in either style; `narrow` (460 px: the rail),
 /// `medium` (700 px) or a width in points; `call-incoming` (Tess calls),
 /// `call` (in the group's call), `call-mini` (its stage reduced),
 /// `call-ongoing` (Nova's group call, which we let ring), `call-away` (in
@@ -2506,6 +2507,9 @@ pub struct AuroraScene {
     pub view: Bubbles,
     pub width: f32,
     pub compact: bool,
+    /// `slim`: the slim column of one-line entries (Preferences › Aurora ›
+    /// Windows › Slim conversation list), with `compact` too.
+    pub slim: bool,
     pub call: Option<AuroraCall>,
     /// `call-away`: the nearby chat shown once the call is connected.
     pub away: bool,
@@ -2556,6 +2560,7 @@ fn parse_aurora_scene(v: &str) -> Option<AuroraScene> {
         view: Bubbles::Friend,
         width: 960.0,
         compact: false,
+        slim: false,
         call: None,
         away: false,
         new_menu: false,
@@ -2574,6 +2579,7 @@ fn parse_aurora_scene(v: &str) -> Option<AuroraScene> {
             "busy" => scene.view = Bubbles::Busy,
             "group" => scene.view = Bubbles::Group,
             "compact" => scene.compact = true,
+            "slim" => scene.slim = true,
             "narrow" => scene.width = 460.0,
             "medium" => scene.width = 700.0,
             "call-incoming" => scene.call = Some(AuroraCall::Incoming),

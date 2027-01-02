@@ -13584,7 +13584,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   violet italics, notices with an icon, someone typing, the volume's
   menu, Whisper / Say / Shout, at the left of the field; the channel chip
   is hidden as by default); `compact` for the Compact style (one row
-  per message, time, name and tags); `medium` (700 px), `narrow` (460
+  per message, time, name and tags); `slim` for the slim list (Preferences ›
+  Aurora › Windows › Slim conversation list, for the run only, with
+  `compact` too: the narrower column of one-line entries: name alone,
+  smaller picture, no last message; resize the window to see the rail
+  below 538 px and the column back from 578 px); `medium` (700 px), `narrow` (460
   px: the column becomes a rail of pictures) or a width in points;
   `collapsed` (the column kept as a rail at any width by its button, in
   the column's head, at the top of the rail; from

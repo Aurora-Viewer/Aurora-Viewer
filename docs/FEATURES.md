@@ -411,7 +411,8 @@ simulator's physics.
   pay you and the L$ you pay them, with the message. A thumbnail per
   open conversation waits beside the chat bar with its unread count, and
   nearby chat can also rise in bubbles above the speakers' heads (off by
-  default).
+  default). Prefer a smaller list? Preferences › Aurora › Windows › Slim
+  conversation list shows one line per conversation (off by default).
 - **Give by dropping**: drop inventory on a conversation, a profile or the
   resident's avatar in the world to give it.
 - **Conversations in their own windows**: pop a conversation out, or drag it

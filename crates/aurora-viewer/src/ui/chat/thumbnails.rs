@@ -902,7 +902,7 @@ fn thumbnail(
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     }
     let inset = slot_inset(rect.width()).max(1.0);
-    sidebar::paint_picture(ui, p, &icon, &name, rect.shrink(inset), p.bar);
+    sidebar::paint_picture(ui, p, &icon, &name, rect.shrink(inset), p.bar, sidebar::GLYPH);
     if unread > 0 {
         islands::count(ui, p, rect, unread, 1.0, false);
     }
