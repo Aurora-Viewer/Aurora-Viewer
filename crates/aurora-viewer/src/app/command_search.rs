@@ -1,13 +1,15 @@
 use super::{App, Screen};
 use crate::keybinds::{Input, Mods};
+use crate::settings::Settings;
+use crate::world::rlva::Rlva;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
-/// Whether a key pressed in the open palette dismisses it: Escape, but not
+/// Whether a key pressed in the open palette is its Escape, but not
 /// the Escape that cancels an input method's composition (winit reports it
 /// as `Process`; egui keeps the field's text for it).
-fn dismisses(code: KeyCode, logical: &Key) -> bool {
+pub(super) fn dismisses(code: KeyCode, logical: &Key) -> bool {
     code == KeyCode::Escape && !matches!(logical, Key::Named(NamedKey::Process))
 }
 
@@ -22,8 +24,21 @@ pub(super) fn escape_stops_the_cat(escape: bool, playing: bool, palette_open: bo
 /// of the palette's. Asked again when its asset and region have arrived: a
 /// restriction may have come since. The inventory's own entry goes by
 /// `@showworldmap` alone, as `ui::context::can_show_on_map` does.
-pub(super) fn may_show_on_map(rlva: &crate::world::rlva::Rlva, from_search: bool) -> bool {
+pub(super) fn may_show_on_map(rlva: &Rlva, from_search: bool) -> bool {
     !rlva.has("showworldmap") && !(from_search && rlva.has("showloc"))
+}
+
+/// Settings changed by the controls the palette draws, as `draw_options` has
+/// its window change them: the view angle there is the user's own, under the
+/// lens the Director or the photo mode holds too, and what RLVa locks of the
+/// camera stays.
+pub(super) fn edit_as_preferences<R>(settings: &mut Settings, rlva: &mut Rlva, edit: impl FnOnce(&mut Settings) -> R) -> R {
+    let lens = settings.lend_own_fov();
+    let camera = settings.camera.clone();
+    let done = edit(settings);
+    rlva.preserve_camera_settings(&mut settings.camera, &camera);
+    settings.take_back_lens(lens);
+    done
 }
 
 impl App {
@@ -33,9 +48,14 @@ impl App {
             Action::Environment(action) if !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere") => {
                 self.env_actions([action]);
             }
+            Action::Setting(row) => {
+                self.options_ui.open_row(&row);
+                // (to the front too: it may be open behind another window)
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+            }
             Action::Preferences(page, tab) => {
                 self.options_ui.open(page, tab);
-                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
             }
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_search_landmark(asset, name);
@@ -44,6 +64,9 @@ impl App {
                 self.settings.command_search_menus = on;
                 self.settings.save();
             }
+            Action::Copy { text, shown } => crate::ui::command_search::copy(&self.egui_ctx, text, &shown),
+            Action::StartTimer { length, name } => self.command_search.start_timer(&self.egui_ctx, length, name),
+            Action::StopTimer(id) => self.command_search.stop_timer(&self.egui_ctx, id),
             // the exit dialog, where Enter then logs out as was chosen
             Action::LogOut => {
                 self.request_exit();
@@ -112,6 +135,7 @@ impl App {
         if open || (requested && self.command_search_can_open(code, event, mods)) {
             if requested || button_key {
                 self.command_search.toggle(&self.egui_ctx, self.chat_ui.has_focus);
+                self.command_search.toggled_by(input);
                 self.down.clear();
                 self.check_temp_run();
                 self.egui_ctx.request_repaint();
@@ -120,14 +144,49 @@ impl App {
                 if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &event.key_without_modifiers()) {
                     self.gesture_state.manager.release(Some(key));
                 }
-                if pressed && dismisses(code, &event.logical_key) {
-                    self.command_search.dismiss(&self.egui_ctx);
+                // (held down, it takes one step)
+                if pressed && !event.repeat && dismisses(code, &event.logical_key) {
+                    self.command_search.escape(&self.egui_ctx);
                     self.egui_ctx.request_repaint();
                 }
             }
             return true;
         }
         false
+    }
+
+    /// Whether `event` is a press of Quick Find's key, or a repeat of one,
+    /// that egui must not get: it takes Space and Enter as a click on the
+    /// control with the keyboard, whatever the modifiers. Where the palette
+    /// cannot open, a question whose button has the keyboard would be
+    /// answered (Delete). Its repeats count until the key is let go of, also
+    /// once Ctrl and Shift are up. Not the press of a focused inventory list
+    /// in `window`, which reads its own shortcut of that key there.
+    pub(super) fn keep_quick_find_press(&mut self, window: egui::ViewportId, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        if event.state != ElementState::Pressed {
+            return false;
+        }
+        if self.command_search.toggle_key_repeats(&Input::key(code), event.repeat) {
+            return true;
+        }
+        let keep = clicks_when_given_to_quick_find(&self.settings.keybinds, code, mods)
+            && !self.altgr_text_input(event)
+            && !crate::ui::inventory::list_in_window_keeps_chord(
+                &self.egui_ctx,
+                window,
+                &Input::key(code),
+                (mods.ctrl, mods.shift, mods.alt),
+            );
+        if keep && !event.repeat {
+            self.command_search.toggled_by(Input::key(code));
+        }
+        keep
+    }
+
+    /// A shortcut is being recorded, in the preferences or for a toolbar: it
+    /// takes the next press, Quick Find's key too.
+    pub(super) fn recording_shortcut(&self) -> bool {
+        self.options_ui.capture.is_some() || self.toolbar_ui.shortcut_capturing()
     }
 
     /// Whether the palette may open over what is on screen now, whatever
@@ -207,9 +266,18 @@ impl App {
     }
 }
 
+/// Whether `code` is Quick Find's key and would also click a control (Space
+/// and Enter; without Ctrl or Alt they stay the control's).
+fn clicks_when_given_to_quick_find(keys: &crate::keybinds::KeyBindings, code: KeyCode, mods: Mods) -> bool {
+    matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter)
+        && (mods.ctrl || mods.alt)
+        && keys.command_search_key(Input::key(code), mods)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{dismisses, escape_stops_the_cat, may_show_on_map};
+    use super::{clicks_when_given_to_quick_find, dismisses, edit_as_preferences, escape_stops_the_cat, may_show_on_map};
+    use crate::settings::Settings;
     use winit::keyboard::{Key, KeyCode, NamedKey};
 
     #[test]
@@ -217,6 +285,52 @@ mod tests {
         assert!(dismisses(KeyCode::Escape, &Key::Named(NamedKey::Escape)));
         assert!(!dismisses(KeyCode::Escape, &Key::Named(NamedKey::Process)));
         assert!(!dismisses(KeyCode::KeyP, &Key::Character("p".into())));
+    }
+
+    /// Quick Find's key never presses the button that has the keyboard, for
+    /// example Delete in a question; any other Space or Enter still does.
+    #[test]
+    fn the_quick_find_key_is_kept_from_the_focused_button() {
+        use crate::keybinds::{Action, Binding, Input, KeyBindings, Mods};
+        let mods = |ctrl, shift| Mods {
+            ctrl,
+            shift,
+            ..Mods::default()
+        };
+        let mut keys = KeyBindings::default();
+        let kept = |keys: &KeyBindings, code, mods| clicks_when_given_to_quick_find(keys, code, mods);
+        assert!(kept(&keys, KeyCode::Space, mods(true, true)));
+        for (code, mods) in [
+            (KeyCode::Space, mods(false, false)),
+            (KeyCode::Space, mods(false, true)),
+            (KeyCode::Space, mods(true, false)),
+            (KeyCode::Enter, mods(true, true)),
+            (KeyCode::KeyP, mods(true, true)),
+        ] {
+            assert!(!kept(&keys, code, mods), "{code:?} {mods:?}");
+        }
+        let give = |keys: &mut KeyBindings, code, mods| keys.set(Action::CommandSearch, 0, Some(Binding::captured(Input::key(code), mods)));
+        give(&mut keys, KeyCode::Enter, mods(true, false));
+        assert!(kept(&keys, KeyCode::Enter, mods(true, false)));
+        assert!(!kept(&keys, KeyCode::Space, mods(true, true)), "no longer its key");
+        give(&mut keys, KeyCode::Space, mods(false, false));
+        assert!(!kept(&keys, KeyCode::Space, mods(false, false)), "Space alone stays the button's");
+    }
+
+    /// A list in the main window keeps egui's focus while another window has
+    /// the keyboard: a press there is not the list's.
+    #[test]
+    fn an_inventory_list_keeps_its_keys_only_in_its_own_window() {
+        use crate::ui::inventory::{focus_list_for_test, list_in_window_keeps_chord};
+        let ctx = egui::Context::default();
+        let keeps = |window| {
+            let refresh = crate::keybinds::Input::key(KeyCode::F5);
+            list_in_window_keeps_chord(&ctx, window, &refresh, (false, false, false))
+        };
+        assert!(!keeps(egui::ViewportId::ROOT), "no list has the keyboard");
+        focus_list_for_test(&ctx, false);
+        assert!(keeps(egui::ViewportId::ROOT));
+        assert!(!keeps(egui::ViewportId::from_hash_of("another window")));
     }
 
     #[test]
@@ -238,5 +352,32 @@ mod tests {
         world.rlva_console_input("@showworldmap=n");
         assert!(!may_show_on_map(&world.rlva, true));
         assert!(!may_show_on_map(&world.rlva, false));
+    }
+
+    /// The viewing angle changed in the palette while the Director or the
+    /// photo mode holds a lens: the lens stays, the user's own angle is the
+    /// new one and is what is saved and gone back to.
+    #[test]
+    fn a_viewing_angle_set_under_a_lens_is_the_users_own() {
+        let mut rlva = crate::world::rlva::Rlva::default();
+        for (director, photo) in [(Some(1.0), None), (None, Some(1.0)), (Some(1.0), Some(0.3))] {
+            let mut settings = Settings {
+                director_fov_before: director,
+                photo_fov_before: photo,
+                ..Settings::default()
+            };
+            settings.camera.fov = 0.3;
+            let shown = edit_as_preferences(&mut settings, &mut rlva, |settings| {
+                std::mem::replace(&mut settings.camera.fov, 1.25)
+            });
+            assert_eq!(shown, 1.0, "the user's own angle is shown");
+            assert_eq!(settings.camera.fov, 0.3, "the lens stays");
+            assert_eq!(*settings.own_fov(), 1.25);
+            assert_eq!(settings.to_saved().camera.fov, 1.25);
+        }
+        // no lens: the angle itself
+        let mut settings = Settings::default();
+        edit_as_preferences(&mut settings, &mut rlva, |settings| settings.camera.fov = 1.25);
+        assert_eq!(settings.camera.fov, 1.25);
     }
 }

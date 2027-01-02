@@ -296,7 +296,7 @@ impl App {
     /// of a group), else our avatar's head, else what the camera looks at.
     /// Outside the photo mode nothing is in focus: what the camera was turned
     /// to in the world (Alt and a click), else our avatar's head.
-    fn placed_subject(&self) -> Vec3 {
+    pub(super) fn placed_subject(&self) -> Vec3 {
         let now = Instant::now();
         let stage = self.studio_view(1.0);
         let head = || {
@@ -569,6 +569,7 @@ impl App {
         let beams = lights.iter().filter(|l| l.light.projector.is_some()).count();
         // (a light kept on in the world asks for no more than Preferences give)
         self.snapshots.ui.light.placed_spots = if self.placed_staged() { beams as u8 } else { 0 };
+        self.snapshots.ui.light.painted_torches = self.painting_torches();
         // (the Avatar Studio draws no probe: none holds the light of its
         // stage, and those of the world wait for it to close)
         if self.avatar_studio.active {

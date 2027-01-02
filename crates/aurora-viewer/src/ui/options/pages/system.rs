@@ -166,23 +166,23 @@ pub fn page(cx: &mut Cx) {
             if let Handler::Other(program) = &handler {
                 cx.note(&tr!("ui-options-slurl-links-other", program = program.clone()));
             }
-            cx.link_as("system.slurl_links").row(
+            cx.link_as("system.slurl_links").at_once().press(
                 tr!("ui-options-slurl-links-open"),
                 tr!("ui-options-slurl-links-open-help"),
-                &Nothing,
-                |ui, _| {
+                |ui, _, _| {
                     let mut on = handler == Handler::This;
-                    if super::super::toggle(ui, &p, &mut on) {
-                        let done = if on {
-                            crate::url_scheme::register()
-                        } else {
-                            crate::url_scheme::unregister()
-                        };
-                        if let Err(e) = done {
-                            log::warn!("secondlife links: {e}");
-                        }
-                        crate::url_scheme::refresh();
+                    super::super::toggle(ui, &p, &mut on)
+                },
+                |_, _, _| {
+                    let done = if handler == Handler::This {
+                        crate::url_scheme::unregister()
+                    } else {
+                        crate::url_scheme::register()
+                    };
+                    if let Err(e) = done {
+                        log::warn!("secondlife links: {e}");
                     }
+                    crate::url_scheme::refresh();
                     false
                 },
             );

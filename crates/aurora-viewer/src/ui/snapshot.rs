@@ -44,6 +44,8 @@ pub const CLASSIC_WINDOW: &str = "photo_classic";
 /// thumbnail_placeholder, 420 x 420).
 const CLASSIC_PREVIEW: f32 = 420.0;
 const WIDTH: f32 = 340.0;
+/// The list of the transparent surfaces' orders, beside its label.
+const ORDER_WIDTH: f32 = 120.0;
 /// The height an error may take under the shutter before it scrolls: four
 /// lines, so that many unreadable files imported at once never push the
 /// gallery out of the window.
@@ -81,6 +83,26 @@ pub struct SnapshotUi {
     pub placed: crate::snapshot::placed_lights::PlacedLights,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
+    /// The light painting of the session (`app::painting`).
+    pub painting: crate::snapshot::painting::Painting,
+    /// It shows in the photo, which then takes no 360° format, nor a transparent
+    /// background. (Not where it does not show: there would be no way to clear
+    /// it there.)
+    pub painted: bool,
+    /// A drag in the picture paints.
+    pub paint: bool,
+    /// What the stage that is not on screen keeps: the Avatar Studio's, or the
+    /// world's while the Studio is open.
+    away: Exposed,
+    /// The Studio's are those above.
+    studio: bool,
+    /// The strobe's recording (`app::strobe`), what its panel asks, and whether
+    /// its poses show in the photo, as `painted`.
+    pub strobe: crate::snapshot::strobe::Strobe,
+    pub strobe_ask: Option<crate::app::strobe::Ask>,
+    pub strobed: bool,
+    /// The effect of the photo: the page chosen.
+    pub effect: crate::snapshot::Effect,
     /// The free camera's switch and flight (never saved).
     pub free: crate::camera::free::FreeSettings,
     /// The looks editor's state (`ui::looks_editor`).
@@ -99,6 +121,43 @@ pub struct SnapshotUi {
     /// The viewer of the last panorama, and the capture it was made for.
     pano_view: Option<super::panorama::PanoView>,
     pano_serial: u64,
+}
+
+/// What is painted and recorded on a stage, the world or the Avatar Studio.
+#[derive(Default)]
+struct Exposed {
+    painting: crate::snapshot::painting::Painting,
+    strobe: crate::snapshot::strobe::Strobe,
+}
+
+impl SnapshotUi {
+    /// The painting and the recording are those of the Avatar Studio (`studio`), or
+    /// the world's again. False when they are already.
+    pub fn show_exposed(&mut self, studio: bool) -> bool {
+        if self.studio == studio {
+            return false;
+        }
+        self.studio = studio;
+        std::mem::swap(&mut self.painting, &mut self.away.painting);
+        std::mem::swap(&mut self.strobe, &mut self.away.strobe);
+        true
+    }
+
+    /// Nothing recorded is left on either stage.
+    pub fn forget_recordings(&mut self) {
+        self.strobe.clear();
+        self.away.strobe.clear();
+    }
+
+    /// Nothing painted nor recorded is left on either stage.
+    pub fn forget_exposed(&mut self) {
+        let painting = &mut self.painting;
+        if !painting.strokes().is_empty() || painting.can_undo() || painting.can_redo() {
+            painting.forget();
+        }
+        self.away.painting = Default::default();
+        self.forget_recordings();
+    }
 }
 
 /// The tabs of the viewfinder's drawer.
@@ -132,6 +191,18 @@ struct Hint<'a> {
 }
 
 impl SnapshotUi {
+    /// The photo is made of several frames: why it takes no 360° format, nor a
+    /// transparent background.
+    pub fn exposed(&self) -> Option<&'static str> {
+        if self.painted {
+            Some(aurora_i18n::tr!("photo-painting-not-here"))
+        } else if self.strobed {
+            Some(aurora_i18n::tr!("photo-strobe-not-here"))
+        } else {
+            None
+        }
+    }
+
     /// The size of the panorama the shutter will take: the quality's for the
     /// disk, the texture's for the inventory.
     pub fn pano_output(&self, s: &Settings) -> (u32, u32) {
@@ -320,10 +391,12 @@ pub struct ShadowView {
 
 /// What the depth of field's rows show of Preferences' lens until the photo
 /// has its own (`PhotoDof::max_coc`, `quality`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LensView {
     pub max_coc: f32,
     pub quality: f32,
+    /// A true lens, once asked.
+    pub through: Option<crate::snapshot::true_lens::Here>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -852,7 +925,12 @@ impl SnapshotUi {
                     }
                 }
             }
-            if chip(ui, p, aurora_i18n::tr!("photo-format-360"), None, self.pano, true).clicked() {
+            let refused = self.exposed().filter(|_| !self.pano);
+            let mut pano = chip(ui, p, aurora_i18n::tr!("photo-format-360"), None, self.pano, refused.is_none());
+            if let Some(why) = refused {
+                pano = pano.on_hover_text(why);
+            }
+            if pano.clicked() && refused.is_none() {
                 if self.set_pano(!self.pano) {
                     out.push(Action::Freeze(false));
                 }
@@ -974,6 +1052,9 @@ impl SnapshotUi {
         section(ui, p, "adjustments-horizontal-filled", aurora_i18n::tr!("photo-section-in-image"));
         let pano = self.pano;
         if pano {
+            // (its faces are drawn in this order too; not right over the note,
+            // which would seem to be about it)
+            order_row(ui, p, look, &mut s.blend_order, view.busy.is_some());
             switch_setting(ui, p, look, aurora_i18n::tr!("capture-360-hide-avatars"), None, |ui| {
                 widgets::switch(ui, p, &mut s.capture_360.hide_avatars);
             });
@@ -1013,12 +1094,15 @@ impl SnapshotUi {
                 aurora_i18n::tr!("photo-quality"),
                 Some(Hint {
                     short: aurora_i18n::tr!("photo-quality-short"),
-                    long: aurora_i18n::tr!("photo-quality-hint"),
+                    long: aurora_i18n::tr!("photo-quality-help"),
                 }),
                 |ui| {
                     widgets::switch(ui, p, &mut s.quality);
                 },
             );
+            if !pano {
+                order_row(ui, p, look, &mut s.blend_order, view.busy.is_some());
+            }
             switch_setting(
                 ui,
                 p,
@@ -1231,7 +1315,7 @@ impl SnapshotUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-body"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = aurora_i18n::tr!("photo-quality-warning-ok");
@@ -1302,7 +1386,8 @@ impl SnapshotUi {
     }
 
     /// The full-frame view (instead of the interface); `photo` the photo's
-    /// size. The exit button leaves it, and Escape, which the caller reads.
+    /// size, `window` the window's. The exit button leaves it, and Escape,
+    /// which the caller reads.
     pub fn full_frame(
         &mut self,
         ctx: &egui::Context,
@@ -1311,6 +1396,7 @@ impl SnapshotUi {
         fov: &mut f32,
         default_fov: f32,
         photo: (u32, u32),
+        window: (u32, u32),
     ) -> Vec<Action> {
         let mut out = Vec::new();
         let screen = ctx.content_rect();
@@ -1373,7 +1459,7 @@ impl SnapshotUi {
                         ] {
                             let label = a.short().unwrap_or(aurora_i18n::tr!("photo-aspect-window"));
                             if chip(ui, p, label, None, s.aspect == a, true).clicked() {
-                                s.aspect = a;
+                                s.set_aspect(a, window);
                             }
                         }
                         ui.add_space(8.0);
@@ -1400,13 +1486,7 @@ impl SnapshotUi {
                     });
                 });
             });
-        if *s != before {
-            out.push(if s.aspect != before.aspect || s.dof != before.dof {
-                Action::Changed
-            } else {
-                Action::Saved
-            });
-        }
+        changed(s, &before, &mut out);
         out
     }
 }
@@ -1457,6 +1537,7 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
                     // the typed size starts from the photo of the moment
                     let (w, h) = s.size(view.window);
                     s.custom = [w, h];
+                    s.custom_turned = false;
                 }
                 s.resolution = r;
             }
@@ -1469,11 +1550,16 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
             let wc = ui.add(egui::DragValue::new(&mut w).range(range.clone()).speed(4.0)).changed();
             let lock = if s.keep_ratio { "lock-filled" } else { "lock-open" };
             if widgets::icon_toggle(ui, p, lock, aurora_i18n::tr!("photo-keep-ratio"), s.keep_ratio) {
-                s.keep_ratio = !s.keep_ratio;
+                s.set_keep_ratio(!s.keep_ratio, view.window);
             }
             let hc = ui.add(egui::DragValue::new(&mut h).range(range).speed(4.0)).changed();
             if wc || hc {
                 s.set_custom(wc.then_some(w), hc.then_some(h), view.window);
+            }
+            // (a square has nothing to turn)
+            let tip = aurora_i18n::tr!("photo-flip-size");
+            if widgets::icon_button(ui, p, "arrows-exchange", tip, s.custom[0] != s.custom[1]) {
+                s.flip_custom(view.window);
             }
         } else {
             let (w, h) = view.photo;
@@ -1583,6 +1669,23 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
         lens_row(ui, p, aurora_i18n::tr!("photo-dof-aperture"), "", 0.0, |ui| {
             ui.add(aperture_slider(&mut d.f_number));
         });
+        switch_setting(
+            ui,
+            p,
+            look,
+            aurora_i18n::tr!("photo-true-lens"),
+            Some(Hint {
+                short: aurora_i18n::tr!("photo-true-lens-short"),
+                long: aurora_i18n::tr!("photo-true-lens-tip"),
+            }),
+            |ui| {
+                widgets::switch(ui, p, &mut d.true_lens);
+            },
+        );
+        for line in base.through.iter().flat_map(crate::snapshot::true_lens::Here::lines) {
+            super::viewfinder::placed_lights::hint(ui, p, &line);
+        }
+        let unlimited = base.through.is_some_and(|here| here.why.is_none());
         const RESET_W: f32 = 30.0;
         // (the drawer's arrows name the value they give back)
         let reset = |value: String| match look {
@@ -1591,14 +1694,18 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
         };
         let blur = reset(format!("{} px", aurora_i18n::number(f64::from(base.max_coc), 1)));
         let quality = reset(aurora_i18n::number(f64::from(base.quality), 2));
-        lens_row(
-            ui,
-            p,
-            aurora_i18n::tr!("ui-options-dof-max-blur"),
-            aurora_i18n::tr!("ui-options-dof-max-blur-help"),
-            RESET_W,
-            |ui| own_slider(ui, p, &mut d.max_coc, base.max_coc, &blur, largest_blur_slider),
-        );
+        let help = if unlimited {
+            aurora_i18n::tr!("photo-true-lens-no-limit")
+        } else {
+            aurora_i18n::tr!("ui-options-dof-max-blur-help")
+        };
+        lens_row(ui, p, aurora_i18n::tr!("ui-options-dof-max-blur"), help, RESET_W, |ui| {
+            ui.add_enabled_ui(!unlimited, |ui| {
+                own_slider(ui, p, &mut d.max_coc, base.max_coc, &blur, largest_blur_slider);
+            })
+            .response
+            .on_disabled_hover_text(help);
+        });
         lens_row(
             ui,
             p,
@@ -2083,6 +2190,7 @@ fn changed(s: &Settings, before: &Settings, out: &mut Vec<Action>) {
             || s.dof != before.dof
             || s.interface != before.interface
             || s.huds != before.huds
+            || s.blend_order != before.blend_order
             || s.looks != before.looks
             || s.look_settings != before.look_settings;
         out.push(if photo_changed { Action::Changed } else { Action::Saved });
@@ -2371,6 +2479,39 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
         ui.painter()
             .image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
     }
+}
+
+/// The photo's order of the transparent surfaces, over Preferences' own
+/// while the window is open (`snapshot::quality::photo_order`): the ones a
+/// photo is drawn in (`BlendMethod::for_photo`). Held while a photo is made
+/// (`busy`): its parts would not match.
+fn order_row(ui: &mut egui::Ui, p: &Palette, look: Look, order: &mut crate::graphics_presets::BlendMethod, busy: bool) {
+    use aurora_i18n::tr;
+    use widgets::ChoiceList as _;
+    let hint = Hint {
+        short: tr!("photo-blend-order-short"),
+        long: tr!("photo-blend-order-hint"),
+    };
+    setting(ui, p, look, tr!("photo-blend-order"), Some(hint), |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
+            let methods = super::options::blend_methods();
+            let methods = methods.iter().filter(|(method, _)| method.for_photo() == *method);
+            let chosen = order.for_photo();
+            let shown = methods
+                .clone()
+                .find(|(method, _)| *method == chosen)
+                .map_or("", |(_, label)| *label);
+            egui::ComboBox::from_id_salt("photo blend order")
+                .width(ORDER_WIDTH)
+                .selected_text(shown)
+                .truncate()
+                .show_choices(ui, |ui| {
+                    for (method, label) in methods {
+                        widgets::choice_value(ui, order, *method, *label);
+                    }
+                });
+        });
+    });
 }
 
 /// The file rows of the Disk destination, under the destination rather
@@ -2677,6 +2818,74 @@ mod tests {
         assert_eq!(ui.destination, Destination::Inventory);
     }
 
+    fn exposed_ui() -> SnapshotUi {
+        use crate::snapshot::strobe::{Moment, Recording};
+        let mut ui = SnapshotUi::default();
+        ui.painting.begin(Default::default(), glam::DVec3::ZERO, glam::DVec3::X);
+        ui.painting.end();
+        let mut recording = Recording::new(&[uuid::Uuid::from_u128(1)]);
+        for k in 0..30 {
+            recording.add(Moment {
+                at: std::time::Duration::from_millis(40 * k),
+                figures: Vec::new(),
+            });
+        }
+        ui.strobe.set(recording);
+        ui
+    }
+
+    /// A painting around a podium means nothing in a street, nor the other way
+    /// round.
+    #[test]
+    fn each_stage_keeps_its_own() {
+        let mut ui = exposed_ui();
+        let has = |ui: &SnapshotUi| (ui.painting.strokes().len(), ui.strobe.recording().is_some());
+        assert_eq!(has(&ui), (1, true));
+        assert!(!ui.show_exposed(false), "it is the world's");
+        assert!(ui.show_exposed(true));
+        assert_eq!(has(&ui), (0, false), "the Studio has none yet");
+        for _ in 0..2 {
+            ui.painting.begin(Default::default(), glam::DVec3::ZERO, glam::DVec3::X);
+            ui.painting.end();
+        }
+        assert!(!ui.show_exposed(true));
+        assert_eq!(has(&ui), (2, false));
+        assert!(ui.show_exposed(false));
+        assert_eq!(has(&ui), (1, true), "the world's are back");
+        assert!(ui.show_exposed(true));
+        assert_eq!(has(&ui), (2, false));
+    }
+
+    #[test]
+    fn a_teleport_forgets_both() {
+        for studio in [false, true] {
+            let mut ui = exposed_ui();
+            ui.show_exposed(true);
+            ui.painting.begin(Default::default(), glam::DVec3::ZERO, glam::DVec3::X);
+            ui.painting.end();
+            ui.show_exposed(studio);
+            ui.forget_exposed();
+            for studio in [studio, !studio] {
+                ui.show_exposed(studio);
+                assert!(ui.painting.strokes().is_empty() && !ui.painting.can_undo() && !ui.painting.can_redo());
+                assert!(ui.strobe.recording().is_none());
+            }
+        }
+    }
+
+    /// The places of a recording are those of the region it was made in.
+    #[test]
+    fn another_region_forgets_the_recordings_of_both_stages() {
+        let mut ui = exposed_ui();
+        ui.show_exposed(true);
+        ui.strobe = exposed_ui().strobe;
+        ui.forget_recordings();
+        assert!(ui.strobe.recording().is_none());
+        ui.show_exposed(false);
+        assert!(ui.strobe.recording().is_none());
+        assert_eq!(ui.painting.strokes().len(), 1);
+    }
+
     fn test_view<'a>(catalog: &'a crate::world::env_select::SettingsCatalog) -> View<'a> {
         View {
             viewfinder: false,
@@ -2711,6 +2920,7 @@ mod tests {
             lens: LensView {
                 max_coc: 10.0,
                 quality: 0.7,
+                through: None,
             },
             env: EnvView {
                 catalog,
@@ -2787,6 +2997,40 @@ mod tests {
         out
     }
 
+    /// The switch of the true lens, on and off again; with one, the largest blur is let
+    /// be (it has none) unless the photo has the quick blur all the same.
+    #[test]
+    fn a_true_lens_has_no_largest_blur() {
+        use crate::snapshot::true_lens::{Here, Why};
+        let mut base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+            through: None,
+        };
+        let start = crate::dof::PhotoDof {
+            enabled: true,
+            ..Default::default()
+        };
+        let switch = aurora_i18n::tr!("photo-true-lens");
+        let on = click_along(switch, &start, base).expect("a switch");
+        assert_eq!(
+            on,
+            crate::dof::PhotoDof {
+                true_lens: true,
+                ..start.clone()
+            }
+        );
+        base.through = Some(Here::default());
+        assert_eq!(click_along(switch, &on, base), Some(start.clone()));
+        let largest = aurora_i18n::tr!("ui-options-dof-max-blur");
+        assert_eq!(click_along(largest, &on, base), None);
+        base.through = Some(Here {
+            why: Some(Why::Effect),
+            ..Default::default()
+        });
+        assert!(click_along(largest, &on, base).is_some());
+    }
+
     /// The photo window's depth of field has the largest blur and the
     /// quality: Preferences' until moved, then the photo's own, and
     /// Preferences' again from the button beside each.
@@ -2796,6 +3040,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let start = PhotoDof::default();
         let blur = aurora_i18n::tr!("ui-options-dof-max-blur");
@@ -2839,6 +3084,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let start = crate::dof::PhotoDof::default();
         let all: Vec<f32> = clicks_along(aurora_i18n::tr!("photo-dof-aperture"), &start, base)
@@ -2857,6 +3103,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let start = PhotoDof::default();
         let made = |label: &str| -> Vec<Bokeh> {
@@ -2909,6 +3156,7 @@ mod tests {
                     let base = LensView {
                         max_coc: 12.345,
                         quality: 0.6789,
+                        through: None,
                     };
                     dof_rows(ui, &p, &mut d, base, Look::Window);
                 });
@@ -3400,12 +3648,22 @@ mod tests {
             ),
         }
         rows.push(label(tr!("photo-section-in-image")));
+        // (the order holds in a 360° picture too: over what is greyed there)
+        let order = [
+            label(tr!("photo-blend-order")),
+            hint(tr!("photo-blend-order-hint")),
+            label(tr!("ui-options-blend-order-exact")),
+        ];
         if pano {
+            rows.extend(order.clone());
             rows.extend([tr!("capture-360-hide-avatars"), tr!("photo-not-in-360")].map(label));
         }
         rows.extend([tr!("photo-interface"), tr!("photo-huds")].map(label));
+        rows.extend([label(tr!("photo-quality")), hint(tr!("photo-quality-help"))]);
+        if !pano {
+            rows.extend(order);
+        }
         for (name, long) in [
-            (tr!("photo-quality"), tr!("photo-quality-hint")),
             (tr!("photo-freeze"), tr!("photo-freeze-hint")),
             (tr!("photo-freeze-world"), tr!("photo-freeze-world-hint")),
             (tr!("photo-auto-refresh"), tr!("photo-auto-refresh-hint")),
@@ -3430,6 +3688,7 @@ mod tests {
         // (the decimal separator is that of the run's language)
         let [aperture, blur, quality] = ["2.8", "10.0", "0.70"].map(aurora_i18n::number_text);
         rows.extend([tr!("photo-dof-aperture"), "f/", &aperture].map(label));
+        rows.extend([label(tr!("photo-true-lens")), hint(tr!("photo-true-lens-tip"))]);
         rows.extend([tr!("ui-options-dof-max-blur"), &blur, " px"].map(label));
         rows.extend([tr!("ui-options-dof-quality"), &quality].map(label));
         rows.extend([tr!("photo-dof-focus"), tr!("photo-dof-focus-click"), tr!("photo-dof-focus-pointer")].map(label));
@@ -3490,12 +3749,14 @@ mod tests {
                 let mut texts = vec![(free, 250.0)];
                 for (id, room) in [
                     ("photo-quality-short", 268.0),
+                    ("photo-blend-order-short", 141.0),
                     ("photo-freeze-short", 268.0),
                     ("photo-freeze-world-short", 268.0),
                     ("photo-look-at-camera-short", 268.0),
                     ("photo-look-others-short", 268.0),
                     ("photo-look-intensity-short", 141.0),
                     ("photo-dof-enable-short", 268.0),
+                    ("photo-true-lens-short", 268.0),
                 ] {
                     texts.push((aurora_i18n::text_in(language, id).to_owned(), room));
                 }
@@ -3526,6 +3787,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let tips = |look: Look, label: &str| {
             let mut d = crate::dof::PhotoDof {
@@ -3675,6 +3937,57 @@ mod tests {
         }
     }
 
+    /// The photo's order is chosen from its list, for a photo and for a 360°
+    /// picture, and the preview follows; not while a photo is made, whose
+    /// parts would not match.
+    #[test]
+    fn the_photos_order_is_chosen_from_its_list() {
+        use crate::graphics_presets::BlendMethod;
+        use aurora_i18n::tr;
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let p = crate::theme::Theme::default().palette();
+        for (pano, busy) in [(false, false), (true, false), (false, true)] {
+            let view = View {
+                viewfinder: true,
+                busy: busy.then(|| (0.5, "Saving".to_owned())),
+                ..test_view(&catalog)
+            };
+            let mut panel = SnapshotUi {
+                pano,
+                ..Default::default()
+            };
+            let (mut s, mut fov) = (Settings::default(), crate::camera::DEFAULT_FOV);
+            let mut out = Vec::new();
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            frames.screen_size = Vec2::new(1600.0, 1400.0);
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.set_width(side_panel::WIDTH);
+                let screen = ui.ctx().content_rect();
+                let default_fov = crate::camera::DEFAULT_FOV;
+                panel.drawer(ui, &p, &mut s, &mut fov, default_fov, &view, screen, &mut out);
+            };
+            frames.run(Vec::new(), &mut draw);
+            for choice in [tr!("ui-options-blend-order-exact"), tr!("ui-options-blend-order-standard")] {
+                let texts = frames.run(Vec::new(), &mut draw);
+                if let Some(text) = texts.iter().find(|t| t.source == choice) {
+                    frames.click(text.rect.center(), &mut draw);
+                    // (the list opens on a layout nobody sees first)
+                    let texts = frames.run(Vec::new(), &mut draw);
+                    // a photo is never drawn in it: not offered
+                    let stochastic = tr!("ui-options-blend-order-stochastic");
+                    assert!(!texts.iter().any(|t| t.source == stochastic), "360: {pano}");
+                }
+            }
+            let (order, told) = if busy {
+                (BlendMethod::Exact, false)
+            } else {
+                (BlendMethod::Standard, true)
+            };
+            assert_eq!(s.blend_order, order, "360: {pano}, busy: {busy}");
+            assert_eq!(out.contains(&Action::Changed), told, "360: {pano}, busy: {busy}");
+        }
+    }
+
     /// Showing a tab writes nothing, whatever the values.
     #[test]
     fn showing_a_tab_changes_nothing() {
@@ -3705,6 +4018,7 @@ mod tests {
                             sides: 7,
                             rim: -21,
                         },
+                        true_lens: true,
                     },
                     ..Default::default()
                 };
@@ -3856,6 +4170,114 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The button beside the typed size swaps its values, one being typed
+    /// included, and its row keeps to the drawer's width.
+    #[test]
+    fn the_typed_size_has_a_button_that_flips_it() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = View {
+            tiles: 32,
+            ..test_view(&catalog)
+        };
+        let passes = aurora_i18n::tr!("photo-tiles", count = 32).to_string();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        let p = theme.palette();
+        let mut s = Settings {
+            aspect: Aspect::R3x2,
+            resolution: Resolution::Custom,
+            custom: [12_000, 8_000],
+            ..Settings::default()
+        };
+        // (the room's right edge, and the gap between two controls)
+        let (right, gap) = (std::cell::Cell::new(0.0), std::cell::Cell::new(0.0));
+        let draw = |ui: &mut egui::Ui, s: &mut Settings| {
+            ui.set_width(side_panel::WIDTH);
+            right.set(ui.max_rect().right());
+            gap.set(ui.spacing().item_spacing.x);
+            resolutions(ui, &p, s, &view);
+        };
+        let place = |texts: &[crate::ui::widgets::elide_tests::Text], source: &str| {
+            texts.iter().find(|t| t.source == source).expect("in the row").rect
+        };
+        // (the button, 20 points wide, is the last thing before the passes)
+        let button = |passes: Rect| passes.left_center() - Vec2::new(gap.get() + 10.0, 0.0);
+        frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        let row = place(&texts, &passes);
+        assert!(row.right() <= right.get() + 0.5, "{row:?}, {}", right.get());
+        // a width typed, then the button without leaving the field first
+        frames.click(place(&texts, &aurora_i18n::number_text("12000")).center(), |ui| draw(ui, &mut s));
+        frames.run(vec![egui::Event::Text("9000".into())], |ui| draw(ui, &mut s));
+        assert_eq!(s.custom, [9_000, 6_000]);
+        let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        frames.click(button(place(&texts, &passes)), |ui| draw(ui, &mut s));
+        for _ in 0..3 {
+            frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        }
+        assert_eq!((s.custom, s.aspect), ([6_000, 9_000], Aspect::R3x2));
+        // a square has nothing to turn
+        s.custom = [6_000, 6_000];
+        let before = s.clone();
+        frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        frames.click(button(place(&texts, &passes)), |ui| draw(ui, &mut s));
+        assert!(s == before);
+    }
+
+    /// A format chosen in the full-frame view's strip reshapes the typed
+    /// size kept in proportion, as the photo window's own formats do.
+    #[test]
+    fn the_full_frame_strip_reshapes_a_typed_size() {
+        // (not the screen's proportions: the formats follow the window)
+        let window = (2_000, 1_000);
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        let p = theme.palette();
+        let mut panel = SnapshotUi::default();
+        let mut s = Settings {
+            aspect: Aspect::R16x9,
+            resolution: Resolution::Custom,
+            custom: [3_840, 2_160],
+            keep_ratio: true,
+            ..Settings::default()
+        };
+        let mut choose = |s: &mut Settings, format: &str| {
+            let mut asked = Vec::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                let photo = crate::snapshot::photo_size(s.aspect, s.resolution, s.custom, window);
+                let mut fov = 1.0;
+                asked.extend(panel.full_frame(ui.ctx(), &p, s, &mut fov, 1.0, photo, window));
+            };
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let chip = texts.iter().find(|t| t.source == format).expect("in the strip").rect.center();
+            frames.click(chip, &mut draw);
+            asked
+        };
+        assert_eq!(choose(&mut s, "1:1"), [Action::Changed]);
+        assert_eq!((s.aspect, s.custom), (Aspect::R1x1, [3_840, 3_840]));
+        assert_eq!(choose(&mut s, "4:5"), [Action::Changed]);
+        assert_eq!(s.custom, [3_072, 3_840]);
+        choose(&mut s, aurora_i18n::tr!("photo-aspect-window"));
+        assert_eq!(s.custom, [3_840, 1_920]);
+        // turned by its button, its format chosen again turns it back: the
+        // photo changes though the format does not
+        s.set_aspect(Aspect::R3x2, window);
+        s.flip_custom(window);
+        assert_eq!(s.custom, [2_560, 3_840]);
+        assert_eq!(choose(&mut s, "3:2"), [Action::Changed]);
+        assert_eq!(s.custom, [3_840, 2_560]);
+        // typed freely, it stays as it is
+        s.keep_ratio = false;
+        choose(&mut s, "9:16");
+        assert_eq!((s.aspect, s.custom), (Aspect::R9x16, [3_840, 2_560]));
     }
 
     /// The shutter stays under the pointer when the progress comes.

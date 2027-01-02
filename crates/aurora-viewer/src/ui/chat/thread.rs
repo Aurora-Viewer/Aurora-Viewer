@@ -33,7 +33,7 @@
 //! stay in the thread. The texts are the classic lines' (`chat_text_marked`:
 //! links, places, mentions, emoji, find highlights, selection).
 
-use super::{LineEnv, Mark, chat_text_bracketed, chat_text_marked, hhmm, history_tone, line_name_menu, sender_name, view};
+use super::{LineEnv, Mark, chat_text_bracketed, hhmm, history_tone, line_name_menu, sender_name, view};
 use crate::theme::Palette;
 use crate::ui::fonts::chat_size;
 use crate::world::chat_log::format::Slt;
@@ -457,19 +457,7 @@ fn roomy_row(
                         mark,
                     );
                 } else {
-                    chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        env.world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        color,
-                        emphasis,
-                        mark,
-                    );
+                    super::quote::message(ui, env, line, &visible, size, color, emphasis, mark);
                 }
             }
             super::previews::cards(ui, env, line, &text);
@@ -585,19 +573,7 @@ fn compact_row(
                         mark,
                     );
                 } else {
-                    chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        env.world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        color,
-                        emphasis,
-                        mark,
-                    );
+                    super::quote::message(ui, env, line, &visible, size, color, emphasis, mark);
                 }
             });
             super::previews::cards(ui, env, line, &text);
@@ -624,7 +600,9 @@ fn picture(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str, wh
         super::line_object_sender(cube.on_hover_text(name), p, env.world, line, env.menu);
         return;
     }
-    if !who.avatar.is_nil() {
+    // asked for once in sight, not while the row is only measured
+    // (`draw_line`)
+    if !who.avatar.is_nil() && ui.is_visible() {
         env.wanted.insert(who.avatar);
     }
     crate::ui::widgets::avatar_disc(ui, p, rect, env.pics.get(&who.avatar), name, who.logged);
@@ -802,9 +780,7 @@ pub(super) fn message_menu(ui: &mut egui::Ui, env: &LineEnv, th: &mut Thread, ta
     }
     if crate::ui::menu::item(ui, p, "quote-filled", aurora_i18n::tr!("ui-chat-quote-message")) {
         let (text, _, _) = body(env, line, &name);
-        // the field holds one line: the quote, then the answer after it
-        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        th.out.push(ThreadAction::Quote(format!("> {one_line} ")));
+        th.out.push(ThreadAction::Quote(super::quote::of(line.kind, &text)));
     }
     if !who.avatar.is_nil() {
         crate::ui::menu::separator(ui, p);

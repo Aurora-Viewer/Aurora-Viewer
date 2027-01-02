@@ -1016,7 +1016,7 @@ fn the_message_menu_acts() {
             .conversation_line(JANE, line("Bob", BOB, ChatKind::Im, "arriving while quoting"));
         h.settle();
         h.press_text(aurora_i18n::tr!("ui-chat-quote-message"));
-        assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane ", "{style:?}: quote");
+        assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane\n", "{style:?}: quote");
         // the author's menu
         let text = h.text_rect("hello from Jane");
         h.right_click(text.center());
@@ -2204,6 +2204,207 @@ fn resizing_the_conversation_closes_its_context_menu() {
     }
 }
 
+/// The styles a message is drawn in, the plain text lines of the Legacy
+/// style included.
+fn every_look() -> impl Iterator<Item = (ChatStyle, bool)> {
+    ALL.into_iter().map(|style| (style, false)).chain([(ChatStyle::Legacy, true)])
+}
+
+/// Quote, an answer, Enter: the answer goes on the line under the quote,
+/// in the text everyone receives.
+#[test]
+fn an_answer_goes_under_the_message_it_quotes() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = H::new(style);
+        h.open(Some(JANE));
+        h.right_click(h.text_rect("hello from Jane").center());
+        h.press_text(aurora_i18n::tr!("ui-chat-quote-message"));
+        h.type_text("my answer");
+        h.take();
+        h.enter(egui::Modifiers::NONE);
+        let sent = h.take().into_iter().find_map(|a| match a {
+            ConvAction::Im { to: JANE, text } => Some(text),
+            _ => None,
+        });
+        assert_eq!(sent.as_deref(), Some("> hello from Jane\nmy answer"), "{style:?}");
+    }
+}
+
+/// A resident's "> " lines are drawn as a quote in every style: without the
+/// sign, set in from the answer under them, one under the other.
+#[test]
+fn quoted_lines_are_drawn_as_a_quote_over_the_answer() {
+    for (style, plain) in every_look() {
+        for (from, kind) in [("Jane", ChatKind::Im), ("Me", ChatKind::OWN)] {
+            let case = format!("{style:?}, plain text {plain}, {kind:?}");
+            let mut h = H::new(style);
+            h.st.plain_text = plain;
+            h.world
+                .conversation_line(JANE, line(from, JANE, kind, "> first thing\n> second thing\nmy answer"));
+            h.open(Some(JANE));
+            assert!(!h.texts.iter().any(|t| t.source.contains("> ")), "{case}: the sign is not drawn");
+            let (first, second, answer) = (h.text_rect("first thing"), h.text_rect("second thing"), h.text_rect("my answer"));
+            assert!(first.bottom() <= second.top() + 1.0, "{case}: {first:?} over {second:?}");
+            assert!(second.bottom() <= answer.top() + 1.0, "{case}: {second:?} over {answer:?}");
+            assert!((first.left() - second.left()).abs() < 0.5, "{case}: one quote");
+            assert!(first.left() > answer.left() + 4.0, "{case}: set in: {first:?}, {answer:?}");
+        }
+    }
+}
+
+/// The text before a quote keeps its place after the name, and the texts
+/// that only look like a quote are drawn as they are written.
+#[test]
+fn only_a_residents_quoted_lines_are_drawn_as_a_quote() {
+    for (style, plain) in every_look() {
+        let case = format!("{style:?}, plain text {plain}");
+        let mut h = H::new(style);
+        h.st.plain_text = plain;
+        for (kind, text) in [
+            (ChatKind::Im, "you said\n> that thing\nagreed"),
+            (ChatKind::Im, ">_< oh no"),
+            (ChatKind::Im, "5 > 4 indeed"),
+            (ChatKind::ObjectIm, "> Option A"),
+        ] {
+            h.world.conversation_line(JANE, line("Jane", JANE, kind, text));
+        }
+        h.open(Some(JANE));
+        let (before, quoted, after) = (h.text_rect("you said"), h.text_rect("that thing"), h.text_rect("agreed"));
+        assert!(
+            before.bottom() <= quoted.top() + 1.0 && quoted.bottom() <= after.top() + 1.0,
+            "{case}: {before:?}, {quoted:?}, {after:?}"
+        );
+        for written in [">_< oh no", "5 > 4 indeed", "> Option A"] {
+            assert!(h.painted(written), "{case}: {written:?}");
+        }
+    }
+}
+
+/// The signs and the line breaks that a quote does not draw are still part
+/// of the message: a copy that goes over them has them.
+#[test]
+fn a_copied_quote_keeps_the_text_that_was_sent() {
+    let said = "> first thing\n> second thing\nmy answer";
+    for (style, plain) in every_look() {
+        let case = format!("{style:?}, plain text {plain}");
+        let mut h = H::new(style);
+        h.st.plain_text = plain;
+        h.world.social.session_mut(JANE).lines = [line("Jane", JANE, ChatKind::Im, said)].into();
+        h.open(Some(JANE));
+        let drag = |h: &mut H, from: egui::Pos2, to: egui::Pos2| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for k in 1..=4 {
+                h.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))]);
+            }
+            h.frame(vec![button(to, false)]);
+            h.frame_out(vec![egui::Event::Copy]).commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            })
+        };
+        let (first, answer) = (h.text_rect("first thing"), h.text_rect("my answer"));
+        let start = |r: egui::Rect| egui::pos2(r.left() + 1.0, r.center().y);
+        let end = |r: egui::Rect| egui::pos2(r.right() + 2.0, r.center().y);
+        // from the quote's first letter to the answer's last
+        let copied = drag(&mut h, start(first), end(answer));
+        assert_eq!(copied.as_deref(), Some("first thing\n> second thing\nmy answer"), "{case}");
+        // one quoted line: its words, neither its sign nor a line break
+        let copied = drag(&mut h, start(first), end(first));
+        assert_eq!(copied.as_deref(), Some("first thing"), "{case}");
+    }
+}
+
+/// A shouted or whispered message quotes like any other: the volume the
+/// Bubbles and Legacy styles write before it stands over the quote, and the
+/// list of conversations leaves the quote out too.
+#[test]
+fn a_shouted_quote_is_drawn_as_a_quote() {
+    use aurora_net::ChatType;
+    for (style, plain) in every_look() {
+        for (volume, label) in [
+            (ChatType::Shout, aurora_i18n::tr!("status-shouts-2")),
+            (ChatType::Whisper, aurora_i18n::tr!("status-whispers-2")),
+        ] {
+            let case = format!("{style:?}, plain text {plain}, {volume:?}");
+            let mut h = H::new(style);
+            h.st.plain_text = plain;
+            h.world.chat = [line("Jane", JANE, ChatKind::Local(volume), "> the question\nmy answer")].into();
+            h.open(None);
+            let signs: Vec<_> = h.texts.iter().map(|t| &t.source).filter(|s| s.contains("> ")).collect();
+            assert!(signs.is_empty(), "{case}: {signs:?}");
+            let (quoted, answer) = (h.text_rect("the question"), h.text_rect("my answer"));
+            assert!(quoted.bottom() <= answer.top() + 1.0, "{case}: {quoted:?} over {answer:?}");
+            assert!(quoted.left() > answer.left() + 4.0, "{case}: set in: {quoted:?}, {answer:?}");
+            if !style.workspace() {
+                let label = h.text_rect(label.trim_end());
+                assert!(label.bottom() <= quoted.top() + 1.0, "{case}: {label:?} over {quoted:?}");
+            }
+        }
+    }
+}
+
+/// An object does not quote: its "> " lines are its own, all of them quoted.
+#[test]
+fn an_objects_message_is_quoted_whole() {
+    let said = "> Option A\nChoose one";
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = H::new(style);
+        h.world
+            .conversation_line(JANE, line("Worn Thing", Uuid::from_u128(0x0b1ec7), ChatKind::ObjectIm, said));
+        h.open(Some(JANE));
+        h.right_click(h.text_rect(said).center());
+        h.press_text(aurora_i18n::tr!("ui-chat-quote-message"));
+        assert_eq!(h.st.draft_mut(Some(JANE)), "> > Option A\n> Choose one\n", "{style:?}");
+    }
+}
+
+/// A blank line typed before a quote, or after it, is drawn: the space
+/// between the texts grows by a row, in every style.
+#[test]
+fn a_blank_line_around_a_quote_is_kept() {
+    for (style, plain) in every_look() {
+        let case = format!("{style:?}, plain text {plain}");
+        // how far the quote is under the text before it, and the text after
+        // it under the quote
+        let gaps = |said: &str| {
+            let mut h = H::new(style);
+            h.st.plain_text = plain;
+            h.world.social.session_mut(JANE).lines = [line("Jane", JANE, ChatKind::Im, said)].into();
+            h.open(Some(JANE));
+            let quoted = h.text_rect("that thing");
+            // (the piece that holds the words: a blank line is part of it)
+            let piece = |words: &str| h.texts.iter().rev().find(|t| t.source.trim() == words).expect("painted").rect;
+            (quoted.top() - piece("you said").top(), piece("agreed").bottom() - quoted.bottom())
+        };
+        let row = 12.0;
+        let (before, after) = gaps("you said\n> that thing\nagreed");
+        let (blank_before, _) = gaps("you said\n\n> that thing\nagreed");
+        let (_, blank_after) = gaps("you said\n> that thing\n\nagreed");
+        assert!(blank_before > before + row, "{case}: {blank_before} over {before}");
+        assert!(blank_after > after + row, "{case}: {blank_after} over {after}");
+    }
+}
+
+/// The list says what a message answers, not what it quotes.
+#[test]
+fn the_list_previews_the_answer_rather_than_the_quote() {
+    let mut h = H::new(ChatStyle::Aurora);
+    h.world
+        .conversation_line(BOB, line("Bob", BOB, ChatKind::Im, "> hello from Jane\nsee you there"));
+    h.open(Some(JANE));
+    assert!(
+        h.painted("see you there"),
+        "{:?}",
+        h.texts.iter().map(|t| &t.source).collect::<Vec<_>>()
+    );
+}
+
 /// Copy and Quote use the original message even when incoming traffic has
 /// removed it from both the viewport and the bounded live transcript.
 #[test]
@@ -2235,7 +2436,7 @@ fn the_message_menu_retains_copy_and_quote_after_eviction() {
                 h.press_text(aurora_i18n::tr!("ui-chat-quote-message"));
                 assert_eq!(
                     h.st.draft_mut(Some(JANE)),
-                    "> hello from Jane ",
+                    "> hello from Jane\n",
                     "{style:?}: quote the original message"
                 );
             } else {

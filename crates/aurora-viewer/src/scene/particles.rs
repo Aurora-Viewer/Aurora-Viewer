@@ -57,11 +57,24 @@ struct Source {
 
 #[derive(Default)]
 struct ParticleImage {
-    /// The streamer's, once acquired.
-    slot: Option<u32>,
-    /// While this frame's particles use it: the slot they draw (0 until it
-    /// is ready) and its place in `ParticleManager::covered`.
-    drawn: Option<(u32, usize)>,
+    /// The streamer's reference is taken.
+    held: bool,
+    /// What this frame draws it with (`picture`), and its place in
+    /// `ParticleManager::covered`; `None` when no particle of the frame has
+    /// met it yet.
+    drawn: Option<((u32, u32), usize)>,
+}
+
+/// The slot a particle samples and the `particle_flags` it adds: its picture,
+/// or the soft dot of a particle that has none to show. Port of the image
+/// choice of LLViewerObject::unpackParticleSource (Second Life viewer,
+/// indra/newview/llviewerobject.cpp, originally LGPL 2.1): a null id alone
+/// takes the default image, "Blank" is a picture like another.
+fn picture(slot: Option<u32>) -> (u32, u32) {
+    match slot {
+        Some(slot) => (slot, 0),
+        None => (aurora_render::textures::WHITE, particle_flags::DOT),
+    }
 }
 
 /// The cameras that show the particles, for the sizes of their textures.
@@ -713,8 +726,10 @@ impl ParticleManager {
 
         // ---- instances, back to front
         self.list(eye, cameras, world.rlva.camera_texture(), |texture, held| {
-            let slot = held.unwrap_or_else(|| textures.acquire(renderer, *texture, TexSource::Asset));
-            (slot, textures.is_ready(texture))
+            if !held {
+                textures.acquire(renderer, *texture, TexSource::Asset);
+            }
+            textures.particle_slot(texture)
         });
         // each texture at the size of its largest particle, within the
         // maximum resolution and what memory pressure leaves; one out of
@@ -743,23 +758,17 @@ impl ParticleManager {
 
     /// The instances of the live particles in source order, their back to
     /// front order, and how large each texture is on them (`covered`).
-    /// `image` gives a texture's slot, acquired unless it is already held,
-    /// and whether it can be drawn: asked once per texture.
-    fn list(
-        &mut self,
-        eye: Vec3,
-        cameras: &ParticleViews,
-        forced_image: Option<Uuid>,
-        mut image: impl FnMut(&Uuid, Option<u32>) -> (u32, bool),
-    ) {
+    /// `image` acquires a texture unless it is already held, and gives the
+    /// slot of its picture once it has one to show: asked once per texture.
+    fn list(&mut self, eye: Vec3, cameras: &ParticleViews, forced_image: Option<Uuid>, mut image: impl FnMut(&Uuid, bool) -> Option<u32>) {
         self.inst_tmp.clear();
         self.order_tmp.clear();
         self.covered.clear();
-        for held in self.images.values_mut() {
-            held.drawn = None;
+        for image in self.images.values_mut() {
+            image.drawn = None;
         }
         for s in self.sources.values() {
-            let (mut last_texture, mut slot, mut place) = (Uuid::nil(), 0, None);
+            let (mut last_texture, mut drawn, mut place) = (Uuid::nil(), picture(None), None);
             for p in s.ps.particles() {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
@@ -777,23 +786,25 @@ impl ParticleManager {
                 let texture = forced_image.unwrap_or(p.texture);
                 if texture != last_texture {
                     last_texture = texture;
-                    (slot, place) = if texture.is_nil() {
-                        (0, None)
+                    (drawn, place) = if texture.is_nil() {
+                        (picture(None), None)
                     } else {
-                        let held = self.images.entry(texture).or_default();
-                        let (slot, place) = *held.drawn.get_or_insert_with(|| {
-                            let (slot, ready) = image(&texture, held.slot);
-                            held.slot = Some(slot);
+                        let used = self.images.entry(texture).or_default();
+                        let (drawn, place) = *used.drawn.get_or_insert_with(|| {
                             self.covered.push((texture, Covered::default()));
-                            (if ready { slot } else { 0 }, self.covered.len() - 1)
+                            (
+                                picture(image(&texture, std::mem::replace(&mut used.held, true))),
+                                self.covered.len() - 1,
+                            )
                         });
-                        (slot, Some(place))
+                        (drawn, Some(place))
                     };
                 }
                 if let Some(place) = place {
                     self.covered[place].1.add(cameras, quad.bounds());
                 }
-                flags |= quad.shape;
+                let (slot, dot) = drawn;
+                flags |= quad.shape | dot;
                 let inst = ParticleInstance {
                     pos: quad.pos.to_array(),
                     texture: slot,
@@ -1150,9 +1161,9 @@ mod tests {
         }
         let mut asked = 0;
         manager.list(Vec3::ZERO, cameras, None, |texture, held| {
-            assert_eq!((*texture, held), (PICTURE, None));
+            assert_eq!((*texture, held), (PICTURE, false));
             asked += 1;
-            (7, true)
+            Some(7)
         });
         assert_eq!(manager.inst_tmp.len(), sources.len());
         assert!(manager.inst_tmp.iter().all(|i| i.texture == 7));
@@ -1265,6 +1276,25 @@ mod tests {
             ..ribbon
         };
         assert_eq!(quad.bounds(), (quad.pos, 2.5));
+    }
+
+    /// A texture still on its way is a soft dot, and its size is asked for
+    /// all the same; once there, its picture, white slot or not, is no dot.
+    /// It is acquired once.
+    #[test]
+    fn a_particle_is_a_dot_until_its_texture_is_there() {
+        use aurora_render::textures::WHITE;
+        let mut manager = ParticleManager::default();
+        manager.sources.insert(PICTURE, pictured(0.5, Vec3::X * 2.0));
+        for (held, slot, flag) in [(false, None, particle_flags::DOT), (true, Some(WHITE), 0), (true, Some(7), 0)] {
+            manager.list(Vec3::ZERO, &cameras(), None, |_, was_held| {
+                assert_eq!(was_held, held);
+                slot
+            });
+            let drawn = manager.inst_tmp[0];
+            assert_eq!((drawn.texture, drawn.flags & particle_flags::DOT), (slot.unwrap_or(WHITE), flag));
+            assert_eq!(manager.covered[0].1.shown(), Some(manager.covered[0].1.wanted()));
+        }
     }
 
     #[test]

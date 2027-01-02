@@ -6,9 +6,10 @@
 //! interface (`hudless`) and as shown (`back`). NGX makes from the first,
 //! with the frame's depth and motion, the frame halfway between the last
 //! frame and this one, without the interface (`out`); the shown frame is
-//! `out` with the real frame's pixels wherever the two copies differ,
-//! which is where the interface drew (shaders/dlss_fg_mix.wgsl), drawn
-//! straight into the image presented.
+//! `out` under the interface, by how much that covers each pixel (the alpha
+//! of `back`, fg_interface.rs), drawn straight into the image presented
+//! (shaders/dlss_fg_mix.wgsl). Where that is not known, it is `out` with the
+//! real frame's pixels wherever the two copies differ.
 //! NGX can take the interface from that difference itself, but smeared the
 //! dock and chat bar at some window sizes (1226x2055, not 1226x2050 or
 //! 1836x995). One format for the images NGX reads and writes, as storage: the
@@ -25,13 +26,19 @@
 //!
 //! With sl-ngx's presenter (dlss.rs `Presenter`, Linux), the window's
 //! surface is the presenter's instead: the frames are drawn into a ring of
-//! [`RING`] slots, each a real frame and the generated one as shown (the
+//! [`RING`] slots, each a real frame and the generated ones as shown (the
 //! window's format), handed over at the frame's end and kept until the
-//! presenter has read them. It presents both, half a frame apart, on a
-//! queue of its own, with Reflex on its swapchain. While the compositor
+//! presenter has read them. It presents them evenly over the time of a drawn
+//! frame, on a queue of its own, with Reflex on its swapchain. While the compositor
 //! gives it no window image (the window not on screen, at times), it keeps
 //! each frame for up to a second: the viewer then skips its own frames and
 //! goes on ([`Backlog`]).
+//!
+//! It takes up to five generated frames for a drawn one (multi frame
+//! generation; how many: fg_count.rs). They are made one after the other,
+//! each a part of the way from the last frame to this one, into the one
+//! image NGX writes (`out`), which is laid under the interface into its own
+//! image of the slot before the next is made. The prototype's way shows one.
 //!
 //! Windows' frame generation (Streamline's DLSS-G, at the present) uses
 //! only [`Interface`]: the image before the interface and the interface
@@ -247,6 +254,39 @@ impl Meter {
 
 pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+const GENERATED_LABEL: &str = "DLSS FG generated frame for the presenter";
+
+/// An image of the window's `size` and `format` to draw a frame into, which
+/// sl-ngx's presenter copies from.
+fn window_image(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+/// The bytes of `images` of [`window_image`].
+fn generated_bytes(size: (u32, u32), images: usize) -> i64 {
+    i64::from(size.0) * i64::from(size.1) * 4 * images as i64
+}
+
+/// The images still to make for `count` in every slot of the ring, which
+/// have `have`: the slots grow in frames in a row, and the first asks for
+/// all, so that none is made where the last would find no room.
+fn still_missing(have: impl IntoIterator<Item = usize>, count: usize) -> usize {
+    have.into_iter().map(|have| count.saturating_sub(have)).sum()
+}
+
 /// frames dumped in a row
 const DUMP_FRAMES: u64 = 3;
 
@@ -255,12 +295,12 @@ const DUMP_FRAMES: u64 = 3;
 pub(crate) const RING: usize = 3;
 
 /// One frame's images: the frame as drawn (`real`), and with the
-/// presenter the generated frame as shown (`shown`, the window's format),
-/// both read by it until `released`.
+/// presenter the generated frames as shown (`shown`, the window's format, in
+/// the order they are shown), all read by it until `released`.
 struct Slot {
     real: wgpu::Texture,
     real_view: wgpu::TextureView,
-    shown: Option<wgpu::Texture>,
+    shown: Vec<wgpu::Texture>,
     /// the presenter's `released` value these images wait for, 0 if none
     released: u64,
 }
@@ -272,12 +312,19 @@ pub(crate) struct FrameGen {
     /// with the presenter a ring of [`RING`] (`slot` this frame's)
     slots: Vec<Slot>,
     slot: usize,
+    /// more generated frames a slot refused by the video memory: tried
+    /// again later, and every slot kept to as many as that one had meanwhile
+    shown_backoff: crate::gpu_alloc::Backoff,
+    shown_most: usize,
     pub back: wgpu::TextureView,
     pub hudless: wgpu::TextureView,
     pub out: wgpu::TextureView,
     /// the generated frame as shown (`out` under the real frame's
     /// interface) drawn into an image of the window's format
     mix_pipeline: wgpu::RenderPipeline,
+    /// the same where the real frame's alpha holds what its interface
+    /// covers (fg_interface.rs)
+    apart_pipeline: wgpu::RenderPipeline,
     mix_group: wgpu::BindGroup,
     mix_layout: wgpu::BindGroupLayout,
     /// The world labels moved onto the generated frame (fg_labels.rs): its
@@ -288,9 +335,10 @@ pub(crate) struct FrameGen {
     labelled_backoff: crate::gpu_alloc::Backoff,
     /// this frame's window image after its labels is in `labelled`
     labelled_now: bool,
-    /// `AURORA_DLSS_FG_DUMP`: the frame as shown drawn aside in [`FORMAT`]
-    /// instead, for the dump, then copied into the window's image
-    dump_mix: Option<(wgpu::TextureView, wgpu::RenderPipeline)>,
+    /// `AURORA_DLSS_FG_DUMP`: an image of the window's format the frame as
+    /// shown is drawn in instead, then copied into the window's image and,
+    /// in [`FORMAT`], into the first one for the dump
+    dump_mix: Option<(wgpu::TextureView, wgpu::TextureView)>,
     blit: wgpu::util::TextureBlitter,
     /// into a window image (its format)
     present_blit: wgpu::util::TextureBlitter,
@@ -375,42 +423,31 @@ impl FrameGen {
             },
             out.texture().size(),
         );
-        let window_image = |label| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })
-        };
         let slots = (0..if ring { RING } else { 1 })
             .map(|_| {
-                let real = window_image("DLSS FG real frame");
+                let real = window_image(device, "DLSS FG real frame", size, format);
                 Slot {
                     real_view: real.create_view(&wgpu::TextureViewDescriptor::default()),
                     real,
-                    shown: ring.then(|| window_image("DLSS FG generated frame for the presenter")),
+                    // (the first of them: `fit_shown` makes the others)
+                    shown: ring
+                        .then(|| window_image(device, GENERATED_LABEL, size, format))
+                        .into_iter()
+                        .collect(),
                     released: 0,
                 }
             })
             .collect();
         let back = make("DLSS FG shown", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let hudless = make("DLSS FG hudless", wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let formats = [format, FORMAT];
-        let (mut pipelines, mix_group, mix_layout) = mix(device, [&back, &hudless, &out], &formats[..1 + usize::from(dump.is_some())]);
-        let dump_mix = (pipelines.len() > 1).then(|| {
-            let pipeline = pipelines.remove(1);
-            (make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT), pipeline)
+        let ([mix_pipeline, apart_pipeline], mix_group, mix_layout) = mix(device, [&back, &hudless, &out], format);
+        let dump_mix = dump.is_some().then(|| {
+            let aside = window_image(device, "DLSS FG generated for the dump", size, format);
+            (
+                make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT),
+                aside.create_view(&wgpu::TextureViewDescriptor::default()),
+            )
         });
-        let mix_pipeline = pipelines.remove(0);
         log::info!(
             "DLSS frame generation: images made at {}x{}{}",
             size.0,
@@ -422,11 +459,14 @@ impl FrameGen {
             format,
             slots,
             slot: 0,
+            shown_backoff: Default::default(),
+            shown_most: usize::MAX,
             present_blit: wgpu::util::TextureBlitter::new(device, format),
             back,
             hudless,
             out,
             mix_pipeline,
+            apart_pipeline,
             mix_group,
             mix_layout,
             labelled: None,
@@ -454,9 +494,71 @@ impl FrameGen {
         &self.slots[self.slot].real
     }
 
-    /// This frame's generated frame as shown, for the presenter.
-    pub fn shown(&self) -> Option<&wgpu::Texture> {
-        self.slots[self.slot].shown.as_ref()
+    /// This frame's generated frames as shown, for the presenter, in the
+    /// order they are shown.
+    pub fn shown(&self) -> &[wgpu::Texture] {
+        &self.slots[self.slot].shown
+    }
+
+    /// This frame's slot, the presenter through with it
+    /// ([`FrameGen::advance`]), with `count` generated frames: the others
+    /// let go, those missing made where the video memory has `room` for
+    /// them. How many there are: fewer while it has not, or while its
+    /// reading is waited for; never none.
+    #[cfg_attr(
+        not(all(feature = "dlss", target_os = "linux")),
+        allow(dead_code, reason = "sl-ngx's presenter only")
+    )]
+    pub fn fit_shown(&mut self, device: &wgpu::Device, count: usize, room: impl FnOnce() -> crate::dlss::FgRoom) -> usize {
+        let now = Instant::now();
+        let count = if self.shown_backoff.ready(now) {
+            count
+        } else {
+            count.min(self.shown_most)
+        }
+        .max(1);
+        let have = self.slots[self.slot].shown.len();
+        if count <= have {
+            self.slots[self.slot].shown.truncate(count);
+            // (the whole ring has them: the next refusal waits from the start)
+            if self.slots.iter().all(|slot| slot.shown.len() == count) {
+                self.shown_backoff.settle();
+            }
+            return count;
+        }
+        let missing = count - have;
+        let short = match room() {
+            // (nothing refused: asked again on the next frame)
+            crate::dlss::FgRoom::Waiting => return have,
+            crate::dlss::FgRoom::Unknown => false,
+            crate::dlss::FgRoom::Free(free) => {
+                let ring = still_missing(self.slots.iter().map(|slot| slot.shown.len()), count);
+                free < generated_bytes(self.size, ring)
+            }
+        };
+        let refused = short || {
+            let (made, refused) = crate::gpu_alloc::scoped(device, || {
+                (0..missing)
+                    .map(|_| window_image(device, GENERATED_LABEL, self.size, self.format))
+                    .collect::<Vec<_>>()
+            });
+            if !refused {
+                self.slots[self.slot].shown.extend(made);
+            }
+            refused
+        };
+        if refused {
+            log::warn!(
+                "DLSS frame generation: no video memory for {count} generated frames at {}x{}: {have} for now",
+                self.size.0,
+                self.size.1
+            );
+            self.shown_backoff.failed_try(now);
+            self.shown_most = have;
+            return have;
+        }
+        self.shown_backoff.made();
+        count
     }
 
     /// The size of the images.
@@ -509,17 +611,19 @@ impl FrameGen {
 
     /// The images handed to the presenter left in the layout it reads
     /// them in (transfer source; it leaves them so): the real frame, and
-    /// the generated one as shown when there is one. Last in the frame.
-    pub fn for_presenter(&self, encoder: &mut wgpu::CommandEncoder, generated: bool) {
+    /// the first `generated` of the generated ones as shown. Last in the
+    /// frame.
+    pub fn for_presenter(&self, encoder: &mut wgpu::CommandEncoder, generated: usize) {
         let slot = &self.slots[self.slot];
-        let shown = slot.shown.as_ref().filter(|_| generated);
         encoder.transition_resources(
             std::iter::empty(),
-            std::iter::once(&slot.real).chain(shown).map(|texture| wgpu::TextureTransition {
-                texture,
-                selector: None,
-                state: wgpu::TextureUses::COPY_SRC,
-            }),
+            std::iter::once(&slot.real)
+                .chain(slot.shown.iter().take(generated))
+                .map(|texture| wgpu::TextureTransition {
+                    texture,
+                    selector: None,
+                    state: wgpu::TextureUses::COPY_SRC,
+                }),
         );
     }
 
@@ -535,18 +639,16 @@ impl FrameGen {
         window: &wgpu::Texture,
         generated: bool,
         moved: bool,
+        over: crate::fg_interface::Over,
     ) {
         let target = window.create_view(&wgpu::TextureViewDescriptor::default());
         if !generated {
             self.present_blit.copy(device, encoder, &self.slots[self.slot].real_view, &target);
             return;
         }
-        // (drawn into the window's image itself, its format's pipeline;
-        // aside for the dump, then copied)
-        let (view, pipeline) = match &self.dump_mix {
-            Some((mixed, pipeline)) => (mixed, pipeline),
-            None => (&target, &self.mix_pipeline),
-        };
+        // (drawn into the window's image itself; aside for the dump, then
+        // copied)
+        let view = self.dump_mix.as_ref().map_or(&target, |(_, aside)| aside);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("DLSS FG interface"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -563,16 +665,20 @@ impl FrameGen {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(pipeline);
-        let group = match &self.labelled {
-            Some(labelled) if moved && self.labelled_now => &labelled.group,
-            _ => &self.mix_group,
+        pass.set_pipeline(if over.is_some() { &self.apart_pipeline } else { &self.mix_pipeline });
+        let (group, world, between) = match &self.labelled {
+            Some(labelled) if moved && self.labelled_now => (&labelled.group, &labelled.labelled, &labelled.moved),
+            _ => (&self.mix_group, &self.hudless, &self.out),
         };
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        if let Some((mixed, _)) = &self.dump_mix {
-            self.present_blit.copy(device, encoder, mixed, &target);
+        if let Some(over) = over {
+            over(encoder, [view, world, between]);
+        }
+        if let Some((mixed, aside)) = &self.dump_mix {
+            self.blit.copy(device, encoder, aside, mixed);
+            self.present_blit.copy(device, encoder, aside, &target);
         }
     }
 
@@ -586,13 +692,12 @@ impl FrameGen {
     /// attachments and the windows, after [`Self::copy_hudless`] in the same
     /// frame: its labels are moved onto the generated frame
     /// ([`Self::moved_target`]). Nothing while the video memory refuses its
-    /// images (`lost`: the device is lost, not the memory full), or with
-    /// `AURORA_DLSS_FG_DUMP` (its frame as shown is the old mix's).
+    /// images (`lost`: the device is lost, not the memory full).
     pub fn copy_labelled(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, window: &wgpu::TextureView, lost: bool) {
         // (an sRGB window, which the renderer takes only when the surface
         // offers no other 8-bit format, would have the labels drawn in
         // another encoding than NGX's frame they are drawn on: as before)
-        if self.dump_mix.is_some() || self.format.is_srgb() {
+        if self.format.is_srgb() {
             return;
         }
         if self.labelled.is_none() {
@@ -617,6 +722,11 @@ impl FrameGen {
             self.blit.copy(device, encoder, window, &labelled.labelled);
             self.labelled_now = true;
         }
+    }
+
+    /// Whether this frame's window image was kept after its labels.
+    pub fn kept_labels(&self) -> bool {
+        self.labelled_now
     }
 
     fn make_labelled(&self, device: &wgpu::Device) -> Labelled {
@@ -681,9 +791,9 @@ impl FrameGen {
         self.last = None;
     }
 
-    /// Generation ran: a failure after it starts a new run of them.
+    /// Generation made what the frame asked: a failure after it starts a
+    /// new run of them.
     pub fn ran(&mut self) {
-        self.runs += 1;
         self.failures.ran();
     }
 
@@ -695,8 +805,9 @@ impl FrameGen {
     }
 
     /// The readbacks of a dumped frame, submitted after `present_into`'s
-    /// commands: `generated` is the frame as shown, `between` NGX's.
-    pub fn encode_dump(&mut self, device: &wgpu::Device) -> Option<wgpu::CommandBuffer> {
+    /// commands: `generated` is the frame as shown, `between` NGX's, the
+    /// `index`-th (from 1) of `count` for this frame drawn.
+    pub fn encode_dump(&mut self, device: &wgpu::Device, index: u32, count: u32) -> Option<wgpu::CommandBuffer> {
         let n = self.runs;
         let dump = self.dump.as_mut().filter(|d| n >= d.at && n < d.at + DUMP_FRAMES)?;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -710,7 +821,9 @@ impl FrameGen {
             ("between", Some(&self.out)),
             ("generated", self.dump_mix.as_ref().map(|(mixed, _)| mixed)),
         ];
-        for (name, view) in names.into_iter().filter_map(|(name, view)| Some((name, view?))) {
+        // (the frame drawn once)
+        let names = names.into_iter().skip(if index > 1 { 2 } else { 0 });
+        for (name, view) in names.filter_map(|(name, view)| Some((name, view?))) {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("DLSS FG dump"),
                 size: crate::readback::readback_size(u64::from(row) * u64::from(h)),
@@ -729,7 +842,12 @@ impl FrameGen {
                 },
                 view.texture().size(),
             );
-            dump.pending.push((format!("fg-{n:04}-{name}.ppm"), buffer, row));
+            let nth = if count > 1 && matches!(name, "between" | "generated") {
+                format!("-{index}of{count}")
+            } else {
+                String::new()
+            };
+            dump.pending.push((format!("fg-{n:04}-{name}{nth}.ppm"), buffer, row));
         }
         Some(encoder.finish())
     }
@@ -780,13 +898,14 @@ impl FrameGen {
 }
 
 /// The pass that lays the real frame's interface over the generated frame:
-/// its pipeline for each of `formats`, its images bound (shown, hudless,
-/// generated), which live as long as the `FrameGen`, and their layout.
-fn mix(
+/// its pipelines into `format` (the second for a real frame whose alpha holds
+/// what its interface covers), its images bound (shown, hudless, generated),
+/// which live as long as the `FrameGen`, and their layout.
+pub(crate) fn mix(
     device: &wgpu::Device,
     views: [&wgpu::TextureView; 3],
-    formats: &[wgpu::TextureFormat],
-) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup, wgpu::BindGroupLayout) {
+    format: wgpu::TextureFormat,
+) -> ([wgpu::RenderPipeline; 2], wgpu::BindGroup, wgpu::BindGroupLayout) {
     let entry = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -828,7 +947,7 @@ fn mix(
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
-    let pipeline = |format| {
+    let pipeline = |entry| {
         device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("DLSS FG interface"),
             layout: Some(&pipeline_layout),
@@ -840,7 +959,7 @@ fn mix(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -855,7 +974,7 @@ fn mix(
             cache: None,
         })
     };
-    (formats.iter().map(|&f| pipeline(f)).collect(), group, layout)
+    (["fs", "fs_apart"].map(pipeline), group, layout)
 }
 
 /// `AURORA_DLSS_FG_UI=0` (or `off`) for a test: Windows' frame generation
@@ -882,7 +1001,8 @@ pub(crate) fn interface_apart() -> bool {
 /// the interface are interpolated apart. `ui` is drawn after the interface
 /// from a copy of the frame as shown (`shown`), by
 /// shaders/dlss_fg_ui.wgsl: the pixels the interface changed, opaque, the
-/// rest transparent, as the Linux frames mix them (dlss_fg_mix.wgsl).
+/// rest transparent (as `fs` in dlss_fg_mix.wgsl takes them, on Linux, for a
+/// frame whose interface's coverage is not kept).
 /// Streamline reads `hudless` and `ui` at the present, on its own queue:
 /// they go through `dlss::after_streamline`, as the whole.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows' frame generation only"))]
@@ -1215,8 +1335,10 @@ fn next_slot(slot: usize, released: u64, len: usize) -> usize {
 pub(crate) const KEEPS_UP: Duration = Duration::from_millis(100);
 
 /// The same where a wait ran out, or the window took no frames, less than
-/// [`WARY_FOR`] ago: past the two refreshes, and a window that takes
-/// frames now and then costs no hitch each time it stops.
+/// [`WARY_FOR`] ago: past the two refreshes of a frame with one generated
+/// before it, and a window that takes frames now and then costs no hitch
+/// each time it stops. More generated frames take longer to show, and are
+/// waited for longer ([`Backlog::patience`]).
 #[cfg_attr(
     not(all(feature = "dlss", target_os = "linux")),
     allow(dead_code, reason = "sl-ngx's presenter only")
@@ -1317,6 +1439,13 @@ pub(crate) struct Backlog {
     /// when a wait last ran out or the window took no frames, and whether
     /// nothing was released since
     late: Option<(Instant, bool)>,
+    /// with more than one generated frame: how long the presenter shows a
+    /// drawn frame and those before it, as the time between two frames it
+    /// took one after the other, a longer one at once and a shorter one
+    /// bit by bit. None with one or none
+    set: Option<Duration>,
+    /// when it took the last such frame, if none was refused since
+    set_taken: Option<Instant>,
 }
 
 #[cfg_attr(
@@ -1331,11 +1460,26 @@ impl Backlog {
     /// How long a frame waits for room, or to be taken: less once one
     /// waited in vain. Where the presenter does not say whether it is
     /// behind, the time of these waits does, and they stay whole.
+    ///
+    /// The presenter has room again once it has shown a drawn frame with
+    /// all those generated before it: the shorter waits last half as long
+    /// again as that, or each frame after one hitch waited in vain too, and
+    /// kept the waits short for the next. Not while the window takes no
+    /// frames: what it shows then is not worth a wait.
     pub fn patience(&self, now: Instant) -> Duration {
-        match self.late.filter(|_| self.told) {
-            Some((_, true)) => BEHIND_WAIT,
-            Some((at, false)) if now.saturating_duration_since(at) < WARY_FOR => WARY_WAIT,
-            _ => KEEPS_UP,
+        let Some(wait) = self.short_wait(now) else {
+            return KEEPS_UP;
+        };
+        let set = self.set.filter(|_| !self.is_behind()).unwrap_or_default();
+        wait.max(set * 3 / 2).min(KEEPS_UP)
+    }
+
+    /// The wait of a frame after one waited in vain, with one generated
+    /// frame; None: a whole one.
+    fn short_wait(&self, now: Instant) -> Option<Duration> {
+        match self.late.filter(|_| self.told)? {
+            (_, true) => Some(BEHIND_WAIT),
+            (at, false) => (now.saturating_duration_since(at) < WARY_FOR).then_some(WARY_WAIT),
         }
     }
 
@@ -1343,7 +1487,21 @@ impl Backlog {
     /// waited in vain a moment ago, or the presenter is behind, and the
     /// pace would only wait its bound for a frame that was skipped.
     pub fn holds_pace(&self, now: Instant) -> bool {
-        self.is_behind() || self.patience(now) < KEEPS_UP
+        self.is_behind() || self.short_wait(now).is_some()
+    }
+
+    /// A frame was taken, with `generated` ones before it.
+    pub fn handed_set(&mut self, generated: usize, now: Instant) {
+        if generated > 1 {
+            if let Some(at) = self.set_taken.replace(now) {
+                let took = now.saturating_duration_since(at).min(KEEPS_UP);
+                let set = self.set.unwrap_or_default();
+                self.set = Some(took.max((set * 7 + took) / 8));
+            }
+        } else {
+            (self.set, self.set_taken) = (None, None);
+        }
+        self.handed(now);
     }
 
     /// A frame was taken.
@@ -1390,6 +1548,7 @@ impl Backlog {
     pub fn not_taken(&mut self, released: u64, now: Instant) -> Duration {
         let held = self.held(released, now);
         self.late = Some((now, true));
+        self.set_taken = None;
         self.refused = true;
         if !self.told && held >= BEHIND_AFTER {
             self.fall_behind(now);
@@ -1452,9 +1611,23 @@ impl Backlog {
 mod tests {
     use super::{
         BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, Meter, RING,
-        STALLED_AFTER, Turn, WARY_WAIT, next_slot, runs_on_frame,
+        STALLED_AFTER, Turn, WARY_FOR, WARY_WAIT, generated_bytes, next_slot, runs_on_frame, still_missing,
     };
     use std::time::{Duration, Instant};
+
+    /// The room asked for is that of the images the whole ring still lacks:
+    /// all of them for the first slot, what is left for the next ones, whose
+    /// room the images just made have already been taken from.
+    #[test]
+    fn the_ring_asks_room_for_what_it_still_lacks() {
+        assert_eq!(still_missing([1; RING], 5), 4 * RING, "the first slot of three");
+        assert_eq!(still_missing([5, 1, 1], 5), 8, "the second");
+        assert_eq!(still_missing([5, 5, 1], 5), 4, "the last: not twelve");
+        assert_eq!(still_missing([5; RING], 5), 0);
+        // (one with more, let go in its turn, makes up for no other)
+        assert_eq!(still_missing([5, 1, 2], 3), 3);
+        assert_eq!(generated_bytes((1920, 1080), 4), 4 * 1920 * 1080 * 4);
+    }
 
     /// The Meter's `per_drawn` is the ratio of the shown and real
     /// totals over its second: 120 shown for 60 real is 2, the value
@@ -1601,6 +1774,100 @@ mod tests {
         // an sl-ngx that does not say: whole waits
         assert_eq!(b.turn(false, None, 3, at(7100)), Turn::Skip);
         assert_eq!(b.patience(at(7100)), KEEPS_UP);
+    }
+
+    /// A viewer that draws faster than the presenter shows, `generated`
+    /// frames before each drawn one, for 12 s: the presenter takes a frame
+    /// each `set`, but for a hitch of 150 ms after 2 s. The frames not
+    /// taken, and the state at the end.
+    fn after_a_hitch(generated: usize, set: Duration) -> (u32, Backlog, Instant) {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Backlog::default();
+        let (mut now, mut lost, mut taken, mut hitch) = (start, 0, 0, Some(start + ms(2000)));
+        // when it has room for a frame again
+        let mut room = start;
+        while now < start + ms(12_000) {
+            assert_eq!(b.turn(true, Some(false), taken, now), Turn::Draw);
+            now += ms(5);
+            if hitch.is_some_and(|at| now >= at) {
+                hitch = None;
+                room += ms(150);
+            }
+            let wait = b.patience(now);
+            if room <= now + wait {
+                now = now.max(room);
+                room = now + set;
+                taken += 1;
+                b.handed_set(generated, now);
+            } else {
+                now += wait;
+                lost += 1;
+                b.not_taken(taken, now);
+            }
+        }
+        (lost, b, now)
+    }
+
+    /// A set of frames that takes longer than the short waits is waited
+    /// for all the same: a hitch costs the frames it lasted for, and none
+    /// after it. (At 120 Hz: 3x to 6x.)
+    #[test]
+    fn a_hitch_costs_no_frames_after_it() {
+        for generated in 2..=5_u32 {
+            let set = Duration::from_micros(8333) * (generated + 1);
+            let (lost, b, end) = after_a_hitch(generated as usize, set);
+            assert!((1..=2).contains(&lost), "{generated} generated: {lost} lost");
+            assert_eq!(b.patience(end), KEEPS_UP, "{generated} generated");
+            assert!(!b.holds_pace(end), "{generated} generated");
+        }
+    }
+
+    /// The short waits follow the time a set takes, up to the whole wait,
+    /// and leave the pace out as before; with one generated frame, or
+    /// without a hitch, nothing changes.
+    #[test]
+    fn the_short_waits_follow_the_set() {
+        let ms = Duration::from_millis;
+        for (generated, set, wary, behind) in [
+            (0, 50, WARY_WAIT, BEHIND_WAIT),
+            (1, 50, WARY_WAIT, BEHIND_WAIT),
+            (2, 24, WARY_WAIT, ms(36)),
+            (5, 50, ms(75), ms(75)),
+            (5, 100, KEEPS_UP, KEEPS_UP),
+        ] {
+            let start = Instant::now();
+            let mut b = Backlog::default();
+            for i in 0..10 {
+                let now = start + ms(i * set);
+                assert_eq!(b.turn(true, Some(false), i, now), Turn::Draw);
+                b.handed_set(generated, now);
+                assert_eq!(b.patience(now), KEEPS_UP);
+                assert!(!b.holds_pace(now));
+            }
+            let hitch = start + ms(9 * set + 100);
+            b.not_taken(9, hitch);
+            assert_eq!(b.patience(hitch), behind, "{generated} generated");
+            assert!(b.holds_pace(hitch));
+            // released again: the time over the hitch is not a set's
+            let on = hitch + ms(500);
+            assert_eq!(b.turn(true, Some(false), 10, on), Turn::Draw);
+            b.handed_set(generated, on);
+            assert_eq!(b.patience(on), wary, "{generated} generated");
+            assert!(b.holds_pace(on));
+            // the window takes no frames: the shortest, whatever the set
+            assert_eq!(b.turn(false, Some(true), 10, on), Turn::Skip);
+            assert_eq!(b.patience(on), BEHIND_WAIT, "{generated} generated");
+            let shown = on + ms(20);
+            assert_eq!(b.turn(true, Some(true), 11, shown), Turn::Draw);
+            assert_eq!(b.patience(shown), WARY_WAIT, "{generated} generated");
+            // back to one generated frame
+            assert_eq!(b.turn(true, Some(false), 11, shown), Turn::Draw);
+            b.handed_set(1, shown);
+            assert_eq!(b.patience(shown), WARY_WAIT, "{generated} generated");
+            assert_eq!(b.patience(shown + WARY_FOR), KEEPS_UP);
+            assert!(!b.holds_pace(shown + WARY_FOR));
+        }
     }
 
     /// A presenter that says its window takes no frames and releases

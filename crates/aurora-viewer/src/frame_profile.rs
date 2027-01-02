@@ -20,7 +20,7 @@
 use aurora_render::gpu_outside::GpuOutside;
 use aurora_render::gpu_times::GpuSums;
 use aurora_render::light_tiles::LightCulling;
-use aurora_render::{BlendDiscard, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
+use aurora_render::{BlendDiscard, BlendDraw, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -502,6 +502,8 @@ struct Period {
     shadow_path: u32,
     draws: u64,
     blend_triangles: u64,
+    /// Orders submitted this period. GPU readings may lag behind.
+    blend_draw: BlendDraw,
     /// Frames whose blended faces dropped their invisible fragments before
     /// the lighting.
     blend_early: u32,
@@ -529,6 +531,11 @@ struct Period {
     texture_pages: u32,
     texture_page_bytes: u64,
     geometry_bytes: u64,
+    skin_slots: Option<aurora_render::SkinSlotCounts>,
+    skin_samples: u32,
+    skin_draws: u64,
+    skin_triangles: u64,
+    skin_matrices: u64,
     scene: [u64; 15],
     /// Interface: egui shapes, meshes and vertices, and the most vertices
     /// in a single frame.
@@ -571,6 +578,8 @@ pub struct FrameProfile {
     frame: [f32; LAPS],
     /// Cycles the thread ran in each lap of the frame being measured.
     frame_cycles: [u64; LAPS],
+    /// The count readback can outlive a summary period.
+    last_skin_sequence: u64,
     last_cycles: u64,
     started: Option<Instant>,
     period: Period,
@@ -635,6 +644,7 @@ impl FrameProfile {
             last: None,
             frame: [0.0; LAPS],
             frame_cycles: [0; LAPS],
+            last_skin_sequence: 0,
             last_cycles: 0,
             started: None,
             period: Period::default(),
@@ -853,6 +863,7 @@ impl FrameProfile {
             p.outside.merge(o);
         }
         p.gpu.merge(&render.gpu_new);
+        p.blend_draw.include(render.blend_draw);
         p.far_terrain = render.far_terrain;
         if let Some(c) = render.probe_counts {
             p.probe_counts[0] += u64::from(c.draws);
@@ -892,6 +903,16 @@ impl FrameProfile {
         p.texture_pages = render.texture_pages;
         p.texture_page_bytes = render.texture_page_bytes;
         p.geometry_bytes = render.geometry_bytes;
+        if let Some(s) = render.skin_slots {
+            if s.sequence != 0 && s.sequence != self.last_skin_sequence {
+                p.skin_samples += 1;
+                p.skin_draws += u64::from(s.draws);
+                p.skin_triangles += u64::from(s.drawn_triangles);
+                p.skin_matrices += u64::from(s.matrices);
+            }
+            self.last_skin_sequence = s.sequence;
+            p.skin_slots = Some(s);
+        }
         p.gpu_cull = render.gpu_cull;
         let s = scene;
         for (sum, v) in p.scene.iter_mut().zip([
@@ -1412,6 +1433,23 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[10]),
     );
     out.push_str(&memory_text(&p.memory, p.rebuilds));
+    if let Some(s) = p.skin_slots {
+        let n = p.skin_samples.max(1) as f32;
+        let _ = write!(
+            out,
+            " | skin_faces={}/{} skin_vertices={}/{} skin_kb={} skin_samples={} skin_draws={:.1} skin_tris_k={:.1} skin_matrices={:.0}",
+            s.installed_faces,
+            s.faces,
+            s.covered,
+            s.vertices,
+            s.held_bytes >> 10,
+            p.skin_samples,
+            p.skin_draws as f32 / n,
+            p.skin_triangles as f32 / (1000.0 * n),
+            p.skin_matrices as f32 / n
+        );
+    }
+    let _ = write!(out, " | blend_draw={:?} blend_gpu={:?}", p.blend_draw, g.blend_draw);
     out.push_str(&steps_text(&p.steps, n));
     out
 }
@@ -1859,11 +1897,23 @@ mod tests {
                 _ => (0, 0, 0.0, 8.0),
             };
             let of = |v: f32| std::array::from_fn(|k| if k == 0 { v } else { 0.0 });
+            let exact = BlendDraw::Exact(aurora_render::BlendPrecision::High);
             let render = RenderStats {
+                blend_draw: if i == 20 { BlendDraw::StandardMemory } else { exact },
+                skin_slots: Some(aurora_render::SkinSlotCounts {
+                    sequence: if i < 60 { 7 } else { 8 },
+                    draws: if i < 60 { 3 } else { 9 },
+                    ..Default::default()
+                }),
                 gpu_ms: Some(last),
                 gpu_elements: Some(of(last)),
                 gpu_ssao: Some(last),
                 gpu_new: aurora_render::gpu_times::GpuSums {
+                    blend_draw: match i {
+                        0 | 20 => exact,
+                        60 => BlendDraw::StandardMemory,
+                        _ => BlendDraw::Unmeasured,
+                    },
                     frames,
                     missed,
                     ms: sum,
@@ -1879,6 +1929,10 @@ mod tests {
             }
         }
         assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(" skin_samples=1 skin_draws=3.0 "));
+        assert!(lines[1].contains(" skin_samples=1 skin_draws=9.0 "));
+        assert!(lines[0].contains(" blend_draw=Mixed blend_gpu=Exact(High) "));
+        assert!(lines[1].contains(" blend_draw=Exact(High) blend_gpu=StandardMemory "));
         let first = GpuElement::ALL[0].key();
         assert!(
             lines[0].contains(&format!(" | gpu=4.67 gpu_frames=3 gpu_missed=2 g_{first}=4.667 ")),

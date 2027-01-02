@@ -1,7 +1,7 @@
 use super::super::side_panel;
 use super::*;
 
-const SCREEN: Vec2 = Vec2::new(1600.0, 1000.0);
+const SCREEN: Vec2 = Vec2::new(1600.0, 1060.0);
 
 fn screen(height: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height))
@@ -52,6 +52,7 @@ fn the_saved_names_do_not_change() {
             "pad",
             "freeze-world",
             "light",
+            "open-shutter",
             "isolate",
             "filters",
             "camera-presets",
@@ -65,15 +66,15 @@ fn the_saved_names_do_not_change() {
 
 #[test]
 fn the_dock_folds_in_two_when_the_window_is_too_short() {
-    // a column of 12 is 726 points tall, of 14, 834
-    assert_eq!(dock_columns(834.0, 14), 1);
-    assert_eq!(dock_columns(833.0, 14), 2);
+    // a column of 12 is 726 points tall, of 15, 888
+    assert_eq!(dock_columns(888.0, 15), 1);
+    assert_eq!(dock_columns(887.0, 15), 2);
     assert_eq!(dock_columns(726.0, 12), 1);
     assert_eq!(dock_columns(725.0, 12), 2);
     let all = Prefs::default();
     let on = |height, tool| columns_on(screen(height), &all, tool, tool);
-    assert_eq!(on(950.0, DockTool::Closed), 1);
-    assert_eq!(on(949.0, DockTool::Closed), 2);
+    assert_eq!(on(1004.0, DockTool::Closed), 1);
+    assert_eq!(on(1003.0, DockTool::Closed), 2);
     assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
     assert_eq!(on(864.0, DockTool::Absent), 1);
 }
@@ -81,12 +82,12 @@ fn the_dock_folds_in_two_when_the_window_is_too_short() {
 #[test]
 fn the_dock_folds_by_the_buttons_shown_and_the_windows_follow() {
     let on = |prefs: &Prefs| columns_on(screen(864.0), prefs, DockTool::Closed, DockTool::Closed);
-    let two = hiding(&[DockButton::Pad, DockButton::Poser]);
-    assert_eq!(on(&hiding(&[DockButton::Pad])), 2);
-    assert_eq!(on(&two), 1);
+    let three = hiding(&[DockButton::Pad, DockButton::Poser, DockButton::Isolate]);
+    assert_eq!(on(&hiding(&[DockButton::Pad, DockButton::Poser])), 2);
+    assert_eq!(on(&three), 1);
     let right = |prefs: &Prefs| windows_room(screen(864.0), prefs, DockTool::Closed, DockTool::Closed).right();
     assert_eq!(right(&Prefs::default()), 1451.0);
-    assert_eq!(right(&two), 1516.0);
+    assert_eq!(right(&three), 1516.0);
 }
 
 #[test]
@@ -114,17 +115,84 @@ fn panels_and_windows_stop_at_the_dock() {
     }
 }
 
+/// The scripted objects' windows unroll left of the dock, in one column or
+/// two, or of the panel open beside it, under the histogram and above the
+/// hints, whatever the window's size.
+#[test]
+fn the_script_windows_keep_clear_of_the_dock_its_panels_and_the_bars() {
+    for (w, h) in [(1600.0, 900.0), (1280.0, 720.0), (900.0, 500.0), (200.0, 120.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+        for columns in [1, 2] {
+            let case = format!("{w} x {h}, {columns} columns");
+            let dock = dock_left(screen, columns);
+            let panel = dock - side_panel::OUTER;
+            for (beside, limit) in [(None, dock), (Some(panel), panel)] {
+                let room = notices_room(screen, columns, beside);
+                assert!(room.right() <= limit.max(screen.left()), "{case}: {room:?}");
+                assert!(room.top() > histogram_place(screen, columns).bottom(), "{case}: {room:?}");
+                assert!(room.height() > 0.0 && room.width() >= 0.0, "{case}: {room:?}");
+            }
+        }
+    }
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+    let room = |panel| notices_room(screen, 1, panel);
+    assert_eq!(room(None), Rect::from_min_max(Pos2::new(0.0, 122.0), Pos2::new(1516.0, 780.0)));
+    assert_eq!(room(Some(1130.0)).right(), 1122.0);
+}
+
+/// Any panel open beside the dock pushes them to its left, the filters only
+/// where they still stand there; closed, they come back to the dock.
+#[test]
+fn the_script_windows_give_way_to_the_panel_open() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+    let left = dock_left(screen, 1) - side_panel::OUTER;
+    let filters = |x: f32, y: f32| Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(side_panel::OUTER, 400.0)));
+    let closed = Viewfinder {
+        columns: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        closed.panel_left(screen, filters(left, 128.0)),
+        None,
+        "closed, their last place does not count"
+    );
+    for panel in [
+        DockButton::Drawer,
+        DockButton::Light,
+        DockButton::OpenShutter,
+        DockButton::Isolate,
+        DockButton::Presets,
+    ] {
+        let (mut v, mut s, mut ui, mut out) = (Viewfinder::default(), Settings::default(), SnapshotUi::default(), Vec::new());
+        v.columns = 1;
+        v.press(panel, &mut s, &mut ui, &mut out);
+        assert_eq!(v.panel_left(screen, None), Some(left), "{panel:?}");
+        v.press(panel, &mut s, &mut ui, &mut out);
+        assert_eq!(v.panel_left(screen, None), None, "{panel:?} closed");
+    }
+    let looks = Viewfinder {
+        columns: 1,
+        looks: true,
+        ..Default::default()
+    };
+    assert_eq!(looks.panel_left(screen, None), None, "not laid out yet");
+    assert_eq!(looks.panel_left(screen, filters(left, 128.0)), Some(left));
+    assert_eq!(looks.panel_left(screen, filters(left - 200.0, 300.0)), Some(left - 200.0));
+    assert_eq!(looks.panel_left(screen, filters(40.0, 128.0)), None, "moved to the other side");
+}
+
 /// A button opens its panel and closes the one that was open.
 #[test]
 fn one_panel_at_a_time() {
     let panels = [
         DockButton::Drawer,
         DockButton::Light,
+        DockButton::OpenShutter,
         DockButton::Isolate,
         DockButton::Looks,
         DockButton::Presets,
     ];
-    let open = |v: &Viewfinder| [v.drawer, v.light, v.isolate, v.looks, v.presets];
+    let open = |v: &Viewfinder| [v.drawer, v.light, v.open_shutter, v.isolate, v.looks, v.presets];
     for (i, first) in panels.into_iter().enumerate() {
         for (j, second) in panels.into_iter().enumerate() {
             let (mut v, mut s, mut panel, mut out) = (Viewfinder::default(), Settings::default(), SnapshotUi::default(), Vec::new());
@@ -259,7 +327,7 @@ impl Run {
 
     fn shutter(&self) -> Pos2 {
         let dock = self.dock();
-        let above = 6.0 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_ROOM + SHUTTER_SIDE / 2.0;
+        let above = ABOVE as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_ROOM + SHUTTER_SIDE / 2.0;
         Pos2::new(dock.center().x, dock.top() + above)
     }
 
@@ -290,8 +358,8 @@ fn a_right_click_anywhere_on_the_dock_opens_the_menu() {
         ("a button", first),
         ("a gap", gap),
         ("the shutter", run.shutter()),
-        ("Inventory, greyed", run.slot(10)),
-        ("Exit", run.slot(13)),
+        ("Inventory, greyed", run.slot(11)),
+        ("Exit", run.slot(14)),
     ];
     for (what, at) in places {
         let mut run = Run::new(Prefs::default());
@@ -353,11 +421,11 @@ fn a_right_click_leaves_the_held_shutter_alone() {
     assert_eq!(run.out, [Out::HalfPress, Out::Release]);
 }
 
-/// 864 points high, two buttons hidden: one column. All shown again, the
+/// 864 points high, three buttons hidden: one column. All shown again, the
 /// second one comes back where the menu stood: the menu moves clear of it.
 #[test]
 fn the_menu_moves_clear_of_a_second_column_that_comes_back() {
-    let mut run = Run::new(hiding(&[DockButton::Pad, DockButton::Poser]));
+    let mut run = Run::new(hiding(&[DockButton::Pad, DockButton::Poser, DockButton::Isolate]));
     run.screen = screen(864.0);
     run.idle();
     run.right(run.slot(0));
@@ -466,11 +534,11 @@ fn hidden_buttons_leave_the_others_in_order() {
     // shutter the filters
     run.left(run.slot(0));
     assert!(run.v.drawer && !run.v.menu);
-    run.left(run.slot(5));
+    run.left(run.slot(6));
     assert!(run.v.looks && !run.v.isolate);
-    run.left(run.slot(7));
     run.left(run.slot(8));
-    run.left(run.slot(10));
+    run.left(run.slot(9));
+    run.left(run.slot(11));
     assert_eq!(run.out, [Out::Poser, Out::Inventory, Out::Exit]);
 }
 
@@ -493,7 +561,7 @@ fn show_all_brings_every_button_back() {
 fn a_locked_tool_is_greyed_and_its_switch_works() {
     let mut run = Run::new(Prefs::default());
     run.inventory = DockTool::Blocked;
-    run.left(run.slot(10));
+    run.left(run.slot(11));
     assert!(run.out.is_empty(), "a greyed button takes no click");
     run.right(run.slot(0));
     run.left(run.name(DockButton::Inventory).expect("listed"));
@@ -508,6 +576,7 @@ fn a_locked_tool_is_greyed_and_its_switch_works() {
 fn absent_tools_are_in_neither_the_dock_nor_the_menu() {
     let all = Prefs::default();
     assert!(!shown(DockButton::Edit, &all, DockTool::Absent, DockTool::Absent));
+    assert!(!shown(DockButton::OpenShutter, &all, DockTool::Absent, DockTool::Absent));
     let mut run = Run::new(all);
     (run.inventory, run.edit) = (DockTool::Absent, DockTool::Absent);
     run.idle();

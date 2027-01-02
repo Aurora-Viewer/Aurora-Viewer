@@ -286,14 +286,18 @@ impl Status {
     }
 
     /// A friendship made while invisible: the server lets a new friend see
-    /// us online, so the right is taken back at once and remembered.
+    /// us online, so the right is taken back at once and remembered. Also
+    /// for a friend remembered already: removed and befriended again, they
+    /// see us online once more.
     pub(super) fn hide_from_new_friend(&mut self, social: &mut Social, out: &mut Vec<NetCommand>, friend: Uuid) {
-        if !self.invisible.on || self.invisible.restore.contains(&friend) {
+        if !self.invisible.on {
             return;
         }
         show_online_to(social, out, friend, false);
-        self.invisible.restore.push(friend);
-        self.invisible.save();
+        if !self.invisible.restore.contains(&friend) {
+            self.invisible.restore.push(friend);
+            self.invisible.save();
+        }
     }
 
     /// At login, while invisible: a remembered friend whom the buddy list
@@ -1034,6 +1038,28 @@ mod tests {
         assert_eq!(on_the_wire(&mut world, t), vec![(id(5), 1)]);
         answer(&mut world, id(5), 1);
         assert_eq!(given(&world, id(5)), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_friend_removed_and_befriended_again_while_invisible_is_hidden_again() {
+        let (mut world, dir) = invisible_world(vec![friend(1, 7)]);
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 6)]);
+        answer(&mut world, id(1), 6);
+        // the friendship ends and starts again: the server shows us online
+        // to them once more, although they are remembered already
+        world.social.end_friendship(&id(1));
+        world.befriend(id(1));
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 0)]);
+        answer(&mut world, id(1), 0);
+        assert_eq!(given(&world, id(1)), 0);
+        // remembered once, and given the right back once
+        assert_eq!(world.status.invisible.restore, vec![id(1)]);
+        world.set_invisible(false);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 1)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

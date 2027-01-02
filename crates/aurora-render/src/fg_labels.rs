@@ -4,8 +4,8 @@
 //!
 //! Frame generation (FSR's or MetalFX's, frame_gen.rs; DLSS's on Linux,
 //! dlss_fg.rs) makes its frame half way between the last real frame and
-//! this one, from the scene before the interface, and the frame shown takes
-//! the real frame's pixel wherever the interface drew
+//! this one (DLSS up to five of them, spread evenly), from the scene before
+//! the interface, and the frame shown has the real frame's interface over it
 //! (shaders/frame_gen_present.wgsl, shaders/dlss_fg_mix.wgsl). The world
 //! labels are drawn with the interface: on the generated frame they stood
 //! where the next real frame has them, half a frame ahead of the heads they
@@ -16,11 +16,13 @@
 //! So the window's image is copied right after the world labels, before the
 //! HUD attachments and the windows (`labelled`). The generated frame is
 //! copied (`moved`) and the labels drawn on it again, each moved to where
-//! the generated frame has it (label_depth.rs `render_moved`). The frame
-//! shown takes the real frame's pixel where it differs from `labelled` (the
-//! HUD attachments and the windows, over the labels) and `moved` everywhere
-//! else: the same present pass, given these two images in the place of the
-//! generated frame and the scene before the interface.
+//! the generated frame has it (label_depth.rs `render_moved`,
+//! `render_moved_at`). The frame
+//! shown is `moved` under what was drawn after `labelled` (the HUD
+//! attachments and the windows), by how much of each pixel that covers
+//! (fg_interface.rs), or else the real frame's pixel where it differs from
+//! `labelled`: the same present pass, given these two images in the place of
+//! the generated frame and the scene before the interface.
 //!
 //! Frame generation's own: Firestorm, Alchemy and the Second Life viewer
 //! have none. Without labels, under a modal's blur (its whole frame is
@@ -151,6 +153,11 @@ impl FgLabels {
             encoder.copy_texture_to_texture(window.as_image_copy(), images.labelled.as_image_copy(), size);
             self.captured = Some(frame);
         }
+    }
+
+    /// Whether frame `frame`'s window image was kept.
+    pub(crate) fn kept(&self, frame: u64) -> bool {
+        self.captured == Some(frame)
     }
 
     /// Frame `frame`'s generated frame (`generated`, the window's values

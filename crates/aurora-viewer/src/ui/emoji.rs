@@ -184,6 +184,11 @@ pub fn text_rows_continued<R>(ui: &mut egui::Ui, size: f32, add: impl FnOnce(&mu
     })
 }
 
+/// Whether `ui` is the row `text_rows_continued` is filling.
+pub fn continued(ui: &egui::Ui) -> bool {
+    CONTINUED.get() == Some(ui.scope_id())
+}
+
 /// `text_rows` for a text that reads from right to left (`rtl`): its pieces
 /// (runs of text, links, pictures) are placed from the right edge, so that
 /// they come in reading order.
@@ -195,7 +200,7 @@ pub fn text_rows_in<R>(ui: &mut egui::Ui, size: f32, rtl: bool, add: impl FnOnce
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
         add(ui)
     };
-    let out = if !rtl && CONTINUED.get() == Some(ui.scope_id()) {
+    let out = if !rtl && continued(ui) {
         // the rows of `text_rows_continued`: the text goes on after the
         // widgets before it, and its next rows start at the row's left edge
         // (a nested row would wrap at the cursor, under the last widget)
@@ -481,7 +486,7 @@ impl Emoji {
             // (in a conversation, its selection is the conversation's; a
             // text read from the right starts at the right edge)
             if super::bidi::rtl_paragraph(text) {
-                if CONTINUED.get() == Some(ui.scope_id()) {
+                if continued(ui) {
                     // alone after the widgets of its row (a compact chat
                     // row's name): one text, read from the right edge, whose
                     // next rows come back under those widgets

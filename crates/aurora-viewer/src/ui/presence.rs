@@ -236,10 +236,16 @@ pub fn paint_mark(painter: &egui::Painter, center: egui::Pos2, r: f32, shape: Sh
 /// (the surface under the picture, opaque) so that it reads over any
 /// picture.
 pub fn paint_dot(painter: &egui::Painter, p: &Palette, picture: egui::Rect, status: Status, ring: Color32) {
+    paint_dot_mark(painter, picture, status.shape(), status.color(p), ring);
+}
+
+/// `paint_dot` with the mark already chosen (our own status, which the top
+/// bar's `status_shape` and `status_color` give).
+pub fn paint_dot_mark(painter: &egui::Painter, picture: egui::Rect, shape: Shape, color: Color32, ring: Color32) {
     let r = (picture.width() * 0.16).clamp(3.0, 6.0);
     let c = picture.center() + egui::Vec2::splat(picture.width() * 0.5 * std::f32::consts::FRAC_1_SQRT_2);
     painter.circle_filled(c, r + 1.5, ring);
-    paint_mark(painter, c, r, status.shape(), status.color(p), ring);
+    paint_mark(painter, c, r, shape, color, ring);
 }
 
 #[cfg(test)]

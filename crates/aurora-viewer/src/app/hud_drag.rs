@@ -90,13 +90,36 @@ impl App {
             || self.photo_full_frame()
             || !matches!(self.screen, Screen::World)
         {
-            return None;
+            // the HUDs chosen for a photo are laid out in its frame, as the
+            // viewfinder draws it: the screen shows what the photo holds,
+            // and while choosing, every HUD is within reach of the click
+            let framed = self.snapshots.capturing.is_none() && self.viewfinder_on() && self.photo_frames_huds();
+            return framed.then(|| {
+                let (w, h) = self.photo_size((size[0], size[1]));
+                let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32));
+                let frame = crate::ui::snapshot::fit(window, w as f32 / h.max(1) as f32);
+                [frame.left(), frame.top(), frame.right(), frame.bottom()]
+            });
         }
         Some(legacy_hud_view_area(size, self.egui_ctx.pixels_per_point()))
     }
 
+    /// The size the HUDs are drawn for: the window's (`window`), or that of
+    /// the photo being drawn when its shape is another (the whole photo's,
+    /// of which a part draws its share). Their
+    /// projection maps pixels to the whole picture: at the window's size, a
+    /// square photo taken from a wide window drew them squeezed.
+    pub(super) fn hud_draw_size(&self, window: [u32; 2]) -> [u32; 2] {
+        match self.snapshots.capturing {
+            Some(spec) if !crate::snapshot::same_proportions(spec.photo, (window[0], window[1])) => [spec.photo.0, spec.photo.1],
+            _ => window,
+        }
+    }
+
     pub(super) fn keep_scaled_huds_accessible(&mut self, view: HudView) {
-        if self.hud_drag.is_some() || self.build.manip.dragging() {
+        // (nor does a photo's frame, nor its shape while it is drawn: a HUD
+        // that waits to be measured is at the next frame of the screen alone)
+        if self.hud_drag.is_some() || self.build.manip.dragging() || self.photo_frames_huds() || self.snapshots.capturing.is_some() {
             return;
         }
         // View zoom must only change the projection, not local HUD positions.
@@ -199,7 +222,11 @@ impl App {
         // The gesture's Control key is the physical key. Command is a
         // shortcut modifier on macOS and must not start the drag.
         // (the gesture starts from a pick of the HUD: none under @interact)
-        !self.build.open && !self.world.rlva_drops_picks() && self.settings.keybinds.held(Action::HudDrag, &self.down, self.physical_mods())
+        // (nor on a HUD that fills a photo's frame, whatever its place)
+        !self.build.open
+            && !self.world.hud_fill
+            && !self.world.rlva_drops_picks()
+            && self.settings.keybinds.held(Action::HudDrag, &self.down, self.physical_mods())
     }
 
     fn demo_hud_drag_binding(&self) -> Option<crate::keybinds::Binding> {

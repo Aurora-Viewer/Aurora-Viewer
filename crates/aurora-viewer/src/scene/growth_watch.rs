@@ -33,8 +33,10 @@ const GROWN: f32 = 2.0;
 const UNKNOWN: f32 = -1.0;
 const OUT_OF_VIEW: f32 = 0.0;
 
-/// The side planes of a view, and those of the second camera.
-type Planes = ([Vec4; 6], Option<[Vec4; 6]>);
+/// The side planes of a view, and those of the second camera with its
+/// picture's height: a window enlarged at the same shape shows everything
+/// larger through the same planes.
+type Planes = ([Vec4; 6], Option<([Vec4; 6], f32)>);
 
 #[derive(Default)]
 pub struct GrowthWatch {
@@ -63,7 +65,7 @@ impl GrowthWatch {
         grown: &mut FastSet<usize>,
     ) {
         let count = objects.len();
-        let planes = (view.planes, view.second);
+        let planes = (view.planes, view.second.map(|s| (s.planes, s.screen_height)));
         if self.planes != Some(planes) {
             self.planes = Some(planes);
             self.left = count;
@@ -103,7 +105,8 @@ impl GrowthWatch {
 }
 
 /// Square of an object's radius on screen, for half the height of the view;
-/// 0 out of view. None for what the notes do not look at: an empty slot, a
+/// the larger of the two views when the second camera sees it, in the main
+/// view's measure, as `texture_pixels` sizes its textures; 0 out of view. None for what the notes do not look at: an empty slot, a
 /// HUD, an object left out of the picture, or one whose place only the GPU
 /// knows (`anchors::MOVER`).
 fn squared_size(o: &CullObject, view: &CullView, wearer: impl Fn(usize) -> Option<(Vec3, f32)>) -> Option<f32> {
@@ -120,8 +123,12 @@ fn squared_size(o: &CullObject, view: &CullView, wearer: impl Fn(usize) -> Optio
     if !view.sphere_visible(centre, radius) {
         return Some(OUT_OF_VIEW);
     }
-    let away = centre.distance(view.eye).max(1e-3) * view.tan_half_fov;
-    Some((radius / away).powi(2))
+    let size = |eye: Vec3, tan_half_fov: f32| radius / (centre.distance(eye).max(1e-3) * tan_half_fov);
+    let main = size(view.eye, view.tan_half_fov);
+    let larger = view.second_sees(centre, radius).map_or(main, |s| {
+        main.max(size(s.eye, s.tan_half_fov) * s.screen_height / view.screen_height.max(1.0))
+    });
+    Some(larger.powi(2))
 }
 
 #[cfg(test)]
@@ -194,6 +201,36 @@ mod tests {
         // back, then in again
         assert!(grown(&mut watch, &objects, &camera(Vec3::X, 60.0)).is_empty());
         assert_eq!(grown(&mut watch, &objects, &camera(Vec3::X, 40.0)), [0]);
+    }
+
+    #[test]
+    fn what_the_second_camera_comes_close_to_is_noted_while_the_main_one_rests() {
+        use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+        let objects = [object(Vec3::X * 40.0)];
+        let main = camera(Vec3::X, 60.0);
+        let with_second = |x: f32, height: u32| {
+            let (eye, fov) = (Vec3::X * x, 30f32.to_radians());
+            let look = look_to_mat4(eye, Vec3::X, Vec3::Z);
+            main.with_second(
+                look,
+                perspective_infinite_reverse(fov, 0.75, 0.05),
+                eye,
+                fov,
+                [height * 3 / 4, height],
+            )
+        };
+        let mut watch = GrowthWatch::default();
+        assert!(grown(&mut watch, &objects, &main).is_empty());
+        // (as large as in the main view, 900 pixels high)
+        assert!(grown(&mut watch, &objects, &with_second(-40.0, 900)).is_empty());
+        assert_eq!(grown(&mut watch, &objects, &with_second(30.0, 900)), [0]);
+        // closed, then opened as small as a stamp: no larger than the main view's
+        assert!(grown(&mut watch, &objects, &main).is_empty());
+        assert!(grown(&mut watch, &objects, &with_second(30.0, 90)).is_empty());
+        assert_eq!(grown(&mut watch, &objects, &with_second(37.0, 480)), [0]);
+        // its window enlarged at the same shape: the same planes
+        assert!(grown(&mut watch, &objects, &with_second(37.0, 480)).is_empty());
+        assert_eq!(grown(&mut watch, &objects, &with_second(37.0, 960)), [0]);
     }
 
     #[test]

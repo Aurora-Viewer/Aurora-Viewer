@@ -168,7 +168,14 @@ pub struct JointBounds {
     pub max: Vec3,
 }
 
-pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, f32)> {
+/// The sphere around the joint boxes as `matrix` poses them.
+pub fn posed_bounds(bounds: &[JointBounds], matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, f32)> {
+    let (min, max) = posed_box(bounds, matrix)?;
+    Some(((min + max) * 0.5, ((max - min) * 0.5).length().max(0.05)))
+}
+
+/// The box around them.
+pub fn posed_box(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, Vec3)> {
     let (mut min, mut max) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
     let mut any = false;
     for b in bounds {
@@ -193,8 +200,7 @@ pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option
             }
         }
     }
-    let (min, max) = (Vec3::from(min), Vec3::from(max));
-    any.then(|| ((min + max) * 0.5, ((max - min) * 0.5).length().max(0.05)))
+    any.then(|| (min.into(), max.into()))
 }
 
 /// AURORA_DEMO_HAIR_CARDS: one face of `n` strand cards hanging around the
@@ -866,6 +872,62 @@ impl super::Scene {
                     alt: 0,
                 },
                 super::jobs::PreparedGeom::new(faces, Vec3::splat(-2.0), Vec3::splat(2.0), true, None),
+            );
+        }
+    }
+
+    /// AURORA_DEMO_COUPLE_DANCE=<m>,wings: a panel out to each side, rigged to
+    /// the third joint of its wing.
+    pub fn install_demo_wings(&mut self, renderer: &mut aurora_render::Renderer) {
+        use crate::demo::couple_dance::{WING, WINGS_MESH};
+        let rig = self.avatar_lib.rig.clone();
+        let (size, out) = WING;
+        let cube = aurora_prim::generate_volume(&aurora_prim::VolumeParams::default(), 1.0);
+        let (mut names, mut inverse_bind, mut faces) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for (name, side) in [("mWing3Left", 1.0), ("mWing3Right", -1.0)] {
+            let Some(&j) = rig.names.get(name) else { return };
+            let rest = rig.default_world_inv[j].inverse();
+            let panel = Mat4::from_scale_rotation_translation(
+                size,
+                glam::Quat::IDENTITY,
+                rest.w_axis.truncate() + Vec3::new(0.0, side * (out - 0.3), 0.0),
+            );
+            let (wing, _, _) = super::jobs::volume_to_faces(&cube);
+            for mut face in wing.into_iter().flatten() {
+                for v in &mut face.vertices {
+                    let p = panel.transform_point3(Vec3::from(v.pos));
+                    (min, max) = (min.min(p), max.max(p));
+                    v.pos = p.to_array();
+                }
+                let skin = aurora_render::SkinVertex {
+                    joints: [names.len() as u8, 0, 0, 0],
+                    weights: [u16::MAX, 0, 0, 0],
+                };
+                face.skin = Some(vec![skin; face.vertices.len()]);
+                faces.push(Some(face));
+            }
+            names.push(name.to_string());
+            inverse_bind.push(rest.inverse());
+        }
+        self.meshes.insert_demo_skin(
+            WINGS_MESH,
+            aurora_assets::SkinInfo {
+                joint_names: names,
+                inverse_bind,
+                ..Default::default()
+            },
+        );
+        for lod in 0..4 {
+            let key = super::GeomKey::Mesh {
+                id: WINGS_MESH,
+                lod,
+                alt: 0,
+            };
+            self.upload_geom(
+                renderer,
+                key,
+                super::jobs::PreparedGeom::mesh(copy_demo_faces(&faces), min, max, None),
             );
         }
     }
