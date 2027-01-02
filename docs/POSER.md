@@ -354,16 +354,28 @@ only and how to stop. Once they accept, a second dialog explains how to stop
 at any time, and the same text comes to them in an IM, which stays in their
 history: the dialog's **Stop** button, or `/2525 stop` in nearby chat (the stop
 channel, `POSE_STOP_CHANNEL`; not 99, which many HUDs use). Chat is heard
-within 20 m, hence the button. Stopping says a short line to them alone
-(`llRegionSayTo`) and ends our pose at once, with a notice.
+within 20 m, and a dialog they closed does not come back, so an instant
+message to us that says only `stop` (any case, any punctuation around it)
+ends it too, from any distance and with any viewer. The viewer reads that one
+word before our own filters, friends-only mode or RLVa's `@recvim` can hide
+it, only from someone who accepted, and never in an object's, a group's or an
+offline message. The IM itself then follows the usual rules: it shows in its
+conversation unless one of those filters drops it, and `@recvim` hides its
+text. Stopping sends them a short line (`llRegionSayTo` from the bridge; an
+ordinary IM from us after an IM, none under RLVa's `@sendim`) and ends our
+pose at once, with a notice.
+Nothing can close a dialog on someone else's screen, so a Stop dialog they
+left open stays there until they close it: its button does nothing once the
+posing has stopped, and our IM says they can close it.
 
-Nothing goes from our viewer to theirs: no message between viewers, no
-probe (Second Life's shared experience policy; AGENTS.md, "No data of our
-own in shared places"). The answers come from the resident's own avatar key
-(dialog buttons and chat), which no object can speak as; the viewer checks
-the worn bridge root, owner and region before reading the private owner-say
-tag, and needs the matching request ID and peer. No answer after 60 seconds
-expires the request; refusal and timeout impose a 10-minute cooldown. Muted
+No data goes from our viewer to theirs: only sentences the resident reads,
+no message between viewers, no probe (Second Life's shared experience
+policy; AGENTS.md, "No data of our own in shared places"). The answers come
+from the resident's own avatar key (dialog buttons and chat), which no object
+can speak as; the viewer checks the worn bridge root, owner and region before
+reading the private owner-say tag, and needs the matching request ID and
+peer. No answer after 60 seconds expires the request; refusal and timeout
+impose a 10-minute cooldown. Muted
 residents cannot be asked. Their Stop, our Cancel, either leaving the region,
 a teleport or a logout end the consent; the bridge forgets every consent on
 a region change too.
@@ -411,7 +423,8 @@ This does not validate real two-client LSL delivery.
 
 Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
 `connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `bvh-move`, `animesh`,
-`consent-accept`, `consent-refuse`, `consent-timeout` or `consent-withdraw`.
+`consent-accept`, `consent-refuse`, `consent-timeout`, `consent-withdraw` or
+`consent-im`.
 Capture frame 620. The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two
 residents.
@@ -420,6 +433,7 @@ Human checks: edit each tab and channel, use presets and undo, save/reload
 each load mode, enable BVH and inspect its import, confirm overwrite, prepare
 an animation import, switch subjects, and test both close behaviours. On a
 grid, use two accounts (the posed one on any viewer) to verify bridge
-reprovisioning, the dialog's Yes / No, Stop and `/2525 stop`, mute, timeout,
-region departure and logout. Also validate owned and unowned ground/worn animesh and mesh/shape
+reprovisioning, the dialog's Yes / No, Stop and `/2525 stop`, `stop` in an IM
+from more than 20 m away with the dialog closed, mute, timeout, region
+departure and logout. Also validate owned and unowned ground/worn animesh and mesh/shape
 overrides. The agent never logs into a grid or performs an upload.

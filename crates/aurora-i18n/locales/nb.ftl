@@ -13157,7 +13157,6 @@ poser-consent-ended = Samtykket til posering er avsluttet. Den lokale posituren 
 poser-consent-dialog-question = Kan jeg gi avataren din en positur til et foto? Bare på min skjerm: ingenting endres for deg eller for noen andre. Hvis du godtar, kan du stoppe når som helst: skriv /{ $channel } stop i chat i nærheten.
 poser-consent-dialog-yes = Ja
 poser-consent-dialog-no = Nei
-poser-consent-dialog-granted = Takk! For å stoppe når som helst, trykk på Stopp eller skriv /{ $channel } stop i chat i nærheten. Det avsluttes også når en av oss forlater regionen.
 poser-consent-dialog-stop = Stopp
 poser-consent-dialog-stopped = Poseringen er stoppet: jeg kan ikke lenger gi avataren din en positur.
 poser-consent-ask = Spør

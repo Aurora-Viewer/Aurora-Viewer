@@ -200,9 +200,32 @@ impl App {
                         .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
                 }
                 if self.frame_count == 490
-                    && (mode == "consent-accept" || mode == "consent-withdraw" || mode == "compact-accept" || mode == "compact-long")
+                    && (mode == "consent-accept"
+                        || mode == "consent-withdraw"
+                        || mode == "consent-im"
+                        || mode == "compact-accept"
+                        || mode == "compact-long")
                 {
                     self.ik_editor.select_pose_subject(&self.world, peer);
+                }
+                // consent-im: she sends "stop" in an instant message
+                if self.frame_count == 560 && mode == "consent-im" {
+                    let to_agent_id = self.world.agent_id;
+                    self.world.apply(aurora_net::NetEvent::InstantMessage(aurora_net::InstantMessage {
+                        from_agent_id: peer,
+                        from_name: crate::world::poser_consent::name(&self.world, peer),
+                        to_agent_id,
+                        dialog: 0,
+                        session_id: uuid::Uuid::nil(),
+                        message: "stop".into(),
+                        offline: false,
+                        from_group: false,
+                        binary_bucket: Vec::new(),
+                        timestamp: 0,
+                    }));
+                    // their message and our answer, in the conversation
+                    self.panels.chat = true;
+                    self.chat_ui.selected = Some(peer);
                 }
             }
         }

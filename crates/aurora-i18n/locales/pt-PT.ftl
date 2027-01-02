@@ -13214,7 +13214,6 @@ poser-consent-ended = O consentimento de pose terminou. A pose local foi liberta
 poser-consent-dialog-question = Posso pôr o seu avatar em pose para uma fotografia? Só no meu ecrã: nada muda para si nem para mais ninguém. Se aceitar, pode parar a qualquer momento: escreva /{ $channel } stop no chat local.
 poser-consent-dialog-yes = Sim
 poser-consent-dialog-no = Não
-poser-consent-dialog-granted = Obrigado! Para parar a qualquer momento, prima Parar ou escreva /{ $channel } stop no chat local. Também termina quando um de nós sair da região.
 poser-consent-dialog-stop = Parar
 poser-consent-dialog-stopped = Pose terminada: já não posso pôr o seu avatar em pose.
 poser-consent-ask = Perguntar

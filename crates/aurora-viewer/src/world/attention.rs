@@ -76,7 +76,7 @@
 //! decides from the settings, the focus and do not disturb
 //! (`app/attention.rs`).
 
-use super::{ChatKind, World};
+use super::World;
 use crate::ui_sound::{ImKind, ImMessage};
 use uuid::Uuid;
 
@@ -149,14 +149,8 @@ impl World {
     /// P2P sessions only), a group chat or conference line only when it
     /// mentions the agent (the Legacy Viewer tells them on a keyword alert).
     pub fn message_attention(&mut self, m: &ImMessage) {
-        let line = self
-            .social
-            .ims
-            .iter()
-            .find(|s| s.other == m.session)
-            .and_then(|s| s.lines.back())
-            // only what a resident wrote (no system lines, no objects)
-            .filter(|l| l.kind == ChatKind::Im && !l.source.is_nil() && l.source != self.agent_id && !self.mutes.is_muted_id(&l.source));
+        // only what a resident wrote (no system lines, no objects)
+        let line = self.resident_line(m);
         let open = Open::Conversation(m.session);
         let (cause, notice) = match line {
             Some(l) if m.kind == ImKind::Private => (
