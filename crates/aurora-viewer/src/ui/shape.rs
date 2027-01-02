@@ -707,6 +707,7 @@ mod tests {
                                 &mut wearable,
                                 &Default::default(),
                                 controls,
+                                &mut crate::ui::color_picker::Preferences::default(),
                             ) {
                                 if let super::super::wearable::Action::Appearance(action) = action {
                                     actions.push(action);

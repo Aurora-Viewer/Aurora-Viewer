@@ -18,7 +18,10 @@ impl App {
     /// An eyedropper is armed: the one of the palette dialog (construction,
     /// script editors) or the one the compact pickers share.
     pub(super) fn color_pipette(&self) -> bool {
-        self.build.ui.color_picker.pipette || self.script_editors.color_pipette() || shared::armed(&self.egui_ctx)
+        self.build.ui.color_picker.pipette
+            || self.script_editors.color_pipette()
+            || self.wearable_ui.color_picker.pipette
+            || shared::armed(&self.egui_ctx)
     }
 
     /// The mouse button that sampled is released: the eyedropper is put down.
@@ -26,17 +29,41 @@ impl App {
         if shared::armed(&self.egui_ctx) {
             shared::release(&self.egui_ctx);
         } else {
-            let picker = self.active_color_picker();
-            picker.pipette = false;
-            picker.sampled = None;
+            // LLToolPipette is a single instance: putting it down disarms
+            // every armed palette picker, not only the one that took the
+            // sample, so none stays armed for the next press.
+            self.build.ui.color_picker.set_pipette(false);
+            self.wearable_ui.color_picker.set_pipette(false);
+            self.script_editors.disarm_color_pipettes();
         }
     }
 
     pub(super) fn active_color_picker(&mut self) -> &mut crate::ui::color_picker::ColorPicker {
-        if self.script_editors.color_pipette()
-            && let Some(picker) = self.script_editors.color_picker()
-        {
-            picker
+        // Its own eyedropper, not merely an open window, and the most recently
+        // armed one when several are armed at once: an older armed picker must
+        // not take a newer one's sample (app/color_picker.rs mirrors
+        // LLToolPipette's single instance).
+        let wearable = self
+            .wearable_ui
+            .color_picker
+            .pipette
+            .then(|| self.wearable_ui.color_picker.pipette_stamp());
+        let script = if self.script_editors.color_pipette() {
+            self.script_editors.color_picker().map(|picker| picker.pipette_stamp())
+        } else {
+            None
+        };
+        let build = self
+            .build
+            .ui
+            .color_picker
+            .pipette
+            .then(|| self.build.ui.color_picker.pipette_stamp());
+        let newest = wearable.unwrap_or(0).max(script.unwrap_or(0)).max(build.unwrap_or(0));
+        if newest != 0 && wearable == Some(newest) {
+            &mut self.wearable_ui.color_picker
+        } else if newest != 0 && script == Some(newest) {
+            self.script_editors.color_picker().expect("an armed script editor picker")
         } else {
             &mut self.build.ui.color_picker
         }

@@ -104,6 +104,7 @@ pub fn show(
     st: &mut State,
     images: &HashMap<Uuid, egui::TextureHandle>,
     controls: super::shape::AppearanceControls,
+    prefs: &mut crate::ui::color_picker::Preferences,
 ) -> Vec<Action> {
     if !st.open {
         return Vec::new();
@@ -114,6 +115,7 @@ pub fn show(
     let mut cancel = false;
     let mut choose = None;
     let mut dropped = None;
+    let mut tint_click: Option<crate::ui::color_picker::Rgb> = None;
     let mut import = false;
     let mut export = false;
     let modify = st.draft.as_ref().is_some_and(|draft| draft.can_modify(world));
@@ -143,7 +145,7 @@ pub fn show(
             return;
         };
         let busy = draft.pending.is_some();
-        let picking = st.picker.open;
+        let picking = st.picker.open || st.color_picker.is_open();
         let modify = draft.can_modify(world);
         let local = editor::has_local_textures(world, draft);
         let copy = draft.can_copy(world) && (modify || !draft.dirty()) && !picking;
@@ -228,19 +230,27 @@ pub fn show(
             .auto_shrink([false, false])
             .show(&mut controls, |ui| {
                 ui.add_enabled_ui(modify && !busy, |ui| {
-                    if let Some(channels) = editor::color_params(draft.edited.kind) {
-                        let mut color: [u8; 4] = [0, 0, 0, 255];
-                        for (value, id) in color.iter_mut().zip(channels) {
-                            *value = (draft.edited.params.get(&id).copied().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(aurora_i18n::tr!("wearable-tint"));
-                            if widgets::color_button(ui, p, "wearable_tint", &mut color, false).changed() {
-                                for (value, id) in color.into_iter().zip(channels) {
-                                    draft.edited.params.insert(id, f32::from(value) / 255.0);
+                    // Full color picker, like the build editor's swatch
+                    // (LLColorSwatchCtrl / LLFloaterColorPicker): the swatch
+                    // opens it, and `State::color_event` writes the three
+                    // `color_params` channels on every Preview. Read-only
+                    // layers are kept out by the `add_enabled_ui` guard.
+                    if let Some(rgb) = editor::tint_rgb(draft) {
+                        // The XML import writes the tint channels, so the
+                        // swatch stays closed while one runs, mirroring the
+                        // Import button's own `!st.xml.busy()` guard; the
+                        // texture rows below are untouched by imports.
+                        ui.add_enabled_ui(!st.xml.busy(), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(aurora_i18n::tr!("wearable-tint"));
+                                let response = crate::build::ui::common::color_swatch(ui, p, rgb, "", 32.0, true);
+                                if st.color_picker.is_open() {
+                                    st.color_picker.set_origin(response.rect);
                                 }
-                                changed = true;
-                            }
+                                if response.clicked() {
+                                    tint_click = Some(rgb);
+                                }
+                            });
                         });
                     }
                     widgets::section_header(ui, p, "photo-filled", aurora_i18n::tr!("wearable-textures"));
@@ -372,6 +382,12 @@ pub fn show(
             st.message = message;
         }
     }
+    if let Some(rgb) = tint_click {
+        st.toggle_color_picker(world, rgb);
+    }
+    if let Some(event) = st.color_picker.show(ctx, p, prefs) {
+        st.color_event(world, event);
+    }
     if let Some(slot) = choose {
         st.open_picker(world, slot);
     }
@@ -401,6 +417,11 @@ pub fn show(
         return actions;
     }
     if !open {
+        // Cancel the tint session before the dirty check, as
+        // close_wearable_editor does: an open color picker would otherwise
+        // make the confirmation's Save do nothing (save() returns None while
+        // the picker is open), leaving close_after_save set.
+        st.cancel_color_picker(world);
         st.dismiss_picker();
         if st.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) {
             return actions;
@@ -483,6 +504,7 @@ mod tests {
                     state,
                     &HashMap::new(),
                     crate::ui::shape::AppearanceControls { camera: true, pose: true },
+                    &mut crate::ui::color_picker::Preferences::default(),
                 );
             },
         );

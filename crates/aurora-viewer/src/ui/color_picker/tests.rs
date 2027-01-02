@@ -291,6 +291,26 @@ fn apply_is_checked_without_a_saved_choice_and_retains_the_users_choice_on_reope
 }
 
 #[test]
+fn arming_the_pipette_stamps_it_and_putting_it_down_clears_the_stamp() {
+    // app/color_picker.rs routes sampling and its release to the most recently
+    // armed palette picker (LLToolPipette's single instance): each arming takes
+    // a higher stamp, and putting one down clears it.
+    let mut first = ColorPicker::default();
+    let mut second = ColorPicker::default();
+    assert_eq!(first.pipette_stamp(), 0);
+    first.set_pipette(true);
+    assert!(first.pipette);
+    assert_ne!(first.pipette_stamp(), 0);
+    let stamp = first.pipette_stamp();
+    second.set_pipette(true);
+    assert!(second.pipette_stamp() > stamp, "the newer arming stamps higher");
+    second.set_pipette(false);
+    assert!(!second.pipette && second.pipette_stamp() == 0);
+    first.set_pipette(false);
+    assert!(!first.pipette && first.pipette_stamp() == 0);
+}
+
+#[test]
 fn moving_the_dialog_shows_a_fading_cone_to_the_current_swatch_without_changing_color() {
     let mut t = UiTest::new();
     t.owner = Some(Pos2::new(12.0, 40.0));

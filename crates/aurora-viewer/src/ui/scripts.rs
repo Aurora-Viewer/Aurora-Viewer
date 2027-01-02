@@ -947,17 +947,33 @@ impl Editors {
         }
     }
 
+    /// The script editor's color picker for the app's sample routing
+    /// (app/color_picker.rs): the document armed most recently, not merely the
+    /// first armed one, so an older armed editor does not take a newer one's
+    /// sample (LLToolPipette is a single instance). Without an armed document,
+    /// the first open picker.
     pub fn color_picker(&mut self) -> Option<&mut super::color_picker::ColorPicker> {
         let index = self
             .documents
             .iter()
-            .position(|e| e.colors.picker.pipette)
+            .enumerate()
+            .filter_map(|(index, e)| e.colors.picker.pipette.then_some((index, e.colors.picker.pipette_stamp())))
+            .max_by_key(|(_, stamp)| *stamp)
+            .map(|(index, _)| index)
             .or_else(|| self.documents.iter().position(|e| e.colors.picker.is_open()))?;
         Some(&mut self.documents[index].colors.picker)
     }
 
     pub fn color_pipette(&self) -> bool {
         self.documents.iter().any(|e| e.colors.picker.pipette)
+    }
+
+    /// Put down every script editor's color eyedropper (app/color_picker.rs
+    /// releases the single pipette, so none of them stays armed).
+    pub fn disarm_color_pipettes(&mut self) {
+        for e in &mut self.documents {
+            e.colors.picker.set_pipette(false);
+        }
     }
 
     pub fn color_open(&self) -> bool {
@@ -3852,5 +3868,32 @@ print(\"bye\")"
             panic!("save retained draft in the new session")
         };
         assert!(!options.running, "the new session's status replaces prior recovery intent");
+    }
+
+    #[test]
+    fn the_newest_armed_script_editor_takes_the_sample() {
+        let mut editors = Editors::default();
+        let first = ScriptTarget {
+            object: Uuid::from_u128(1),
+            item: Uuid::from_u128(2),
+        };
+        let second = ScriptTarget {
+            object: Uuid::from_u128(3),
+            item: Uuid::from_u128(4),
+        };
+        editors.open(first, "First".into(), true, true, 0);
+        editors.open(second, "Second".into(), true, true, 0);
+
+        // Arm the first, then the second: the second's stamp is newer, so it
+        // takes the sample (app/color_picker.rs routes by the stamp).
+        editors.documents[0].colors.picker.set_pipette(true);
+        editors.documents[1].colors.picker.set_pipette(true);
+        let stamp = editors.color_picker().expect("an armed picker").pipette_stamp();
+        assert_eq!(stamp, editors.documents[1].colors.picker.pipette_stamp());
+
+        // Putting down the newest leaves the older one armed, and it takes over.
+        editors.documents[1].colors.picker.set_pipette(false);
+        let stamp = editors.color_picker().expect("an armed picker").pipette_stamp();
+        assert_eq!(stamp, editors.documents[0].colors.picker.pipette_stamp());
     }
 }

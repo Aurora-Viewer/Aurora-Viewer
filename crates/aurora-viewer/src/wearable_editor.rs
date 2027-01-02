@@ -83,6 +83,28 @@ pub fn color_params(kind: u8) -> Option<[i32; 3]> {
     })
 }
 
+/// The layer's tint as sRGB, from its three `color_params` channels.
+pub fn tint_rgb(draft: &Draft) -> Option<crate::ui::color_picker::Rgb> {
+    let channels = color_params(draft.edited.kind)?;
+    Some([
+        draft.edited.params.get(&channels[0]).copied().unwrap_or(1.0).clamp(0.0, 1.0),
+        draft.edited.params.get(&channels[1]).copied().unwrap_or(1.0).clamp(0.0, 1.0),
+        draft.edited.params.get(&channels[2]).copied().unwrap_or(1.0).clamp(0.0, 1.0),
+    ])
+}
+
+/// Write the three tint channels, returning whether any value changed.
+fn write_tint(draft: &mut Draft, channels: [i32; 3], rgb: crate::ui::color_picker::Rgb) -> bool {
+    let mut changed = false;
+    for (value, id) in rgb.into_iter().zip(channels) {
+        if draft.edited.params.get(&id) != Some(&value) {
+            draft.edited.params.insert(id, value);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn texture_allowed(world: &World, texture: Uuid) -> bool {
     // LLPanelEditWearable / LLWearable::exportStream permit saving local
     // bitmap references too. Saving a wearable does not upload its images.
@@ -179,7 +201,6 @@ pub fn affected_bakes(kind: u8) -> &'static [usize] {
     }
 }
 
-#[derive(Default)]
 pub struct State {
     pub open: bool,
     pub suspended_for_shape: bool,
@@ -202,6 +223,48 @@ pub struct State {
     pub xml: crate::shape_editor::xml_import::Import,
     /// Export of the draft to an appearance XML.
     pub xml_export: crate::shape_editor::xml_export::Export,
+    /// Full color picker for the layer tint (kinds 4-16), named so it does
+    /// not fight the build editor's picker over the same window id. Its
+    /// Apply/palette preferences live in `Settings::wearable_color_picker`,
+    /// apart from the build picker's (`settings.build.color_picker`), so the
+    /// two editors do not fight over one shared set and the preferences
+    /// survive a logout.
+    pub color_picker: crate::ui::color_picker::ColorPicker,
+    color_session: Option<ColorSession>,
+}
+
+struct ColorSession {
+    kind: u8,
+    channels: [i32; 3],
+    original: crate::ui::color_picker::Rgb,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            open: false,
+            suspended_for_shape: false,
+            draft: None,
+            loading: None,
+            message: String::new(),
+            copy_name: None,
+            close_confirmation: false,
+            close_after_save: false,
+            picker: Default::default(),
+            picker_slot: None,
+            picker_before: None,
+            wanted_images: HashSet::new(),
+            group: String::new(),
+            camera_pending: false,
+            alpha_previous: HashMap::new(),
+            local_textures: HashSet::new(),
+            preview: Default::default(),
+            xml: Default::default(),
+            xml_export: Default::default(),
+            color_picker: crate::ui::color_picker::ColorPicker::named("wearable_color_picker".into()),
+            color_session: None,
+        }
+    }
 }
 
 struct TextureSnapshot {
@@ -213,6 +276,7 @@ struct TextureSnapshot {
 
 impl State {
     pub fn open_item(&mut self, world: &mut World, item: Uuid) -> Option<NetCommand> {
+        self.cancel_color_picker(world);
         self.dismiss_picker();
         if self.draft.as_ref().is_some_and(|draft| draft.pending.is_some() || draft.dirty()) {
             self.open = true;
@@ -339,6 +403,8 @@ impl State {
         self.close_confirmation = false;
         self.close_after_save = false;
         self.copy_name = None;
+        self.color_picker.close();
+        self.color_session = None;
         self.picker.open = false;
         self.picker_slot = None;
         self.picker_before = None;
@@ -361,6 +427,17 @@ impl State {
             return false;
         }
         self.dismiss_picker();
+        self.color_picker.close();
+        if let Some(session) = self.color_session.take()
+            && let Some(draft) = &mut self.draft
+            && draft.edited.kind == session.kind
+            && write_tint(draft, session.channels, session.original)
+        {
+            // Shape keeps this draft and its bake (Target::Shape below), and
+            // the tint is one of the wearable's owned params: without a new
+            // generation the completed bake would keep the canceled tint.
+            self.preview.invalidate();
+        }
         self.open = false;
         self.suspended_for_shape = true;
         true
@@ -464,6 +541,90 @@ impl State {
         true
     }
 
+    /// LLColorSwatchCtrl / LLFloaterColorPicker for the layer tint
+    /// (indra/newview/llpaneleditwearable.cpp's tint controls, the build
+    /// editor's color transaction in `build/ui/color.rs`): a repeated click
+    /// on the same kind closes and restores the original tint instead of
+    /// opening a fresh draft.
+    pub fn toggle_color_picker(&mut self, world: &mut World, rgb: crate::ui::color_picker::Rgb) {
+        let (kind, channels, can_modify, pending) = {
+            let Some(draft) = self.draft.as_ref() else { return };
+            let Some(channels) = color_params(draft.edited.kind) else { return };
+            (draft.edited.kind, channels, draft.can_modify(world), draft.pending.is_some())
+        };
+        if self.color_picker.is_open() {
+            if self.color_session.as_ref().is_some_and(|session| session.kind == kind) {
+                self.cancel_color_picker(world);
+                return;
+            }
+            self.color_picker.close();
+            self.color_session = None;
+        }
+        // An import in flight writes the same tint channels the picker
+        // previews, so the picker does not open until it lands; closing an
+        // already-open picker still works (above).
+        if pending || !can_modify || self.xml.busy() {
+            return;
+        }
+        self.color_picker.open_from(rgb, false, egui::Id::unique("wearable_editor"));
+        self.color_session = Some(ColorSession {
+            kind,
+            channels,
+            original: rgb,
+        });
+    }
+
+    pub fn cancel_color_picker(&mut self, world: &mut World) {
+        self.color_picker.close();
+        let Some(session) = self.color_session.take() else { return };
+        // Restoring the captured tint needs no Modify permission: it only
+        // writes back the local snapshot the picker opened with, as the
+        // texture picker's cancellation does. Modify stays checked on Preview,
+        // Accept and Save.
+        if let Some(draft) = &mut self.draft
+            && draft.pending.is_none()
+            && draft.edited.kind == session.kind
+            && write_tint(draft, session.channels, session.original)
+        {
+            self.changed(world);
+        }
+    }
+
+    pub fn color_event(&mut self, world: &mut World, event: crate::ui::color_picker::Event) {
+        if event == crate::ui::color_picker::Event::Cancel {
+            self.cancel_color_picker(world);
+            return;
+        }
+        let Some(session) = self.color_session.take() else { return };
+        match event {
+            crate::ui::color_picker::Event::Preview(rgb) => {
+                if let Some(draft) = &mut self.draft
+                    && draft.pending.is_none()
+                    && draft.can_modify(world)
+                    && draft.edited.kind == session.kind
+                    && write_tint(draft, session.channels, rgb)
+                {
+                    // Dirty on every change: the avatar previews live, no
+                    // OK click needed before the new tint is visible.
+                    self.changed(world);
+                }
+                self.color_session = Some(session);
+            }
+            crate::ui::color_picker::Event::Accept(rgb) => {
+                if let Some(draft) = &mut self.draft
+                    && draft.pending.is_none()
+                    && draft.can_modify(world)
+                    && draft.edited.kind == session.kind
+                    && write_tint(draft, session.channels, rgb)
+                {
+                    self.changed(world);
+                }
+                self.color_picker.close();
+            }
+            crate::ui::color_picker::Event::Cancel => {}
+        }
+    }
+
     /// Each choice previews; closing or switching slots keeps it in the
     /// unsaved draft. Only the picker's explicit Cancel restores the slot.
     pub fn open_picker(&mut self, world: &World, slot: u32) {
@@ -537,7 +698,7 @@ impl State {
     }
 
     pub fn save(&mut self, world: &World, name: Option<String>) -> Option<NetCommand> {
-        if self.picker_slot.is_some() {
+        if self.picker_slot.is_some() || self.color_picker.is_open() {
             return None;
         }
         let draft = self.draft.as_mut()?;

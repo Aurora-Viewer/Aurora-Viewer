@@ -424,6 +424,81 @@ fn saving_a_copy_replaces_only_the_edited_layer_and_preserves_layer_order() {
 }
 
 #[test]
+fn full_color_picker_writes_tint_on_every_preview_and_restores_on_cancel() {
+    // Kinds 1-3 have no tint; kinds 4-16 do.
+    let (_, skin_state, _) = fixture(1);
+    assert!(tint_rgb(skin_state.draft.as_ref().unwrap()).is_none());
+    let (mut world, mut state, _) = fixture(4);
+    let rgb = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    assert_eq!(rgb, [1.0, 1.0, 1.0]);
+    state.toggle_color_picker(&mut world, [0.25, 0.5, 0.75]);
+    assert!(state.color_picker.is_open());
+    state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.1, 0.2, 0.3]));
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.edited.params[&803], 0.1);
+    assert_eq!(draft.edited.params[&804], 0.2);
+    assert_eq!(draft.edited.params[&805], 0.3);
+    assert!(draft.dirty());
+    // Accept keeps the value and closes the session.
+    state.color_event(&mut world, crate::ui::color_picker::Event::Accept([0.4, 0.5, 0.6]));
+    assert!(!state.color_picker.is_open());
+    assert_eq!(state.draft.as_ref().unwrap().edited.params[&803], 0.4);
+    // A second open captures the new tint as the original; Cancel restores it.
+    let current = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    state.toggle_color_picker(&mut world, current);
+    state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.0, 0.0, 0.0]));
+    state.color_event(&mut world, crate::ui::color_picker::Event::Cancel);
+    assert!(!state.color_picker.is_open());
+    assert_eq!(state.draft.as_ref().unwrap().edited.params[&803], 0.4);
+}
+
+#[test]
+fn the_tint_picker_refuses_to_open_while_an_xml_import_runs() {
+    // An XML import writes the draft's tint channels: while it runs, the
+    // picker must stay closed, or its Cancel would restore the captured
+    // tint over the imported one.
+    let (mut world, mut state, _) = fixture(4);
+    let rgb = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    // Control: with no import running, the picker opens.
+    state.toggle_color_picker(&mut world, rgb);
+    assert!(state.color_picker.is_open());
+    state.color_event(&mut world, crate::ui::color_picker::Event::Cancel);
+    assert!(!state.color_picker.is_open());
+    // spawn sets the job synchronously, so busy() stays true until poll
+    // consumes the outcome; the path need not exist.
+    let draft = state.draft.take().expect("draft");
+    state.xml.start_file(
+        &egui::Context::default(),
+        &draft,
+        std::path::PathBuf::from("nonexistent-appearance.xml"),
+    );
+    state.draft = Some(draft);
+    assert!(state.xml.busy());
+    state.toggle_color_picker(&mut world, rgb);
+    assert!(!state.color_picker.is_open());
+}
+
+#[test]
+fn suspending_for_shape_restores_the_tint_and_rebakes_it() {
+    // Shape keeps the draft and its bake, so restoring the tint must start a
+    // new generation: the completed bake would otherwise keep the previewed one.
+    let (mut world, mut state, _) = fixture(4);
+    let local = Uuid::new_v4();
+    world.local_assets.insert(local, ("shirt.png".into(), false));
+    assert!(state.set_texture(&world, slots(4)[0], local));
+    let original = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    state.toggle_color_picker(&mut world, original);
+    state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.1, 0.2, 0.3]));
+    // Preview already advanced the generation through changed(); capture it
+    // here so the assertion below tests suspension alone, not the preview.
+    let after_preview = state.preview.test_generation();
+    assert!(state.suspend_for_shape(&world));
+    assert!(!state.open && state.suspended_for_shape);
+    assert!(state.preview.test_generation() > after_preview);
+    assert_eq!(tint_rgb(state.draft.as_ref().unwrap()).unwrap(), original);
+}
+
+#[test]
 fn blank_and_transparent_textures_are_allowed_on_tattoo_skin_and_universal_layers() {
     for kind in [1, 14, 16] {
         for texture in [aurora_prim::te::BLANK_TEXTURE, aurora_prim::te::TRANSPARENT_TEXTURE] {
