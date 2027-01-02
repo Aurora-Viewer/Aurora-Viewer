@@ -84,11 +84,13 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
         let m = legacy_mirror(s.record, grazing, diffuse);
         let sky = sky_along(lit, along) * open;
         let mirrored = sky * gain + around * less;
+        // (the environment covers the gloss as it does the face's colour)
+        let gloss = m.gloss * mix(1.0, m.kept, less);
         // (where the gloss takes light from the face, a high gain takes no
         // more of it, as object.wgsl `legacy_light`; nothing up to a gain of 1)
-        let spared = min(m.gloss, vec3<f32>(0.0)) * sky * (less - gain);
+        let spared = min(gloss, vec3<f32>(0.0)) * sky * (less - gain);
         let kept = mix(mix(1.0, m.kept, less), 1.0, snow);
-        diffuse = diffuse * kept + ((m.gloss + m.env) * mirrored + spared) * (1.0 - snow);
+        diffuse = diffuse * kept + ((gloss + m.env) * mirrored + spared) * (1.0 - snow);
         // (by the share that a lamp gives it)
         hit_taken *= kept;
     }

@@ -569,7 +569,8 @@ fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // mirrors that each sends back, apart, as the reflection gain takes them
 // (`gloss` is below zero where `lit` is above 1: the gloss then takes light
 // from the face), `kept` what its environment leaves of its own lit colour `lit`,
-// which it dims as it covers it. `grazing`: 1 less the cosine between its
+// which it dims as it covers it: the caller dims `gloss` with it, by as much
+// as the reflection gain leaves of that below 1. `grazing`: 1 less the cosine between its
 // normal and where it is seen from. A face with neither mirrors nothing, as
 // it is drawn.
 struct LegacyMirror {
@@ -589,7 +590,6 @@ fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> LegacyMirror {
     var around = vec3<f32>(0.0);
     if (env > 0.0) {
         let f = min(grazing * grazing + env, 1.0);
-        mirror = mirror * (1.0 - env);
         around = vec3<f32>(env * env * f * 0.5);
     }
     return LegacyMirror(mirror, around, 1.0 - env);

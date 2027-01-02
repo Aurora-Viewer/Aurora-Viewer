@@ -646,6 +646,65 @@ fn rule(v: vec4<f32>) -> f32 {
     }
 }
 
+/// Below a reflection gain of 1 the environment covers the gloss of a legacy
+/// face by so much less, at a traced hit as in the view (object.wgsl
+/// `legacy_light`, which mixes by `env * min(gain, 1)` after the gloss). With
+/// `legacy_mirror` itself, for a face of both.
+#[test]
+fn a_legacy_hit_covers_its_gloss_as_the_view_does_below_a_gain_of_1_gpu() {
+    let shared = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let stub = mirroring()
+        .lines()
+        .find(|line| line.starts_with("fn legacy_mirror("))
+        .expect("the stand-in")
+        .to_owned();
+    let real = String::from(
+        "const RECORD_LEGACY: u32 = 1u;
+const RECORD_SPEC_COLOR: u32 = 2u;
+var<private> glossiness: f32 = 0.0;
+fn record_vecf(record: u32, i: u32) -> vec4<f32> {
+    if (i == RECORD_LEGACY) { return vec4<f32>(0.0, 0.0, glossiness, around_env); }
+    return vec4<f32>(1.0);
+}
+",
+    ) + &shader_function(&shared, "legacy_mirror", &[]);
+    let source = mirroring().replace(&stub, &real)
+        + "
+fn shown(which: f32, sky: f32, gain: f32, g: f32, e: f32) -> vec3<f32> {
+    params.lit.clouds.z = gain;
+    params.lit.light = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    params.lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
+    params.lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, sky);
+    params.lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
+    pbr = false;
+    glossiness = g;
+    around_env = e;
+    return all_of(which, 0.0);
+}
+// v: 0 for the indirect light and 1 for a reflection, the sky's model, the
+// gain. What the gloss and the environment of half a face add is taken at 1.
+fn rule(v: vec4<f32>) -> f32 {
+    let matte = shown(v.x, v.y, 1.0, 0.0, 0.0);
+    let gloss = shown(v.x, v.y, 1.0, 1.0, 0.0) - matte;
+    let env = shown(v.x, v.y, 1.0, 0.0, 0.5) - matte * 0.5;
+    let cover = 1.0 - 0.5 * v.z;
+    let view = matte * cover + (gloss * cover + env) * v.z;
+    if (dot(gloss, LUMA) <= 1e-3) { return -1.0; }
+    return distance(shown(v.x, v.y, v.z, 1.0, 0.5), view);
+}";
+    let cases: Vec<[f32; 4]> = [0.0, 1.0]
+        .iter()
+        .flat_map(|which| [0.0, 1.0, 2.0].map(|sky| [*which, sky]))
+        .flat_map(|[which, sky]| [0.0, 0.25, 0.5, 0.75, 1.0].map(|gain| [which, sky, gain, 0.0]))
+        .collect();
+    let Some(apart) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, apart) in cases.iter().zip(apart) {
+        assert!((0.0..1e-5).contains(&apart), "{apart} (-1: no gloss): {case:?}");
+    }
+}
+
 /// A light that moves takes the history of the bounced light with it, one
 /// below zero as much as its opposite.
 #[test]
