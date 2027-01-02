@@ -118,10 +118,12 @@ pub fn show(
                         if with_tip(reset_btn, tr!("soft-tissue-tip-reset")).clicked() {
                             let keep_scope = s.scope;
                             let keep_tier = s.tier;
+                            let keep_profiles = s.profiles.clone();
                             let prev_fit = s.clone();
                             *s = SoftTissueSettings::default();
                             s.scope = keep_scope;
                             s.tier = keep_tier;
+                            s.profiles = keep_profiles;
                             s.copy_fit_from(&prev_fit);
                             changed = true;
                         }
@@ -149,6 +151,70 @@ pub fn show(
                         }
                     });
                 });
+
+                ui.add_space(4.0);
+                let prof_name_id = ui.make_persistent_id("soft_tissue_profile_name");
+                let mut prof_name = ctx.data(|d| d.get_temp::<String>(prof_name_id).unwrap_or_default());
+                ui.horizontal(|ui| {
+                    let lbl = ui.add(egui::Label::new(RichText::new(tr!("soft-tissue-profile")).color(p.ink)).sense(Sense::hover()));
+                    with_tip(lbl, tr!("soft-tissue-tip-profile"));
+
+                    let mut load_target: Option<String> = None;
+                    let selected_text = if prof_name.trim().is_empty() {
+                        tr!("soft-tissue-profile-none")
+                    } else {
+                        prof_name.as_str()
+                    };
+                    let combo = egui::ComboBox::from_id_salt("soft_tissue_profile_combo")
+                        .selected_text(selected_text)
+                        .width(116.0)
+                        .truncate()
+                        .show_choices(ui, |ui| {
+                            if s.profiles.is_empty() {
+                                ui.label(RichText::new(tr!("soft-tissue-profile-empty")).size(11.5).color(p.muted));
+                            } else {
+                                for prof in s.profiles.iter() {
+                                    let sel = prof.name.eq_ignore_ascii_case(prof_name.trim());
+                                    if ui.selectable_label(sel, &prof.name).clicked() {
+                                        load_target = Some(prof.name.clone());
+                                    }
+                                }
+                            }
+                        });
+                    with_tip(combo.response, tr!("soft-tissue-tip-profile"));
+                    if let Some(name) = load_target {
+                        if s.load_profile(&name) {
+                            prof_name = name;
+                            changed = true;
+                        }
+                    }
+
+                    ui.add(
+                        egui::TextEdit::singleline(&mut prof_name)
+                            .desired_width(92.0)
+                            .hint_text(tr!("soft-tissue-profile-hint")),
+                    );
+
+                    let can_save = !prof_name.trim().is_empty()
+                        && (s.profiles.len() < 12 || s.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(prof_name.trim())));
+                    ui.add_enabled_ui(can_save, |ui| {
+                        if with_tip(widgets::flat_button(ui, p, tr!("soft-tissue-profile-save")), tr!("soft-tissue-tip-profile-save")).clicked()
+                            && s.save_profile(&prof_name)
+                        {
+                            changed = true;
+                        }
+                    });
+                    let can_del = s.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(prof_name.trim()));
+                    ui.add_enabled_ui(can_del, |ui| {
+                        if with_tip(widgets::flat_button(ui, p, tr!("soft-tissue-profile-delete")), tr!("soft-tissue-tip-profile-delete")).clicked()
+                            && s.delete_profile(&prof_name)
+                        {
+                            prof_name.clear();
+                            changed = true;
+                        }
+                    });
+                });
+                ctx.data_mut(|d| d.insert_temp(prof_name_id, prof_name));
             });
         });
 
@@ -186,7 +252,7 @@ pub fn show(
                         let (c, e) = match active_tab {
                             0 => show_tab_general(ui, p, s, &defaults),
                             1 => show_tab_contact(ui, p, s, &defaults),
-                            2 => (false, show_tab_body(ui, p, s, &defaults)),
+                            2 => show_tab_body(ui, p, s, &defaults),
                             3 => show_tab_face(ui, p, s, &defaults),
                             _ => (show_tab_fit(ui, p, s, &defaults, &mut preview, &mut pin_rings), false),
                         };
@@ -302,7 +368,7 @@ fn show_simple(
         tr!("soft-tissue-simple-toggles"),
         Some(tr!("soft-tissue-simple-toggles-sub")),
         |ui| {
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "sim_face",
@@ -312,7 +378,7 @@ fn show_simple(
                 d.face_enabled,
                 0.0,
             );
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "sim_col",
@@ -323,7 +389,7 @@ fn show_simple(
                 0.0,
             );
             ui.add_enabled_ui(s.collisions_enabled, |ui| {
-                edited |= switch_row(
+                changed |= switch_row(
                     ui,
                     p,
                     "sim_oth",
@@ -333,7 +399,7 @@ fn show_simple(
                     d.other_avatar_collisions,
                     SUB_INDENT,
                 );
-                edited |= switch_row(
+                changed |= switch_row(
                     ui,
                     p,
                     "sim_wld",
@@ -354,7 +420,7 @@ fn show_simple(
                 d.active_in_poser,
                 0.0,
             );
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "sim_grv",
@@ -364,7 +430,7 @@ fn show_simple(
                 d.world_gravity_alignment,
                 0.0,
             );
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "sim_tap",
@@ -374,7 +440,7 @@ fn show_simple(
                 d.mouse_tap_enabled,
                 0.0,
             );
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "sim_imp",
@@ -746,7 +812,7 @@ fn show_tab_general(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
         tr!("soft-tissue-card-gravity"),
         Some(tr!("soft-tissue-card-gravity-sub")),
         |ui| {
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "st_wgrav",
@@ -811,7 +877,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
         tr!("soft-tissue-card-sources"),
         Some(tr!("soft-tissue-card-sources-sub")),
         |ui| {
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "st_col",
@@ -822,7 +888,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                 0.0,
             );
             ui.add_enabled_ui(s.collisions_enabled, |ui| {
-                edited |= switch_row(
+                changed |= switch_row(
                     ui,
                     p,
                     "st_scol",
@@ -832,7 +898,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                     d.self_collisions,
                     SUB_INDENT,
                 );
-                edited |= switch_row(
+                changed |= switch_row(
                     ui,
                     p,
                     "st_ocol",
@@ -842,7 +908,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                     d.other_avatar_collisions,
                     SUB_INDENT,
                 );
-                edited |= switch_row(
+                changed |= switch_row(
                     ui,
                     p,
                     "st_wcol",
@@ -866,7 +932,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                 2,
                 "",
             );
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "st_ac",
@@ -877,7 +943,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                 0.0,
             );
             ui.add_enabled_ui(s.pose_anticlip_enabled, |ui| {
-                edited |= slider_row(
+                changed |= slider_row(
                     ui,
                     p,
                     "st_acstr",
@@ -989,10 +1055,149 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
     section_card(
         ui,
         p,
+        tr!("soft-tissue-card-contact-model"),
+        Some(tr!("soft-tissue-card-contact-model-sub")),
+        |ui| {
+            ui.add_enabled_ui(s.collisions_enabled, |ui| {
+                changed |= slider_row(
+                    ui,
+                    p,
+                    "st_chinge",
+                    tr!("soft-tissue-collider-hinge-trim"),
+                    tr!("soft-tissue-tip-collider-hinge-trim"),
+                    &mut s.collider_hinge_trim,
+                    d.collider_hinge_trim,
+                    0.0..=0.65,
+                    0.01,
+                    2,
+                    "",
+                );
+                ui.add_enabled_ui(s.tier == SoftTissueTier::ModalRom, |ui| {
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_cmid",
+                        tr!("soft-tissue-soft-pair-midplane"),
+                        tr!("soft-tissue-tip-soft-pair-midplane"),
+                        &mut s.soft_pair_midplane,
+                        d.soft_pair_midplane,
+                        0.0,
+                    );
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_cflat",
+                        tr!("soft-tissue-contact-flatness"),
+                        tr!("soft-tissue-tip-contact-flatness"),
+                        &mut s.contact_flatness,
+                        d.contact_flatness,
+                        0.0..=5.0,
+                        0.05,
+                        2,
+                        "",
+                    );
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_ccomp",
+                        tr!("soft-tissue-contact-compliance"),
+                        tr!("soft-tissue-tip-contact-compliance"),
+                        &mut s.contact_compliance,
+                        d.contact_compliance,
+                        0.2..=8.0,
+                        0.05,
+                        2,
+                        "",
+                    );
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_cbone",
+                        tr!("soft-tissue-contact-bone-depth"),
+                        tr!("soft-tissue-tip-contact-bone-depth"),
+                        &mut s.contact_bone_depth,
+                        d.contact_bone_depth,
+                        0.5..=5.0,
+                        0.05,
+                        2,
+                        "",
+                    );
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_clat",
+                        tr!("soft-tissue-contact-lateral-spread"),
+                        tr!("soft-tissue-tip-contact-lateral-spread"),
+                        &mut s.contact_lateral_spread,
+                        d.contact_lateral_spread,
+                        0.0..=5.0,
+                        0.05,
+                        2,
+                        "",
+                    );
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_cjreach",
+                        tr!("soft-tissue-contact-joint-reach"),
+                        tr!("soft-tissue-tip-contact-joint-reach"),
+                        &mut s.contact_joint_reach,
+                        d.contact_joint_reach,
+                        0.0..=2.0,
+                        0.02,
+                        2,
+                        "",
+                    );
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_ccollar",
+                        tr!("soft-tissue-contact-collar-suppress"),
+                        tr!("soft-tissue-tip-contact-collar-suppress"),
+                        &mut s.contact_collar_suppress,
+                        d.contact_collar_suppress,
+                        0.0..=2.0,
+                        0.02,
+                        2,
+                        "",
+                    );
+                });
+            });
+        },
+    );
+
+    section_card(
+        ui,
+        p,
+        tr!("soft-tissue-card-zone-contact"),
+        Some(tr!("soft-tissue-card-zone-contact-sub")),
+        |ui| {
+            ui.add_enabled_ui(s.collisions_enabled, |ui| {
+                let tip = tr!("soft-tissue-tip-zone-contact-strength");
+                for (id, label, z_en, val, def) in [
+                    ("st_zc_chest", tr!("soft-tissue-zone-chest"), s.chest.enabled, &mut s.chest.contact_strength, d.chest.contact_strength),
+                    ("st_zc_butt", tr!("soft-tissue-zone-butt"), s.butt.enabled, &mut s.butt.contact_strength, d.butt.contact_strength),
+                    ("st_zc_belly", tr!("soft-tissue-zone-belly"), s.belly.enabled, &mut s.belly.contact_strength, d.belly.contact_strength),
+                    ("st_zc_thighs", tr!("soft-tissue-zone-thighs"), s.thighs.enabled, &mut s.thighs.contact_strength, d.thighs.contact_strength),
+                    ("st_zc_hips", tr!("soft-tissue-zone-hips"), s.hips.enabled, &mut s.hips.contact_strength, d.hips.contact_strength),
+                    ("st_zc_uarms", tr!("soft-tissue-zone-upper-arms"), s.upper_arms.enabled, &mut s.upper_arms.contact_strength, d.upper_arms.contact_strength),
+                    ("st_zc_calves", tr!("soft-tissue-zone-calves"), s.calves.enabled, &mut s.calves.contact_strength, d.calves.contact_strength),
+                ] {
+                    ui.add_enabled_ui(z_en, |ui| {
+                        changed |= slider_row(ui, p, id, label, tip, val, def, 0.0..=2.0, 0.05, 2, "");
+                    });
+                }
+            });
+        },
+    );
+
+    section_card(
+        ui,
+        p,
         tr!("soft-tissue-card-impacts"),
         Some(tr!("soft-tissue-card-impacts-sub")),
         |ui| {
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 "st_imp",
@@ -1072,7 +1277,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
     );
 
     section_card(ui, p, tr!("soft-tissue-card-tap"), Some(tr!("soft-tissue-card-tap-sub")), |ui| {
-        edited |= switch_row(
+        changed |= switch_row(
             ui,
             p,
             "st_tap",
@@ -1115,7 +1320,8 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
     (changed, edited)
 }
 
-fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: &SoftTissueSettings) -> bool {
+fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: &SoftTissueSettings) -> (bool, bool) {
+    let mut changed = false;
     let mut edited = false;
     ui.label(RichText::new(tr!("soft-tissue-zones-sub")).size(11.5).color(p.muted));
     ui.add_space(4.0);
@@ -1123,7 +1329,7 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
     let cols_on = s.collisions_enabled;
     let chest_extra_dirty = (s.cleavage_closeness - d.cleavage_closeness).abs() > 1e-3 || (s.cleavage_lift - d.cleavage_lift).abs() > 1e-3;
     let mut cleav_edited = false;
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "chest",
@@ -1163,12 +1369,13 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             });
         },
     );
-    edited |= cleav_edited;
+    changed |= c;
+    edited |= e | cleav_edited;
 
     ui.add_space(5.0);
     let butt_extra_dirty = (s.glute_bridge - d.glute_bridge).abs() > 1e-3;
     let mut butt_extra_edited = false;
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "butt",
@@ -1195,9 +1402,10 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             });
         },
     );
-    edited |= butt_extra_edited;
+    changed |= c;
+    edited |= e | butt_extra_edited;
     ui.add_space(5.0);
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "belly",
@@ -1208,8 +1416,10 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
         false,
         |_, _| {},
     );
+    changed |= c;
+    edited |= e;
     ui.add_space(5.0);
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "thighs",
@@ -1220,8 +1430,10 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
         false,
         |_, _| {},
     );
+    changed |= c;
+    edited |= e;
     ui.add_space(5.0);
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "hips",
@@ -1232,8 +1444,10 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
         false,
         |_, _| {},
     );
+    changed |= c;
+    edited |= e;
     ui.add_space(5.0);
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "upper_arms",
@@ -1244,8 +1458,10 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
         false,
         |_, _| {},
     );
+    changed |= c;
+    edited |= e;
     ui.add_space(5.0);
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "calves",
@@ -1256,6 +1472,8 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
         false,
         |_, _| {},
     );
+    changed |= c;
+    edited |= e;
     ui.add_space(6.0);
     let male_dirty = (s.male_pec_inertia - d.male_pec_inertia).abs() > 1e-3
         || (s.male_stiffness_scale - d.male_stiffness_scale).abs() > 1e-3
@@ -1316,7 +1534,7 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
     let groin_extra_dirty =
         (s.groin_pose_stiffness - d.groin_pose_stiffness).abs() > 1e-3 || (s.groin_base_pendulum - d.groin_base_pendulum).abs() > 1e-3;
     let mut groin_extra_edited = false;
-    edited |= body_part_card(
+    let (c, e) = body_part_card(
         ui,
         p,
         "groin",
@@ -1356,59 +1574,64 @@ fn show_tab_body(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             });
         },
     );
-    edited |= groin_extra_edited;
+    changed |= c;
+    edited |= e | groin_extra_edited;
 
-    edited
+    (changed, edited)
 }
 
 fn show_tab_face(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: &SoftTissueSettings) -> (bool, bool) {
-    let changed = false;
+    let mut changed = false;
     let mut edited = false;
     ui.label(RichText::new(tr!("soft-tissue-face-sub")).size(11.5).color(p.muted));
     ui.add_space(4.0);
+    changed |= tier2_banner(ui, p, s);
+    let tier2 = s.tier == SoftTissueTier::ModalRom;
 
     section_card(ui, p, tr!("soft-tissue-card-face-master"), None, |ui| {
-        edited |= switch_row(
-            ui,
-            p,
-            "st_face_on",
-            tr!("soft-tissue-face-enabled"),
-            tr!("soft-tissue-tip-face-enabled"),
-            &mut s.face_enabled,
-            d.face_enabled,
-            0.0,
-        );
-        ui.add_enabled_ui(s.face_enabled, |ui| {
-            edited |= switch_row(
+        ui.add_enabled_ui(tier2, |ui| {
+            changed |= switch_row(
                 ui,
                 p,
-                "st_ftap",
-                tr!("soft-tissue-face-tap"),
-                tr!("soft-tissue-tip-face-tap"),
-                &mut s.face_tap_enabled,
-                d.face_tap_enabled,
+                "st_face_on",
+                tr!("soft-tissue-face-enabled"),
+                tr!("soft-tissue-tip-face-enabled"),
+                &mut s.face_enabled,
+                d.face_enabled,
                 0.0,
             );
-            ui.add_enabled_ui(s.face_tap_enabled, |ui| {
-                edited |= slider_row(
+            ui.add_enabled_ui(s.face_enabled, |ui| {
+                changed |= switch_row(
                     ui,
                     p,
-                    "st_ftapstr",
-                    tr!("soft-tissue-face-tap-strength"),
-                    tr!("soft-tissue-tip-face-tap-strength"),
-                    &mut s.face_tap_strength,
-                    d.face_tap_strength,
-                    0.10..=4.0,
-                    0.05,
-                    2,
-                    "",
+                    "st_ftap",
+                    tr!("soft-tissue-face-tap"),
+                    tr!("soft-tissue-tip-face-tap"),
+                    &mut s.face_tap_enabled,
+                    d.face_tap_enabled,
+                    0.0,
                 );
+                ui.add_enabled_ui(s.face_tap_enabled, |ui| {
+                    edited |= slider_row(
+                        ui,
+                        p,
+                        "st_ftapstr",
+                        tr!("soft-tissue-face-tap-strength"),
+                        tr!("soft-tissue-tip-face-tap-strength"),
+                        &mut s.face_tap_strength,
+                        d.face_tap_strength,
+                        0.10..=4.0,
+                        0.05,
+                        2,
+                        "",
+                    );
+                });
             });
         });
     });
 
-    ui.add_enabled_ui(s.face_enabled, |ui| {
-        edited |= body_part_card(
+    ui.add_enabled_ui(tier2 && s.face_enabled, |ui| {
+        let (c, e) = body_part_card(
             ui,
             p,
             "cheeks",
@@ -1419,13 +1642,16 @@ fn show_tab_face(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             false,
             |_, _| {},
         );
+        changed |= c;
+        edited |= e;
         ui.add_space(5.0);
 
         let lip_extra_dirty = s.lip_press_enabled != d.lip_press_enabled
             || (s.lip_press_strength - d.lip_press_strength).abs() > 1e-3
             || (s.lip_press_margin - d.lip_press_margin).abs() > 1e-3;
+        let mut lip_extra_changed = false;
         let mut lip_extra_edited = false;
-        edited |= body_part_card(
+        let (c, e) = body_part_card(
             ui,
             p,
             "lips",
@@ -1436,7 +1662,7 @@ fn show_tab_face(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             lip_extra_dirty,
             |ui, lips_on| {
                 ui.add_enabled_ui(lips_on, |ui| {
-                    lip_extra_edited |= switch_row(
+                    lip_extra_changed |= switch_row(
                         ui,
                         p,
                         "st_lpress",
@@ -1477,10 +1703,11 @@ fn show_tab_face(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
                 });
             },
         );
-        edited |= lip_extra_edited;
+        changed |= c | lip_extra_changed;
+        edited |= e | lip_extra_edited;
 
         ui.add_space(5.0);
-        edited |= body_part_card(
+        let (c, e) = body_part_card(
             ui,
             p,
             "nose",
@@ -1491,8 +1718,10 @@ fn show_tab_face(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             false,
             |_, _| {},
         );
+        changed |= c;
+        edited |= e;
         ui.add_space(5.0);
-        edited |= body_part_card(
+        let (c, e) = body_part_card(
             ui,
             p,
             "ears",
@@ -1503,6 +1732,8 @@ fn show_tab_face(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: 
             false,
             |_, _| {},
         );
+        changed |= c;
+        edited |= e;
     });
 
     (changed, edited)
@@ -1874,7 +2105,7 @@ fn body_part_card(
     dz: &ZoneTuning,
     extra_dirty: bool,
     extra: impl FnOnce(&mut egui::Ui, bool),
-) -> bool {
+) -> (bool, bool) {
     let mut extra = Some(extra);
     body_part_card_impl(ui, p, id, title, tip, z, dz, extra_dirty, &mut |ui, enabled| {
         if let Some(f) = extra.take() {
@@ -1894,7 +2125,8 @@ fn body_part_card_impl(
     dz: &ZoneTuning,
     extra_dirty: bool,
     extra: &mut dyn FnMut(&mut egui::Ui, bool),
-) -> bool {
+) -> (bool, bool) {
+    let mut changed = false;
     let mut edited = false;
     let dirty = extra_dirty
         || z.enabled != dz.enabled
@@ -1911,7 +2143,7 @@ fn body_part_card_impl(
         let dot_y = ui.cursor().top() + 12.0;
         let dot_x = ui.max_rect().right() - 8.0;
         widgets::collapsing(ui, p, (id, "body_part_hdr"), &header, false, |ui| {
-            edited |= switch_row(
+            changed |= switch_row(
                 ui,
                 p,
                 (id, "en"),
@@ -1968,7 +2200,7 @@ fn body_part_card_impl(
             ui.painter().circle_filled(pos2(dot_x, dot_y), 3.0, p.violet_light);
         }
     });
-    edited
+    (changed, edited)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -8748,6 +8748,26 @@ impl Scene {
         let every_frame = impostors::pose_every_frame();
         let mut owners = std::mem::take(&mut self.pose_owners);
         owners.extend(self.palette_slots.iter().map(|(k, v)| (*k, *v)));
+        // In AllAvatars mode, visit nearest avatars first so max_avatars slots go to closest neighbors.
+        if self.soft_tissue.scope == soft_tissue::SoftTissueScope::AllAvatars && owners.len() > self.soft_tissue.max_avatars as usize + 1 {
+            let mut keyed: Vec<(f32, Uuid, u32)> = owners
+                .drain(..)
+                .map(|(k, v)| {
+                    let d2 = if k == world.agent_id {
+                        -1.0
+                    } else {
+                        world
+                            .objects
+                            .index_of_uuid(&k)
+                            .and_then(|idx| Self::object_transform(world, idx, now, 0))
+                            .map_or(f32::INFINITY, |(pos, _, _)| pos.distance_squared(eye))
+                    };
+                    (d2, k, v)
+                })
+                .collect();
+            keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            owners.extend(keyed.into_iter().map(|(_, k, v)| (k, v)));
+        }
         self.mark_changed_skeletons(world);
         for (owner, slot) in owners.drain(..) {
             let Some(idx) = world.objects.index_of_uuid(&owner) else {
@@ -9061,6 +9081,7 @@ impl Scene {
                 );
                 if let (Some(job), Some(physics_rig)) = (physics, physics_rig.as_deref()) {
                     if motions.poser.is_none() {
+                        job.set_in_poser(false);
                         job.set_locked_zones(0);
                         job.run(
                             physics_rig,
@@ -9075,6 +9096,7 @@ impl Scene {
                         );
                     } else if soft_tissue_settings.active() && soft_tissue_settings.active_in_poser && job.is_enhanced() {
                         let locked = self.poser_locked_zones.get(owner).copied().unwrap_or(0);
+                        job.set_in_poser(true);
                         job.set_locked_zones(locked);
                         job.run(
                             physics_rig,
@@ -9171,13 +9193,37 @@ impl Scene {
                 };
                 let base = slot * anim::PALETTE_JOINTS;
                 if let Some(slice) = self.palettes.get(base..base + anim::PALETTE_JOINTS) {
+                    let owner_is_self = owner == world.agent_id;
+                    let owner_soft_limbs = self.soft_tissue.soft_pair_midplane
+                        && self.soft_tissue_states.contains_key(&owner)
+                        && (owner_is_self
+                            || (self.soft_tissue.scope == soft_tissue::SoftTissueScope::AllAvatars
+                                && self.soft_tissue.others_extra_zones));
+                    let soft_limb_mask = if owner_soft_limbs {
+                        u8::from(self.soft_tissue.upper_arms.enabled)
+                            | (u8::from(self.soft_tissue.thighs.enabled) << 1)
+                            | (u8::from(self.soft_tissue.calves.enabled) << 2)
+                    } else {
+                        0
+                    };
+                    let (clearance, arm_scale, thigh_scale) = if owner_is_self {
+                        (
+                            self.soft_tissue.collision_clearance,
+                            self.soft_tissue.arm_collider_scale,
+                            self.soft_tissue.thigh_collider_scale,
+                        )
+                    } else {
+                        (1.0, 1.0, 1.0)
+                    };
                     let mut caps = soft_tissue::extract_world_colliders(
                         slice,
                         soft_rig,
                         (skel_pos, skel_rot),
-                        self.soft_tissue.collision_clearance,
-                        self.soft_tissue.arm_collider_scale,
-                        self.soft_tissue.thigh_collider_scale,
+                        clearance,
+                        arm_scale,
+                        thigh_scale,
+                        self.soft_tissue.collider_hinge_trim,
+                        soft_limb_mask,
                     );
                     if let Some(dt) = prev_dt
                         && let Some((_, prev_pos, prev_caps)) = prev_world.iter().find(|(id, _, _)| *id == owner)
@@ -9711,7 +9757,8 @@ impl Scene {
             return false;
         };
         if let Some(state) = self.soft_tissue_states.get_mut(&owner) {
-            state.apply_tap_impulse(zone_idx, hit_skel, inward_skel, &self.soft_tissue);
+            let effective = self.soft_tissue.for_avatar(state.is_own());
+            state.apply_tap_impulse(zone_idx, hit_skel, inward_skel, &effective);
             return true;
         }
         false
@@ -9839,7 +9886,7 @@ impl Scene {
             Some(PhysicsJob {
                 state: PhysicsState::Legacy(state),
                 params,
-                root: skel_root,
+                root: (position, rotation),
                 update,
             })
         }
@@ -10023,6 +10070,12 @@ impl PhysicsJob {
     fn set_locked_zones(&mut self, mask: u32) {
         if let PhysicsState::Enhanced(state) = &mut self.state {
             state.set_locked_zones(mask);
+        }
+    }
+
+    fn set_in_poser(&mut self, in_poser: bool) {
+        if let PhysicsState::Enhanced(state) = &mut self.state {
+            state.set_in_poser(in_poser);
         }
     }
 
