@@ -5,6 +5,8 @@ use crate::{autopilot::FollowSettings, theme::Palette};
 #[derive(Default)]
 pub struct FollowUi {
     pub open: bool,
+    pub target_missing: bool,
+    pub target_missing_since: Option<std::time::Instant>,
     save_pending: bool,
     #[cfg(test)]
     rects: Vec<egui::Rect>,
@@ -37,7 +39,7 @@ impl FollowUi {
             "follow",
             aurora_i18n::tr!("follow-title"),
             egui::pos2(40.0, 160.0),
-            egui::vec2(340.0, 190.0),
+            egui::vec2(340.0, 210.0),
         )
         .fixed()
         .show(ctx, p, &mut self.open, |ui| {
@@ -67,8 +69,17 @@ impl FollowUi {
                 settings.teleport_if_stuck = on;
                 actions.changed = true;
             }
+            let mut auto_accept = settings.auto_accept_teleport_from_followed;
+            let auto_accept_toggle = widgets::switch_labeled(ui, p, &mut auto_accept, aurora_i18n::tr!("follow-auto-accept-teleport"))
+                .on_hover_text(aurora_i18n::tr!("follow-auto-accept-teleport-tip"));
+            if auto_accept_toggle.changed() {
+                settings.auto_accept_teleport_from_followed = auto_accept;
+                actions.changed = true;
+            }
             if recovering {
                 ui.label(egui::RichText::new(aurora_i18n::tr!("follow-recovering")).color(p.muted));
+            } else if self.target_missing {
+                ui.label(egui::RichText::new(aurora_i18n::tr!("follow-waiting-for-target")).color(p.muted));
             }
             let stop = widgets::action_button(
                 ui,
@@ -80,7 +91,7 @@ impl FollowUi {
             );
             actions.stop |= stop.clicked();
             #[cfg(test)]
-            self.rects.extend([slider.rect, toggle.rect, stop.rect]);
+            self.rects.extend([slider.rect, toggle.rect, auto_accept_toggle.rect, stop.rect]);
         });
         // Closing the controller also stops its follow, including Ctrl+W.
         actions.stop |= !self.open;
@@ -151,7 +162,10 @@ mod tests {
         let toggle = panel.rects[1].center();
         assert!(click(&ctx, &mut panel, &mut settings, true, toggle).changed);
         assert!(settings.teleport_if_stuck);
-        let stop = panel.rects[2].center();
+        let auto_accept = panel.rects[2].center();
+        assert!(click(&ctx, &mut panel, &mut settings, true, auto_accept).changed);
+        assert!(settings.auto_accept_teleport_from_followed);
+        let stop = panel.rects[3].center();
         assert!(click(&ctx, &mut panel, &mut settings, true, stop).stop);
     }
 

@@ -233,6 +233,9 @@ impl App {
             return;
         }
         let Some(target) = autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0) else {
+            if follow && self.settings.follow.auto_accept_teleport_from_followed {
+                self.keep_follow_intent_for_missing_target(id);
+            }
             return;
         };
         let mut pilot = AutoPilot::avatar(agent.position, target.position, follow.then_some(id), agent.flying, Instant::now());
@@ -241,16 +244,47 @@ impl App {
             pilot.set_follow_distance(self.settings.follow.bounded_distance(), agent.position);
         }
         pilot.observe_avatar(target, agent.position);
+        let resume_same_follow = follow && self.world.following_avatar == Some(id) && self.follow_ui.target_missing;
+        let pending_follow_lure = self.world.teleport_invites.pending_follow_lure;
+        let follow_session = self.world.teleport_invites.follow_session;
         self.stop_autopilot(true);
         self.world.following_avatar = pilot.leader;
         if follow {
             ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
+            if resume_same_follow {
+                self.world.teleport_invites.follow_session = follow_session;
+                self.world.teleport_invites.pending_follow_lure = pending_follow_lure;
+            } else {
+                self.world.teleport_invites.follow_session = follow_session.wrapping_add(1);
+                self.world.teleport_invites.clear_pending_follow_lure();
+            }
         }
+        self.follow_ui.target_missing = false;
+        self.follow_ui.target_missing_since = None;
         self.autopilot = Some(pilot);
         self.autopilot_stop_pending = false;
         self.autopilot_flags = 0;
         self.release_native_movelock();
         if self.autopilot.as_ref().is_some_and(|ap| ap.run) {
+            self.sync_run();
+        }
+    }
+
+    pub(super) fn keep_follow_intent_for_missing_target(&mut self, id: uuid::Uuid) {
+        if self.world.following_avatar != Some(id) || !self.follow_ui.target_missing {
+            log::info!("autopilot: follow target missing, keeping intent for teleport auto-accept");
+            self.follow_ui.target_missing_since = Some(Instant::now());
+        }
+        let was_running = self.autopilot.as_ref().is_some_and(|ap| ap.run);
+        self.autopilot = None;
+        self.autopilot_flags = control::STOP;
+        self.autopilot_stop_pending = true;
+        self.follow_recovery = None;
+        self.world.following_avatar = Some(id);
+        self.follow_ui.target_missing = true;
+        self.follow_ui.target_missing_since.get_or_insert_with(Instant::now);
+        ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
+        if was_running {
             self.sync_run();
         }
     }
@@ -278,8 +312,12 @@ impl App {
             self.world.cancel_friend_join();
         }
         self.follow_ui.open = false;
+        self.follow_ui.target_missing = false;
+        self.follow_ui.target_missing_since = None;
         self.follow_recovery = None;
         self.world.following_avatar = None;
+        self.world.teleport_invites.clear_pending_follow_lure();
+        self.world.teleport_invites.follow_session = self.world.teleport_invites.follow_session.wrapping_add(1);
         let Some(ap) = self.autopilot.take() else {
             return;
         };
@@ -312,7 +350,8 @@ impl App {
         } else {
             0
         };
-        if self.autopilot.is_none() && self.follow_recovery.is_none() {
+        let waiting_follow = self.autopilot.is_none() && self.follow_recovery.is_none() && self.world.following_avatar.is_some();
+        if self.autopilot.is_none() && self.follow_recovery.is_none() && !waiting_follow {
             return;
         }
         let i = &self.input;
@@ -344,13 +383,40 @@ impl App {
             self.stop_autopilot(true);
             return;
         }
+        if waiting_follow {
+            let Some(id) = self.world.following_avatar else {
+                return;
+            };
+            if !self.settings.follow.auto_accept_teleport_from_followed {
+                self.stop_autopilot(true);
+                return;
+            }
+            if autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0).is_some() {
+                self.follow_ui.target_missing_since = None;
+                self.travel_to_avatar(id, true);
+            } else {
+                self.follow_ui.target_missing = true;
+                let since = self.follow_ui.target_missing_since.get_or_insert_with(Instant::now);
+                if super::follow::follow_wait_timed_out(Instant::now(), Some(*since)) {
+                    log::info!("autopilot: follow target missing too long, stopped");
+                    self.stop_autopilot(true);
+                }
+            }
+            return;
+        }
         let (position, yaw) = (self.world.agent.position, self.world.agent.yaw);
         let was_running = self.running();
         if let Some(id) = self.autopilot.as_ref().and_then(|ap| ap.subject) {
             let Some(target) = autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0) else {
-                self.stop_autopilot(true);
+                if self.settings.follow.auto_accept_teleport_from_followed && self.autopilot.as_ref().is_some_and(|ap| ap.leader.is_some())
+                {
+                    self.keep_follow_intent_for_missing_target(id);
+                } else {
+                    self.stop_autopilot(true);
+                }
                 return;
             };
+            self.follow_ui.target_missing = false;
             if let Some(ap) = &mut self.autopilot {
                 ap.observe_avatar(target, position);
             }
@@ -638,6 +704,7 @@ impl App {
             self.settings.follow = autopilot::FollowSettings {
                 distance: if mode == "controls-distance" { 6.0 } else { 2.0 },
                 teleport_if_stuck: matches!(mode.as_str(), "stuck-teleport" | "stuck-denied"),
+                auto_accept_teleport_from_followed: false,
             };
             if mode == "stuck-denied" {
                 self.rlva_demo_switch(true);

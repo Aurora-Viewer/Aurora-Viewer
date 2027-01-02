@@ -6712,18 +6712,28 @@ impl App {
     fn escape_reset_camera_view(&mut self) {
         if self.vr_mode.is_none() {
             self.world.cancel_friend_join();
-            if self.autopilot.is_some() || self.follow_recovery.is_some() {
+            if self.autopilot.is_some() || self.follow_recovery.is_some() || self.world.following_avatar.is_some() {
+                // A follow that was already waiting at entry (no pilot, no
+                // recovery). Its Escape only cancels the intent; a pilot this
+                // handler cancels (an arrival action) keeps the camera reset of
+                // the same press instead of a second one.
+                let waiting_follow = self.autopilot.is_none() && self.follow_recovery.is_none();
                 if self.camera.on_avatar() {
                     self.stop_autopilot(true);
                     return;
                 }
                 if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
                     self.stop_autopilot(true);
-                } else if self.camera.settled_except_animation() {
+                } else if self.camera.settled_except_animation() && (self.autopilot.is_some() || self.follow_recovery.is_some()) {
                     // A reset glide is still running toward the avatar:
                     // leave it to finish (the next Escape, once landed,
                     // cancels) instead of restarting it, which repeated
                     // presses would prolong indefinitely.
+                    return;
+                }
+                if waiting_follow && self.autopilot.is_none() && self.follow_recovery.is_none() {
+                    // Waiting follow with no active pilot/recovery: stop intent.
+                    self.stop_autopilot(true);
                     return;
                 }
             }
@@ -13714,6 +13724,7 @@ impl App {
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
         self.world.inventory_offers.show_accepted = self.settings.show_accepted_in_inventory;
+        self.world.teleport_invites.auto_accept_followed_lure = self.settings.follow.auto_accept_teleport_from_followed;
         self.world.payments.open_received = self.settings.payment_received_opens;
         self.world.payments.open_sent = self.settings.payment_sent_opens;
         let ((direct, toast), rows) = match self.demo_money_notices {
@@ -14272,6 +14283,7 @@ impl App {
             self.input = input;
         }
         self.update_autopilot(dt);
+        self.process_follow_lure_auto_accept();
         self.update_selection_turn(dt);
         self.vr_update_body_follow(typing, dt);
         if self.in_world() && self.settings.automatic_land {
@@ -28240,6 +28252,7 @@ impl ApplicationHandler for App {
             self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
             self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
             self.world.inventory_offers.show_accepted = self.settings.show_accepted_in_inventory;
+            self.world.teleport_invites.auto_accept_followed_lure = self.settings.follow.auto_accept_teleport_from_followed;
             // the arrival's lines come before the first frame's events
             self.world.mark_unnamed_objects =
                 self.settings.mark_unnamed_objects || crate::demo::object_chat::scene().is_some_and(|s| s.spoof);
