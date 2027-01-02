@@ -194,7 +194,7 @@
 use crate::agent::MoveInput;
 use crate::camera::Camera;
 use crate::frame_profile::{FrameProfile, Lap, Part, Parts, SceneCounts};
-use crate::keybinds::{Action, Input, Mods};
+use crate::keybinds::{Action, Input, Mods, PhotoMode};
 use crate::scene::avatar::AvatarLibrary;
 use crate::scene::{CullView, Scene};
 use crate::settings::Settings;
@@ -7007,12 +7007,23 @@ impl App {
         (!keys.is_empty()).then_some(keys)
     }
 
+    /// The photo mode, for its own shortcuts.
+    fn photo_mode(&self) -> PhotoMode {
+        if self.panels.snapshot { PhotoMode::Open } else { PhotoMode::Closed }
+    }
+
+    /// The Preferences shortcut a press runs, the photo mode's toggles
+    /// only while it is open.
+    fn shortcut_on(&self, input: &Input, mods: Mods) -> Option<Action> {
+        self.settings.keybinds.triggered_in(self.photo_mode(), input, mods)
+    }
+
     /// What a key press is bound to, the toolbar's shortcut first.
     fn bound(&self, code: KeyCode, mods: Mods) -> Bound {
         let input = Input::key(code);
         bound_to(
             self.toolbar_shortcut(&input, mods).is_some(),
-            self.settings.keybinds.triggered(&input, mods).is_some(),
+            self.shortcut_on(&input, mods).is_some(),
             mods.alt && !mods.ctrl && self.command_search_enabled() && self.settings.keybinds.command_search_key(input, mods),
             self.command_search_here(),
         )
@@ -7047,7 +7058,8 @@ impl App {
             return;
         }
         let mods = self.binding_mods(matches!(input, Input::Mouse(_)));
-        let action = self.settings.keybinds.update_held_input(&mut self.down, &input, pressed, mods);
+        let photo = self.photo_mode();
+        let action = self.settings.keybinds.update_held_in(photo, &mut self.down, &input, pressed, mods);
         if let Some(group) = self.run_group(&input) {
             self.walk_tap(group, pressed && action.is_none());
         }
@@ -7253,6 +7265,10 @@ impl App {
             Action::PhotoWindow => self.photo_window_shortcut(),
             Action::PhotoToDisk => self.photo_to_disk(),
             Action::Phototools => ui::widgets::toggle_floater(&self.egui_ctx, ui::phototools::WINDOW, &mut self.panels.phototools),
+            // photo mode only: outside it these chords do nothing
+            Action::PhotoLookAtCamera | Action::PhotoPoser | Action::PhotoFreeze | Action::PhotoFilters if self.panels.snapshot => {
+                self.photo_toggle_key(action)
+            }
             Action::EnvSunrise | Action::EnvMidday | Action::EnvSunset | Action::EnvMidnight | Action::EnvShared => {
                 self.env_shortcut(action)
             }
@@ -11939,7 +11955,7 @@ impl App {
             self.gesture_play(id, Some(gesture));
             return;
         }
-        if !key.repeat && self.settings.keybinds.triggered(&input, mods) == Some(Action::Mouselook) {
+        if !key.repeat && self.shortcut_on(&input, mods) == Some(Action::Mouselook) {
             self.toggle_mouselook();
             return;
         }
@@ -30558,7 +30574,7 @@ impl ApplicationHandler for App {
             && self.options_ui.capture.is_none()
             && !self.exit_prompt.open;
         let lens_shortcut = matches!(bound_key, Some(code)
-            if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
+            if matches!(self.shortcut_on(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
                 && (!(self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx))
                     || shortcut_while_typing(true, key_mods, code, None, true)))
@@ -31036,7 +31052,7 @@ impl ApplicationHandler for App {
                     if !ui_shortcut && !from_outside && self.command_search_input(code, ke, mods) {
                         return;
                     }
-                    let command_key = pressed && !altgr_text && self.settings.keybinds.triggered(&input, mods).is_some();
+                    let command_key = pressed && !altgr_text && self.shortcut_on(&input, mods).is_some();
                     if ui_shortcut || command_key {
                         self.down.remove(&input);
                         self.check_temp_run();
@@ -31044,7 +31060,8 @@ impl ApplicationHandler for App {
                     // A gesture key must still be held when the chat or a web
                     // page has keyboard focus; it only owns a visible HUD drag.
                     if pressed && !ke.repeat && !altgr_text && !ui_shortcut && self.settings.keybinds.uses_input(Action::HudDrag, &input) {
-                        let _ = self.settings.keybinds.update_held_input(&mut self.down, &input, pressed, mods);
+                        let photo = self.photo_mode();
+                        let _ = self.settings.keybinds.update_held_in(photo, &mut self.down, &input, pressed, mods);
                     }
                     // Releases always go through so keys never get stuck.
                     let typing = ui::web_view::keyboard_taken(&self.egui_ctx);
@@ -31165,7 +31182,7 @@ impl ApplicationHandler for App {
                             mods,
                             code,
                             Some(&ke.logical_key),
-                            self.settings.keybinds.triggered(&input, mods).is_some() || toolbar_bound,
+                            self.shortcut_on(&input, mods).is_some() || toolbar_bound,
                         ) || toolbar_function_key(&input, mods, toolbar_bound));
                     // Ctrl+F belongs to the window with its own find when the
                     // script editor is active, the keyboard is in a conversation, or the

@@ -120,7 +120,7 @@ impl App {
                 // dispatch), but a Ctrl+Alt key given to it is a shortcut too,
                 // where the palette opens
                 bound_in(
-                    keys.triggered(&input, mods).is_some(),
+                    self.shortcut_on(&input, mods).is_some(),
                     self.command_search_enabled() && keys.command_search_key(input, mods),
                     // an open palette closes on its key while it is drawn
                     // (`command_search_input`)
