@@ -255,6 +255,9 @@ pub struct Settings {
     pub custom: [u32; 2],
     /// "Constrain proportions": the typed size keeps the chosen aspect.
     pub keep_ratio: bool,
+    /// The typed size keeps that aspect turned a quarter (3:2 held as 2:3),
+    /// from [`Settings::flip_custom`] until an aspect is chosen.
+    pub custom_turned: bool,
     pub format: FileFormat,
     /// JPEG quality, 0..=100 (SnapshotQuality, 75).
     pub jpeg_quality: u8,
@@ -342,6 +345,7 @@ impl Default for Settings {
             resolution: Resolution::Uhd,
             custom: [1920, 1080],
             keep_ratio: true,
+            custom_turned: false,
             format: FileFormat::Png,
             jpeg_quality: 75,
             interface: false,
@@ -406,6 +410,7 @@ impl Settings {
     /// typed and the choice changed nothing).
     pub fn set_aspect(&mut self, aspect: Aspect, window: (u32, u32)) {
         self.aspect = aspect;
+        self.custom_turned = false;
         if self.resolution == Resolution::Custom && self.keep_ratio {
             let long = f64::from(self.custom[0].max(self.custom[1]));
             let ratio = f64::from(aspect.ratio((window.0.max(1), window.1.max(1))));
@@ -419,6 +424,7 @@ impl Settings {
     /// is kept and the other gives way.
     pub fn set_custom(&mut self, width: Option<u32>, height: Option<u32>, window: (u32, u32)) {
         let ratio = f64::from(self.aspect.ratio(window));
+        let ratio = if self.custom_turned { 1.0 / ratio } else { ratio };
         let side = |v: u32| v.clamp(MIN_SIDE, CUSTOM_MAX_SIDE);
         // the most the other side of `v` may have (an even number, which the
         // photo keeps)
@@ -437,6 +443,42 @@ impl Settings {
                 [self.custom[0].min(room(h)), h]
             };
         }
+    }
+
+    /// Swap the width and the height of the typed size: a landscape photo
+    /// becomes a portrait, and back (Aurora's own: the Second Life viewer,
+    /// Firestorm and Alchemy have the two spinners only). The limits are the
+    /// same both ways, so the two values are kept as they are. Kept
+    /// proportions turn with them: 16:9 and 9:16 take each other's place,
+    /// the others, which have no opposite in the list, are kept turned.
+    pub fn flip_custom(&mut self, window: (u32, u32)) {
+        self.custom.swap(0, 1);
+        self.custom_turned = self.lies_across(window);
+        let opposite = match self.aspect {
+            Aspect::R16x9 => Aspect::R9x16,
+            Aspect::R9x16 => Aspect::R16x9,
+            _ => return,
+        };
+        if self.keep_ratio && self.custom_turned {
+            self.aspect = opposite;
+            self.custom_turned = false;
+        }
+    }
+
+    /// Keep the proportions of the typed size, or type it freely. An aspect
+    /// turned by [`Self::flip_custom`] stays so unless the size was typed
+    /// back the other way since (a square lies neither way).
+    pub fn set_keep_ratio(&mut self, keep: bool, window: (u32, u32)) {
+        self.keep_ratio = keep;
+        self.custom_turned &= self.custom[0] == self.custom[1] || self.lies_across(window);
+    }
+
+    /// The typed size is a portrait and the chosen aspect a landscape, or
+    /// the reverse.
+    fn lies_across(&self, window: (u32, u32)) -> bool {
+        let ratio = self.aspect.ratio(window);
+        let [w, h] = self.custom;
+        (w < h && ratio > 1.0) || (w > h && ratio < 1.0)
     }
 
     /// The folder photos go to.

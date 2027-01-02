@@ -1,9 +1,12 @@
-//! AURORA_DEMO_COUPLE_DANCE=<metres>: two residents seated on a couples
-//! dancer, whose animations draw them that far (3 m if not a number, 5 m at
-//! most, as the animations of the grid) to the left of their seats, seen from
-//! the west. With a crowd over the limit of fully rendered avatars behind
-//! them, they stay on screen, in full or as their card, wherever the camera
-//! turns (AV-5714: with their seats out of the view they vanished).
+//! AURORA_DEMO_COUPLE_DANCE=<metres>[,wings]: two residents seated on a
+//! couples dancer, whose animations draw them that far (3 m if not a number,
+//! 5 m at most, as the animations of the grid) to the left of their seats,
+//! seen from the west. With a crowd over the limit of fully rendered avatars
+//! behind them, they stay on screen, in full or as their card, wherever the
+//! camera turns (AV-5714: with their seats out of the view they vanished).
+//! `wings`: each has wings 7 m across, two prims on the back of the first,
+//! a mesh rigged to the wing joints of the second; a wing alone on screen is
+//! drawn (AV-5715).
 
 use aurora_net::NetEvent;
 use aurora_net::objects::ObjectUpdate;
@@ -19,10 +22,61 @@ const DANCE_FLOOR: (f32, f32) = (134.0, 133.0);
 /// Half the space between the two.
 const APART: f32 = 0.45;
 
+/// The wings of the second dancer.
+pub const WINGS_MESH: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0000_0000_0162);
+/// A wing: its size, and how far its middle is from where it is held.
+pub const WING: (Vec3, f32) = (Vec3::new(0.05, 3.2, 0.8), 1.9);
+
 pub fn away() -> Option<f32> {
     let v = std::env::var("AURORA_DEMO_COUPLE_DANCE").ok()?;
-    let metres = v.trim().parse().ok().filter(|m: &f32| m.is_finite()).unwrap_or(3.0);
+    let metres = v
+        .split(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|m: &f32| m.is_finite())
+        .unwrap_or(3.0);
     Some(metres.clamp(0.0, 5.0))
+}
+
+pub fn wings() -> bool {
+    std::env::var("AURORA_DEMO_COUPLE_DANCE").is_ok_and(|v| v.split(',').skip(1).any(|p| p.trim() == "wings"))
+}
+
+/// What the couple wears: the first one's two prims, the second one's mesh.
+fn winged() -> Vec<ObjectUpdate> {
+    let boxp = super::shape(super::LL_PCODE_PATH_LINE, super::LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let (size, out) = WING;
+    let worn = |id: u32, wearer: u32, place: (Vec3, Vec3), color: [f32; 4], mesh: bool| {
+        let sculpt = mesh.then_some(aurora_prim::params::SculptParams {
+            texture: WINGS_MESH,
+            sculpt_type: super::LL_SCULPT_TYPE_MESH,
+        });
+        let mut o = super::prim(
+            id,
+            place.0,
+            Quat::IDENTITY,
+            place.1,
+            aurora_prim::VolumeParams { sculpt, ..boxp },
+            super::te(color, 0, false, 0.0),
+            aurora_prim::ExtraParams {
+                sculpt,
+                ..Default::default()
+            },
+            "",
+        );
+        o.parent_id = BALL + 1 + wearer;
+        // (the pelvis, whose point is not turned)
+        o.state = 10u8.rotate_right(4);
+        o
+    };
+    let prim = |id: u32, side: f32| worn(id, 0, (Vec3::new(-0.2, side * out, 0.5), size), [0.9, 0.35, 0.6, 1.0], false);
+    vec![
+        prim(BALL + 3, 1.0),
+        prim(BALL + 4, -1.0),
+        worn(BALL + 5, 1, (Vec3::ZERO, Vec3::ONE), [0.2, 0.7, 0.75, 1.0], true),
+    ]
 }
 
 fn animation_id(k: u32) -> Uuid {
@@ -98,6 +152,9 @@ pub fn events(frame: u64, away: f32) -> Vec<NetEvent> {
         .collect();
     let mut objects = vec![ball];
     objects.extend(couple);
+    if wings() {
+        objects.extend(winged());
+    }
     events.insert(
         0,
         NetEvent::ObjectUpdates {

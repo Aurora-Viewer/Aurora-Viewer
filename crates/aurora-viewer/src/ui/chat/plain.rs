@@ -181,19 +181,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
                         mark,
                     );
                 } else {
-                    super::chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        color,
-                        emphasis,
-                        mark,
-                    );
+                    super::quote::message(ui, env, line, &visible, size, color, emphasis, mark);
                 }
             });
             // Aurora's cards under the links, as on the header strips

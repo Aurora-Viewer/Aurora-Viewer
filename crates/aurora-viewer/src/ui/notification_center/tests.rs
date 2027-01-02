@@ -141,7 +141,7 @@ fn a_burst_shows_three_and_counts_the_rest() {
     let mut c = CenterUi::default();
     let ids: Vec<u64> = (0..5).map(|i| info(&mut list, &format!("n{i}"))).collect();
     update(&list, &mut c, at(0.0), 30.0);
-    let (shown, behind) = visible(&c);
+    let (shown, behind) = visible(&c, false);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), ids[2..].to_vec());
     assert_eq!(behind, 2);
 }
@@ -315,7 +315,7 @@ fn a_script_menu_stays_out_until_answered() {
     );
     let others: Vec<u64> = (0..4).map(|i| info(&mut list, &format!("n{i}"))).collect();
     update(&list, &mut c, at(0.0), 30.0);
-    let (shown, behind) = visible(&c);
+    let (shown, behind) = visible(&c, false);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), vec![menu, others[2], others[3]]);
     assert_eq!(behind, 2);
     // long after the others folded in, the menu is still out
@@ -465,7 +465,7 @@ fn every_scripted_window_stays_out_until_answered() {
     assert_eq!(pinned(&c), windows);
     // the newest three shown, the fourth waits behind "+ N more", the
     // information after them too
-    let (shown, _) = visible(&c);
+    let (shown, _) = visible(&c, false);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), windows[1..].to_vec());
     // long after: still out
     update(&list, &mut c, at(SHOW_ANSWER * 5.0), 30.0);

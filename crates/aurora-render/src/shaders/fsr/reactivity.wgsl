@@ -218,6 +218,90 @@ fn composition_mask(p: vec2<i32>) -> f32 {
     return select(0.0, fsr.composition_on, x > 1.5);
 }
 
+// A difference from the SDK, which starts the count of every marked pixel
+// again at each frame. Blended leaves before a bright sky are marked whether
+// they move or not: with a tenth of their history left, each frame's sub-pixel
+// offset showed and a still scenery trembled (#4855). Where nothing moves, a
+// marked pixel keeps its count, and the mask goes to the accumulation as the
+// composition mask does: the history is held within this frame's colours and
+// the locks are dropped.
+//
+// The motion does not tell all that moves: a particle gives none, and a still
+// pane gives its own over what passes behind it. So a marked pixel remembers a
+// luma it showed (`MarkedStill::luma`), for as long as one like it is in the
+// 3 x 3 around it. The sub-pixel offset moves an edge by less than a pixel and
+// leaves it there; once it is gone, something else is shown, and the history
+// goes with it. One like it, and not only a darker and a brighter one: a grey
+// thing that passed before two tones left its grey between them. It goes on
+// `MARKED_DROPS` frames in a row: a pixel of the image reads the masks of the
+// pixels around it, which an edge passes a frame or two apart with the
+// sub-pixel offset, and each alone left it a part of what had gone.
+
+// The mask drops the history of a pixel that moves by this much of a 4K
+// image's pixels a frame, and less of it below.
+const MARKED_MOVES: f32 = 2.0;
+// How far from the nearest luma around it (tone mapped) the one remembered may
+// be: what the 8 bits it is kept in round, and a light that flickers.
+const MARKED_MARGIN: f32 = 0.04;
+// The same between the lumas around it, as a part of their range: on a grainy
+// texture the sub-pixel offset finds other lumas at each frame.
+const MARKED_GRAIN: f32 = 0.2;
+// The frames in a row that drop the history. Those left are remembered in the
+// luma's place, in 255ths: the lumas start above them (`marked_luma`).
+const MARKED_DROPS: f32 = 3.0;
+const MARKED_FIRST: f32 = (MARKED_DROPS - 1.0) / 255.0;
+
+struct MarkedStill {
+    // 1: the pixel shows something else than its history does
+    changed: f32,
+    // the luma to remember, 0 where the mask has nothing
+    luma: f32,
+};
+
+fn marked_still(p: vec2<i32>, uv: vec2<f32>, mv: vec2<f32>, marked: f32) -> MarkedStill {
+    let q = clamp_load(vec2<i32>((uv + mv) * render_size()), vec2<i32>(0), fsr.render_size);
+    let before = textureLoad(prev_accumulation_tex, q, 0).y;
+    let drops = round(before * 255.0);
+    let dropping = drops > 0.0 && drops < MARKED_DROPS;
+    let next = (drops - 1.0) / 255.0;
+    if (marked == 0.0) {
+        // what marked it has left
+        return MarkedStill(step(0.001, before), select(select(0.0, MARKED_FIRST, before > 0.0), next, dropping));
+    }
+    if (before == 0.0) {
+        // it comes, once it is on the pixel and no more beside it
+        let here = step(0.001, reactive_mask(p, 0, 0));
+        return MarkedStill(here, here * MARKED_FIRST);
+    }
+    let l0 = marked_luma(p, 0, 0);
+    if (dropping) {
+        return MarkedStill(1.0, select(l0, next, drops > 1.0));
+    }
+    // (written out: see thin_feature_confidence)
+    let l1 = marked_luma(p, -1, -1);
+    let l2 = marked_luma(p, 0, -1);
+    let l3 = marked_luma(p, 1, -1);
+    let l4 = marked_luma(p, -1, 0);
+    let l5 = marked_luma(p, 1, 0);
+    let l6 = marked_luma(p, -1, 1);
+    let l7 = marked_luma(p, 0, 1);
+    let l8 = marked_luma(p, 1, 1);
+    let lo = min(min(min(min(min(min(min(min(l0, l1), l2), l3), l4), l5), l6), l7), l8);
+    let hi = max(max(max(max(max(max(max(max(l0, l1), l2), l3), l4), l5), l6), l7), l8);
+    var near = min(min(abs(before - l0), abs(before - l1)), abs(before - l2));
+    near = min(near, min(min(abs(before - l3), abs(before - l4)), abs(before - l5)));
+    near = min(near, min(min(abs(before - l6), abs(before - l7)), abs(before - l8)));
+    let between = before > lo && before < hi;
+    let gone = near > max(MARKED_MARGIN, select(0.0, (hi - lo) * MARKED_GRAIN, between));
+    return MarkedStill(select(0.0, 1.0, gone), select(before, MARKED_FIRST, gone));
+}
+
+// tone mapped, and above the frames left to drop once in 8 bits
+fn marked_luma(p: vec2<i32>, x: i32, y: i32) -> f32 {
+    let l = thin_feature_luma(p, x, y);
+    return max(l / (1.0 + l), MARKED_DROPS / 255.0);
+}
+
 @fragment
 fn fs_prepare_reactivity(in: VsOut) -> ReactivityOut {
     let p = px_of(in);
@@ -225,8 +309,13 @@ fn fs_prepare_reactivity(in: VsOut) -> ReactivityOut {
     let mv = textureLoad(dilated_motion_tex, p, 0).xy;
     let depth = textureLoad(dilated_depth_tex, p, 0).x;
     let disocclusion = compute_disocclusions(uv, mv, view_space_depth(depth));
-    let shading_change = max(dilate_reactive_masks(p), compute_shading_change(uv));
-    let reactive = max(compute_motion_divergence(uv, mv, depth), composition_mask(p));
+    let marked = dilate_reactive_masks(p);
+    // (AURORA_FSR_STILL=0: all of a marked pixel's history goes, as in the SDK)
+    let moves = max(1.0 - fsr.keep_still, sat(get_4k_velocity(mv) / MARKED_MOVES));
+    let still = marked_still(p, uv, mv, marked);
+    let dropped = max(marked * moves, still.changed * fsr.keep_still);
+    let shading_change = max(dropped, compute_shading_change(uv));
+    let reactive = max(max(compute_motion_divergence(uv, mv, depth), composition_mask(p)), marked * (1.0 - moves));
     let accumulation = update_accumulation(p, uv, mv, disocclusion, shading_change);
     let lock = thin_feature_confidence(p);
     if (lock > 1.0 / 100.0) {
@@ -237,6 +326,6 @@ fn fs_prepare_reactivity(in: VsOut) -> ReactivityOut {
     }
     var o: ReactivityOut;
     o.masks = vec4<f32>(reactive, disocclusion, shading_change, accumulation.x);
-    o.accumulation = vec4<f32>(accumulation.y, 0.0, 0.0, 0.0);
+    o.accumulation = vec4<f32>(accumulation.y, still.luma, 0.0, 0.0);
     return o;
 }

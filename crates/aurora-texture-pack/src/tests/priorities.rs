@@ -101,7 +101,10 @@ fn the_writer_is_quick_when_it_is_waited_for() {
         look();
         until(&|| !pack.inner.missed.load(Relaxed))
     };
-    let mut known = 0;
+    assert!(pack.wait(LONG));
+    // (it may have begun to look for the other run already)
+    assert_eq!(seen.lock().unwrap()[0].1, 1, "the index is read");
+    let mut known = 1;
     // the priorities it had since the last time
     let mut next = |again: &dyn Fn()| {
         let new = || {
@@ -113,8 +116,6 @@ fn the_writer_is_quick_when_it_is_waited_for() {
         known += new.len();
         new
     };
-    assert!(pack.wait(LONG));
-    assert_eq!(next(&|| ()), [1], "the index is read");
     assert_eq!(next(&look), [0], "nobody waits");
     assert!(Texture::new(3, 1, &[100]).put(&pack.inner) && pack.flush(LONG));
     assert_eq!(next(&|| ()), [1], "somebody waits, in the middle of it");

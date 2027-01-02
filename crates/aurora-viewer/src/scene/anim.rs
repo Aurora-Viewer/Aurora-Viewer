@@ -4453,6 +4453,9 @@ mod tests {
             let mut controller = synchronized_controller();
             controller.look_over_animations = true;
             controller.look_glance = glance;
+            // a fixed seed: the eyes' random jitter and look away can take 0.23
+            // off their yaw, which leaves less than the 0.3 below
+            controller.procedural.rng = 1;
             // 50° to the left
             controller.look = Some(Vec3::new(50f32.to_radians().cos(), 50f32.to_radians().sin(), 0.0) * 2.0);
             let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];

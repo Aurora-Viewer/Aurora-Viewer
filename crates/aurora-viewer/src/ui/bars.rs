@@ -768,7 +768,7 @@ const INVISIBLE: &str = "eye-off";
 
 /// The shape of our own status dot, as the others' (`presence::Shape`):
 /// hollow invisible, a bar in do not disturb, a crescent away.
-fn status_shape(m: &crate::world::status::StatusModes) -> super::presence::Shape {
+pub(in crate::ui) fn status_shape(m: &crate::world::status::StatusModes) -> super::presence::Shape {
     use super::presence::Shape;
     if m.invisible {
         Shape::Ring
@@ -783,7 +783,7 @@ fn status_shape(m: &crate::world::status::StatusModes) -> super::presence::Shape
 
 /// The colour of our own status dot, as the others' (`presence::color`):
 /// away is the yellow crescent everywhere (#418).
-fn status_color(p: &Palette, m: &crate::world::status::StatusModes) -> Color32 {
+pub(in crate::ui) fn status_color(p: &Palette, m: &crate::world::status::StatusModes) -> Color32 {
     if m.invisible {
         p.muted
     } else if m.dnd {

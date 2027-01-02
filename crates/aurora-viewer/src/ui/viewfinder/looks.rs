@@ -16,6 +16,9 @@ const HEAD_ROOM: f32 = 88.0;
 const MAX_HEIGHT: f32 = 860.0;
 const TITLE_ROOM: f32 = 56.0;
 const BOTTOM_ROOM: f32 = 24.0 + TITLE_ROOM;
+/// The seconds the panel stays aside once a scripted object's window went: a
+/// menu's button often brings the next menu.
+const ASIDE: f64 = 1.5;
 
 impl Viewfinder {
     /// The panel, left of the dock: the looks editor.
@@ -37,9 +40,14 @@ impl Viewfinder {
         let default = Pos2::new(dock_left(screen, self.columns) - width, screen.top() + side_panel::TOP);
         // kept on the screen by its width and its title, whatever its height
         let grip = Vec2::new(width, TITLE_ROOM);
+        let aside = self.looks_steps_aside(ctx);
         let pos = match self.looks_drag {
             Some(dragged) => crate::ui::photo_reel::tray_place(None, screen, grip, dragged),
-            None => crate::ui::photo_reel::tray_place(s.viewfinder.filters_at, screen, grip, default),
+            None => {
+                let at = self.looks_from.or(s.viewfinder.filters_at);
+                let own = crate::ui::photo_reel::tray_place(at, screen, grip, default);
+                if aside { self.clear_of_notices(screen, own) } else { own }
+            }
         };
         // the editor reaches down to the screen's bottom at most
         let height = (screen.bottom() - pos.y - BOTTOM_ROOM).clamp(HEAD_ROOM * 4.0, MAX_HEIGHT);
@@ -85,8 +93,25 @@ impl Viewfinder {
             && let Some(dragged) = self.looks_drag.take()
         {
             let kept = crate::ui::photo_reel::tray_place(None, screen, grip, dragged);
+            self.looks_from = None;
             s.viewfinder.filters_at = Some(crate::ui::photo_reel::tray_fraction(kept, screen));
         }
+    }
+
+    /// Whether the panel leaves the scripted objects' windows their room this
+    /// frame. It changes only with no button pressed: a slider held would
+    /// take another value as the panel moves under the pointer (the frame of
+    /// the release still reads it).
+    fn looks_steps_aside(&mut self, ctx: &egui::Context) -> bool {
+        let (now, held) = ctx.input(|i| (i.time, i.pointer.any_down() || i.pointer.any_released()));
+        if !held {
+            self.looks_aside = if self.notices.is_some() {
+                Some(now)
+            } else {
+                self.looks_aside.filter(|since| now - since < ASIDE)
+            };
+        }
+        self.looks_aside.is_some()
     }
 
     /// The look pointed at in the catalogue, named over the photo while it
@@ -184,3 +209,7 @@ impl Viewfinder {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "looks_tests.rs"]
+mod tests;

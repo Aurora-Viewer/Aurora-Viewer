@@ -266,11 +266,14 @@ fn a_load_url_opens_only_with_go_to_page() {
     })]);
     url(&mut w);
     assert!(w.notifications.list.is_empty());
-    assert_eq!(w.take_omnifilter_urls(), ["https://example.invalid/"]);
+    // over the photo mode it waits, for its end
+    assert!(w.take_omnifilter_urls(true).is_empty());
+    assert_eq!(w.take_omnifilter_urls(false), ["https://example.invalid/"]);
+    assert!(w.take_omnifilter_urls(false).is_empty(), "opened once");
     let mut w = world(vec![rule(|r| r.set_source(Source::UrlRequest, true))]);
     url(&mut w);
     assert!(w.notifications.list.is_empty(), "taken, answered Cancel");
-    assert!(w.take_omnifilter_urls().is_empty());
+    assert!(w.take_omnifilter_urls(false).is_empty());
 }
 
 #[test]

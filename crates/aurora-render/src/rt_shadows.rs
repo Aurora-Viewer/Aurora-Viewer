@@ -2892,6 +2892,17 @@ fn build_room(levels: usize, triangles: u64, more: u64) -> bool {
     levels < BUILD_LEVELS && (triangles == 0 || triangles + more <= BUILD_TRIANGLES)
 }
 
+/// Whether the arena's buffers have other sizes than last frame's (`was`,
+/// which takes `now`). Other buffers alone change nothing: the arena copies
+/// its meshes to the same places when it grows (arena.rs) and when it gives
+/// memory back (arena/in_place/squeeze.rs, up to once a second on a card
+/// short of memory), and a bottom level, once built, reads them no more.
+/// Dropped at each of those, the levels of a whole region were built again
+/// over many frames, and the shadows of its larger faces faded out and back.
+fn arena_resized(was: &mut Option<[u64; 2]>, now: [u64; 2]) -> bool {
+    was.replace(now) != Some(now)
+}
+
 /// Takes back the bottom levels a frame chose (`new`: the key, its size,
 /// whether the still set holds it) and had no time to make, those after
 /// the `made` first: the still set's return to `queue` in their order (the
@@ -4658,9 +4669,9 @@ pub(crate) struct RtShadows {
     /// (rt_levels.rs).
     making: crate::rt_levels::Making,
     removed: crate::rt_retirement::Removed<wgpu::Blas>,
-    /// The arena buffers the bottom levels were built from: a new one
-    /// (the arena grew) builds them all again.
-    arena: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// The sizes of the arena's buffers, vertices then indices
+    /// ([`arena_resized`]).
+    arena: Option<[u64; 2]>,
     tlas: Option<wgpu::Tlas>,
     /// The still faces the top level is made of (`Faces::still`), and
     /// their set's number: it stands, with no build, until another comes.
@@ -6586,13 +6597,7 @@ impl RtShadows {
             timer.mark(encoder, "rt shadows posed", 1);
         }
         part(0);
-        let same_arena = self.arena.as_ref().is_some_and(|(v, i)| v == vertices && i == indices);
-        if !same_arena {
-            for (_, b) in self.bottoms.drain() {
-                self.removed.object(b.blas, b.made, self.built_at);
-            }
-            self.arena = Some((vertices.clone(), indices.clone()));
-        }
+        let resized = arena_resized(&mut self.arena, [vertices.size(), indices.size()]);
         let arena_vertices = vertices.size() / VERTEX_BYTES;
         let arena_indices = indices.size() / 2;
         let in_arena = |key: &Key| {
@@ -6605,9 +6610,10 @@ impl RtShadows {
             index_count: Some(key.index_count),
             flags: geometry_flags(key.opaque),
         };
-        // a new still set (or a new arena): the bottom levels it holds,
-        // and the geometries it has none for yet
-        let fresh = new_set || !same_arena || self.tlas.is_none();
+        // a new still set (or a larger arena, which may hold faces the last
+        // one had no room for): the bottom levels it holds, and the
+        // geometries it has none for yet
+        let fresh = new_set || resized || self.tlas.is_none();
         if fresh {
             for b in self.bottoms.values_mut() {
                 b.held = false;
@@ -10129,6 +10135,18 @@ fn row_major(m: &[[f32; 4]; 4]) -> [f32; 12] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The arena goes from one set of its buffers to the other, of the same
+    /// sizes, each time it gives memory back: nothing is chosen again.
+    #[test]
+    fn rt_shadows_only_a_resized_arena_queues_its_faces_again() {
+        let mut arena = None;
+        assert!(arena_resized(&mut arena, [96, 32]), "the first frame");
+        assert!(!arena_resized(&mut arena, [96, 32]), "other buffers, the same sizes");
+        assert!(arena_resized(&mut arena, [192, 32]), "more vertices");
+        assert!(arena_resized(&mut arena, [192, 64]), "more indices");
+        assert!(!arena_resized(&mut arena, [192, 64]));
+    }
 
     /// Where rt_history.wgsl `prev_pixel` puts a world point on last frame's
     /// screen, in pixels, through `projection`.

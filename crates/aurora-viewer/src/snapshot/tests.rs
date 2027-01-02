@@ -257,6 +257,98 @@ fn typed_sizes_keep_the_proportions_when_asked() {
 }
 
 #[test]
+fn a_typed_size_flips_to_a_portrait_and_back() {
+    let win = (1600, 900);
+    let typed = |aspect, custom| Settings {
+        aspect,
+        custom,
+        resolution: Resolution::Custom,
+        ..Default::default()
+    };
+    // 16:9 and 9:16 take each other's place, and the next value typed
+    // follows the one now chosen
+    let mut s = typed(Aspect::R16x9, [3840, 2160]);
+    s.flip_custom(win);
+    assert_eq!((s.custom, s.aspect), ([2160, 3840], Aspect::R9x16));
+    assert_eq!(s.size(win), (2160, 3840));
+    s.set_custom(Some(1080), None, win);
+    assert_eq!(s.custom, [1080, 1920]);
+    s.flip_custom(win);
+    assert_eq!((s.custom, s.aspect), ([1920, 1080], Aspect::R16x9));
+    // an aspect with no opposite in the list is kept turned, also through
+    // the first digits of a value, which make both sides the smallest
+    for (aspect, size, turned) in [
+        (Aspect::R3x2, [3000, 2000], [2400, 3600]),
+        (Aspect::R4x3, [4000, 3000], [2400, 3200]),
+        (Aspect::R4x5, [2000, 2500], [2400, 1920]),
+        (Aspect::Window, [3200, 1800], [1800, 3200]),
+    ] {
+        let mut s = typed(aspect, size);
+        s.flip_custom(win);
+        assert_eq!((s.custom, s.aspect), ([size[1], size[0]], aspect));
+        for width in [2, 24, turned[0]] {
+            s.set_custom(Some(width), None, win);
+        }
+        assert_eq!(s.custom, turned, "{aspect:?}");
+        // and comes back as it was
+        s.flip_custom(win);
+        assert_eq!(s.custom, [turned[1], turned[0]], "{aspect:?}");
+        s.set_custom(Some(size[0]), None, win);
+        assert_eq!(s.custom, size, "{aspect:?}");
+    }
+    // an aspect chosen afterwards is taken as it is written
+    let mut s = typed(Aspect::R3x2, [3000, 2000]);
+    s.flip_custom(win);
+    s.set_aspect(Aspect::R4x3, win);
+    assert_eq!(s.custom, [3000, 2250]);
+}
+
+#[test]
+fn a_size_typed_freely_flips_without_its_aspect() {
+    let win = (1600, 900);
+    let mut s = Settings {
+        aspect: Aspect::R16x9,
+        resolution: Resolution::Custom,
+        custom: [1000, 3000],
+        keep_ratio: false,
+        ..Default::default()
+    };
+    s.flip_custom(win);
+    assert_eq!((s.custom, s.aspect), ([3000, 1000], Aspect::R16x9));
+    s.flip_custom(win);
+    assert_eq!((s.custom, s.aspect), ([1000, 3000], Aspect::R16x9));
+    // locked after the flip, the photo stays a portrait
+    s.set_keep_ratio(true, win);
+    s.set_custom(Some(1080), None, win);
+    assert_eq!(s.custom, [1080, 1920]);
+    // (typed down to the smallest square and unlocked meanwhile: the same)
+    s.aspect = Aspect::R3x2;
+    s.custom = [3000, 2000];
+    s.flip_custom(win);
+    s.set_custom(Some(2), None, win);
+    s.set_custom(None, Some(2), win);
+    assert_eq!(s.custom, [32, 32]);
+    for keep in [false, true] {
+        s.set_keep_ratio(keep, win);
+    }
+    s.set_custom(Some(2000), None, win);
+    assert_eq!(s.custom, [2000, 3000]);
+    // typed back to a landscape meanwhile, it is one
+    s.set_keep_ratio(false, win);
+    s.set_custom(Some(4000), None, win);
+    s.set_keep_ratio(true, win);
+    s.set_custom(Some(1920), None, win);
+    assert_eq!(s.custom, [1920, 1280]);
+    // the largest sizes hold both ways
+    for size in [[15_360, 8_640], [8_640, 15_360]] {
+        s.custom = size;
+        s.flip_custom(win);
+        assert_eq!(s.custom, [size[1], size[0]]);
+        assert_eq!(s.size(win), (size[1], size[0]));
+    }
+}
+
+#[test]
 fn the_interface_needs_the_windows_proportions() {
     let win = (1920, 1080);
     let mut s = Settings::default();
