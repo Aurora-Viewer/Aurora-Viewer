@@ -58,8 +58,10 @@ struct ParticleImage {
 }
 
 /// The slot a particle samples and the `particle_flags` it adds: its picture,
-/// or the soft dot of a particle that has none to show
-/// (LLViewerFetchedTexture::sDefaultParticleImagep).
+/// or the soft dot of a particle that has none to show. Port of the image
+/// choice of LLViewerObject::unpackParticleSource (Second Life viewer,
+/// indra/newview/llviewerobject.cpp, originally LGPL 2.1): a null id alone
+/// takes the default image, "Blank" is a picture like another.
 fn picture(slot: Option<u32>) -> (u32, u32) {
     match slot {
         Some(slot) => (slot, 0),

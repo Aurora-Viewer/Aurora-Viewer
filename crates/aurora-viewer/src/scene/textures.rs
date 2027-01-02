@@ -9303,10 +9303,10 @@ mod tests {
         assert_eq!(textures.drawn_slot(&Uuid::from_u128(1)), None);
     }
 
-    /// LLViewerObject::unpackParticleSource: only a particle with no picture
-    /// is the soft dot. "Blank" is a white picture, so a ribbon of it (a
-    /// car's skid marks) is one line, not a dot per link; an invisible one
-    /// shows nothing.
+    /// Only a particle with no picture is the soft dot (`picture` in
+    /// particles.rs says whose rule it is). "Blank" is a white picture, so a
+    /// ribbon of it (a car's skid marks) is one line, not a dot per link; an
+    /// invisible one shows nothing.
     #[test]
     fn a_blank_particle_is_plain_white_and_only_one_without_picture_is_a_dot() {
         use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, IMG_DEFAULT, TRANSPARENT_TEXTURE};
