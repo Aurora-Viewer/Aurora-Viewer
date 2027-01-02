@@ -7658,9 +7658,39 @@ impl World {
     pub fn record_notification_history(&mut self) {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
+        self.file_departures();
+    }
+
+    fn file_departures(&mut self) {
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
         }
+    }
+
+    /// A song of the radio starts, shown as a notification: in "To do"
+    /// (`Notifications::play_song`), and no longer in the history if it is
+    /// the last one there, the music stopped and started again.
+    pub fn play_song(&mut self, song: &str) {
+        self.file_song_before(song);
+        self.notifications.play_song(aurora_i18n::tr!("app-stream-title-toast"), song);
+    }
+
+    /// The song of the last silence (`Notifications::pause_song`) is heard
+    /// again: back in "To do" without being announced twice. Nothing happens
+    /// when none was put away.
+    pub fn resume_song(&mut self) {
+        if let Some(song) = self.notifications.take_paused_song() {
+            self.file_song_before(&song);
+            self.notifications.resume_song(aurora_i18n::tr!("app-stream-title-toast"), song);
+        }
+    }
+
+    /// The song before `song` is filed first: it says whether `song` is new
+    /// in the history.
+    fn file_song_before(&mut self, song: &str) {
+        self.notifications.end_song();
+        self.file_departures();
+        self.notification_history.song_again(song);
     }
 
     /// The message entries whose conversation has been read leave the bell.

@@ -1,15 +1,18 @@
-//! AURORA_DEMO_STREAM_TITLE=[window|history|text][,stop]: the parcel's
+//! AURORA_DEMO_STREAM_TITLE=[window|history|text|notice][,stop]: the parcel's
 //! radio changes title every few seconds (one title too long for the
 //! window, which scrolls), with four titles already in the history, and the
 //! stream title window opens: alone, with its history, or as its text
-//! alone laid over the world. `stop` ends the stream after the last title
-//! ("No stream playing", the history kept).
+//! alone laid over the world. `notice` opens no window: each title is a
+//! notification instead, as with Preferences › Sound › Music title on
+//! "Notification". `stop` ends the stream after the last title ("No stream
+//! playing", the history kept).
 
 /// What the scenario shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scenario {
     pub history: bool,
     pub text_only: bool,
+    pub notice: bool,
     pub stop: bool,
 }
 
@@ -20,6 +23,7 @@ pub fn scenario() -> Option<Scenario> {
     Some(Scenario {
         history: has("history"),
         text_only: has("text"),
+        notice: has("notice"),
         stop: has("stop"),
     })
 }
@@ -67,6 +71,7 @@ mod tests {
         let s = Scenario {
             history: false,
             text_only: false,
+            notice: false,
             stop: true,
         };
         assert_eq!(title(0, s), TITLES[0]);

@@ -8590,12 +8590,7 @@ impl App {
                 crate::world::notice_topics::Topic::Media,
             ),
             crate::settings::StreamTitleShow::Toast => {
-                self.world.notifications.push(
-                    crate::world::notifications::Kind::Info,
-                    aurora_i18n::tr!("app-stream-title-toast"),
-                    title.to_owned(),
-                    crate::world::notifications::Data::None,
-                );
+                self.world.play_song(title);
             }
         }
         // FSCommon::send_message_to_script_channel: a whisper, past RLVa
@@ -9025,6 +9020,10 @@ impl App {
             self.tell_music_error();
             return;
         };
+        // the title is the song of "To do" (the demo's scenario plays its
+        // own, `demo::stream_title`)
+        let demo_titles = self.demo && crate::demo::stream_title::scenario().is_some();
+        let as_song = !demo_titles && self.settings.audio.stream_title == crate::settings::StreamTitleShow::Toast;
         // Disable before submitting a station; enable only after the authorized
         // URL replaced (or cleared) the controller's previous URL. Enabling the
         // channel can otherwise reconnect that previous station before filtering.
@@ -9045,6 +9044,12 @@ impl App {
                 log::info!("parcel music: {url}");
                 engine.play_stream(&url);
                 self.stream_url = url;
+                if as_song {
+                    // the last station's song is over, and this one may
+                    // play the same: its title is told again
+                    self.world.notifications.end_song();
+                    self.stream_title_said = None;
+                }
             }
             Some(parcel_music::StreamChange::Stop) => {
                 engine.stop_stream();
@@ -9093,25 +9098,38 @@ impl App {
             Some(&status),
         );
         self.tell_music_error();
+        let silent = parcel_music::song_over(&status);
         // StreamTitleDisplay: metadata follows the actual connection, never the
         // radio toggle. Leave the offline title scenario's metadata in place.
         let title = match status {
             aurora_audio::StreamStatus::Playing { title, .. } if !self.stream_url.is_empty() => title,
             _ => None,
         };
-        if !(self.demo && crate::demo::stream_title::scenario().is_some()) {
+        if !demo_titles {
             let now = if self.stream_url.is_empty() {
                 ""
             } else {
                 title.as_deref().unwrap_or("")
             };
             self.stream_titles.update(now, self.settings.audio.stream_title_history as usize);
-        }
-        if self.stream_url.is_empty() {
-            self.stream_title_said = None;
-        } else if let Some(title) = title.filter(|t| self.stream_title_said.as_ref() != Some(t)) {
-            self.stream_title_said = Some(title.clone());
-            self.tell_stream_title(&title);
+            if self.stream_url.is_empty() {
+                self.stream_title_said = None;
+            } else if let Some(title) = title {
+                if self.stream_title_said.as_ref() != Some(&title) {
+                    self.stream_title_said = Some(title.clone());
+                    self.tell_stream_title(&title);
+                } else if as_song {
+                    self.world.resume_song();
+                }
+            } else if silent {
+                // the station failed, or gives no title: "To do" names no
+                // song until one is heard again
+                self.world.notifications.pause_song();
+            }
+            // the music stopped, or its title shows elsewhere now
+            if !as_song || self.stream_url.is_empty() {
+                self.world.notifications.end_song();
+            }
         }
         self.sync_minimized_mute();
     }
@@ -18284,7 +18302,14 @@ impl App {
         {
             let title = crate::demo::stream_title::title(self.frame_count, scenario);
             self.stream_titles.update(title, self.settings.audio.stream_title_history as usize);
-            if self.frame_count == crate::demo::stream_title::OPEN {
+            if scenario.notice {
+                if title.is_empty() {
+                    self.world.notifications.end_song();
+                } else if self.stream_title_said.as_deref() != Some(title) {
+                    self.stream_title_said = Some(title.to_owned());
+                    self.world.play_song(title);
+                }
+            } else if self.frame_count == crate::demo::stream_title::OPEN {
                 self.settings.audio.stream_title_text_only = scenario.text_only;
                 ui::widgets::open_floater(&self.egui_ctx, ui::stream_title::WINDOW, &mut self.panels.stream_title);
                 if scenario.history {

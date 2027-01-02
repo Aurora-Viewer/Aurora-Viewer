@@ -210,12 +210,19 @@ impl DecodeStream {
                 _ => {}
             }
         }
-        match (artist, title) {
-            (Some(a), Some(t)) => Some(format!("{a} - {t}")),
-            (None, Some(t)) => Some(t),
-            _ => None,
-        }
+        song_name(artist.as_deref(), title.as_deref())
     }
+}
+
+/// "Artist - Title", or the title alone. An empty tag (a station between two
+/// songs) is no tag, like an empty ICY `StreamTitle`: no title, no song.
+fn song_name(artist: Option<&str>, title: Option<&str>) -> Option<String> {
+    let said = |tag: Option<&str>| tag.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    let title = said(title)?;
+    Some(match said(artist) {
+        Some(artist) => format!("{artist} - {title}"),
+        None => title,
+    })
 }
 
 fn make_decoder(format: &dyn FormatReader, layout: Layout) -> Result<(Box<dyn AudioDecoder>, u32), AudioError> {
@@ -505,6 +512,21 @@ impl SoundClip {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A blank title would stay as a song without a name in "To do" and in
+    /// the history (#7765).
+    #[test]
+    fn an_empty_tag_names_no_song() {
+        assert_eq!(
+            song_name(Some("Low Tide"), Some("Lanterns")).as_deref(),
+            Some("Low Tide - Lanterns")
+        );
+        assert_eq!(song_name(None, Some("Lanterns")).as_deref(), Some("Lanterns"));
+        assert_eq!(song_name(Some(""), Some("Lanterns")).as_deref(), Some("Lanterns"));
+        assert_eq!(song_name(None, Some("")), None);
+        assert_eq!(song_name(Some("Low Tide"), Some(" ")), None);
+        assert_eq!(song_name(Some("Low Tide"), None), None);
+    }
 
     /// 16-bit PCM WAV file, generated in memory.
     pub(crate) fn wav_bytes(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {

@@ -242,7 +242,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   reset, animation controls, and a built-in AO with swimming and water walking
   ([how to use them](AVATAR.md)).
 - **Music and media**: parcel music, and media on prims through Aurora's media
-  plugins pack, downloaded once you agree.
+  plugins pack, downloaded once you agree. The song playing can be told in
+  nearby chat or as a notification: it waits in To do while it plays, then goes
+  to History, and never adds to the bell's number.
 - **Your history comes with you**: conversations are kept per account and grid
   in the Legacy Viewer's text format, and imported from it and from the other
   approved viewers that write it.
