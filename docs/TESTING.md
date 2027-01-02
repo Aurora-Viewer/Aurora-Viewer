@@ -22158,16 +22158,22 @@ What the inventory must show with these scenarios:
   fade at the draw distance, or too small on screen to cast from 8 m
   further. A caster whose faces changed where it stands (a level of detail)
   is drawn with what moves for half a second, while it fades in.
-  - A layer is drawn whole again when the eye has gone 5 to 7 m from where
-    it was made (one cascade a frame), when the cascade's size, the shadow
-    distance or the pixel scale leave what it was made for, when more than
-    half of it is to draw again, and every four seconds as it stands. Each
-    layer keeps the direction of the light it was made along, and is drawn
-    whole again as the sun turns away from it, one layer a frame at most
-    and the finest the most often: at 0.0003 to 0.00045 radian, and all
-    that are left at 0.0005 (under a four-hour day, a layer every third of
-    a second or so). All three are when the atlas is made again or the
-    changes were too many to follow.
+  - A layer is made again when the eye has gone 5 to 7 m from where it was
+    made (one layer at a time), when the cascade's size, the shadow
+    distance or the pixel scale leave what it was made for, and when more
+    than half of it is to draw again. Each layer keeps the direction of the
+    light it was made along, and is made again as the sun turns away from
+    it, one layer at a time and the finest the most often: at 0.0003 to
+    0.00045 radian, and all that are left at 0.0005 (under a four-hour day,
+    a layer every third of a second or so). All three are when the atlas is
+    made again or the changes were too many to follow.
+  - A layer holds every still caster of its square, some three times what
+    a frame without layers draws of its cascade, so it is not made in one
+    frame: a band of a quarter of its rows a frame, over four frames. The
+    rows not drawn yet hold nothing, and the still casters that touch them
+    are drawn by the rules of a frame without layers meanwhile: the
+    cascade is whole at every frame. Every four seconds a layer is drawn
+    again as it stands, a band a frame too, and one layer at a time.
   - A masked or blended caster whose texture was written (finer levels
     that arrived, a texture made smaller to free memory) is a caster that
     changed: its shadow goes through that texture's alpha.
@@ -22203,15 +22209,17 @@ What the inventory must show with these scenarios:
     cascades and never tries. For a measurement, `1` keeps them without
     trials.
   - `0` draws every cascade whole at each frame, as before. `check` keeps
-    them, without trials, and logs `kept sun: kept=K rested=R wholes=W parts=P changes=N
+    them, without trials, and logs `kept sun: kept=K rested=R made=M parts=P changes=N
     unsettled=U checked=C off=O` once a second: the frames that kept and
-    those drawn as before, the layers drawn whole and the parts drawn
-    again, the still casters told changed, those drawn with what moves for
-    now, and since the start the layers compared and those where a texel
-    was far off. The comparison is of a layer drawn whole again for its age
-    (every quarter of a second with `check`, one cascade after the other)
-    with what it held, texel by texel, outside the parts that frame was to
-    draw again anyway: `kept sun check: cascade k: D texels differ, A of
+    those drawn as before, the layers made again and the parts drawn again
+    (a layer's bands among them), the still casters told changed, those
+    drawn with what moves for now, and since the start the layers compared
+    and those where a texel was far off. The comparison is of a layer drawn
+    whole again for its age, in one frame here (every quarter of a second
+    with `check`, one cascade after the other, none while a layer is being
+    made), with what it held, texel by texel, outside the parts that frame
+    was to draw again anyway: what the bands made is what one frame draws.
+    It logs `kept sun check: cascade k: D texels differ, A of
     them far off (N nearer, F farther, by X at most) of M covered`. D is 0
     while the camera stands. As it goes, the tile has slid over the layer
     since, and the rounding of its matrix differs: some thousands of texels

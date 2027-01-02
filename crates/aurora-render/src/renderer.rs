@@ -16282,6 +16282,7 @@ impl Backend {
                 key: u64::from(self.shadow_path) | (u64::from(crate::shadow_cull::blend_casts()) << 32) | (u64::from(shadow_texels) << 33),
                 changes,
                 now,
+                check: crate::held_cascades::logged(),
             }),
             None => {
                 held.sun.forget();
@@ -21124,6 +21125,9 @@ impl Backend {
                     frame.kept_rule[k] = map.rule;
                     for (rect, part) in frame.kept_rects[k].iter_mut().zip(map.again.parts(self.shadow_size)) {
                         *rect = part.clip(self.shadow_size);
+                    }
+                    for (rect, hole) in frame.kept_holes[k].iter_mut().zip(&map.holes) {
+                        *rect = hole.clip(self.shadow_size);
                     }
                 }
                 frame.unsettled[..plan.unsettled.len()].copy_from_slice(&plan.unsettled);
