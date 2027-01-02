@@ -30,6 +30,7 @@ struct Fixture {
     movement_prefs: crate::movement::Preferences,
     quick: Option<quick::Quick>,
     manager_open: bool,
+    busy: bool,
 }
 
 impl Fixture {
@@ -56,6 +57,7 @@ impl Fixture {
             movement_prefs: Default::default(),
             quick: None,
             manager_open: true,
+            busy: false,
         };
         // (the slots open on a click; most tests work in Standing's)
         fixture.state.open_slots[0] = Some(State::Standing);
@@ -87,7 +89,7 @@ impl Fixture {
                     &mut self.account,
                     &mut self.movement_prefs,
                     &mut self.manager_open,
-                    false,
+                    self.busy,
                 ));
             }
             actions.extend(mini::show(
@@ -99,7 +101,7 @@ impl Fixture {
                 &mut self.account,
                 &mut self.movement_prefs,
                 &mut self.manager_open,
-                false,
+                self.busy,
             ));
             actions.extend(show(
                 ui.ctx(),
@@ -1209,6 +1211,68 @@ fn the_mini_strip_closes_from_its_menu() {
     f.settle();
     let name = f.catalog.selected(f.account.selected).expect("set").name.to_uppercase();
     click_with(&mut f, &name, egui::PointerButton::Secondary, Default::default());
+    f.click(aurora_i18n::tr!("ao-mini-close"));
+    assert!(!f.account.mini_open);
+}
+
+#[test]
+fn the_mini_strip_closes_from_a_right_click_on_the_grip_or_buttons() {
+    let right_click_icon = |f: &mut Fixture, icon: &str| {
+        fn position(shape: &egui::Shape, texture: egui::TextureId) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Mesh(m) if m.texture_id == texture => Some(m.calc_bounds().center()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| position(s, texture)),
+                _ => None,
+            }
+        }
+        let texture = super::super::icons::global(icon).expect(icon).id();
+        let shapes = f.draw(Vec::new()).1;
+        let pos = shapes.iter().find_map(|s| position(&s.shape, texture)).expect(icon);
+        for pressed in [true, false] {
+            f.draw(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+    };
+    let mut f = Fixture::new();
+    f.account.mini_open = true;
+    f.manager_open = false;
+    f.settle();
+    right_click_icon(&mut f, "grip-vertical");
+    f.click(aurora_i18n::tr!("ao-mini-close"));
+    assert!(!f.account.mini_open);
+
+    f.account.mini_open = true;
+    f.settle();
+    right_click_icon(&mut f, "settings-filled");
+    f.click(aurora_i18n::tr!("ao-mini-close"));
+    assert!(!f.account.mini_open);
+}
+
+#[test]
+fn the_mini_strip_dropdown_still_closes_with_no_sets_or_while_busy() {
+    let mut f = Fixture::new();
+    f.catalog.sets.clear();
+    f.account.mini_open = true;
+    f.manager_open = false;
+    f.settle();
+    f.click(aurora_i18n::tr!("ao-mini-default"));
+    f.click(aurora_i18n::tr!("ao-mini-close"));
+    assert!(!f.account.mini_open);
+
+    let mut f = Fixture::new();
+    f.account.mini_open = true;
+    f.manager_open = false;
+    f.busy = true;
+    f.settle();
+    let name = f.catalog.selected(f.account.selected).expect("set").name.to_uppercase();
+    f.click(&name);
     f.click(aurora_i18n::tr!("ao-mini-close"));
     assert!(!f.account.mini_open);
 }
