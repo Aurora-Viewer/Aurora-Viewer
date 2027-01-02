@@ -203,11 +203,14 @@ pub(super) fn submit_named(st: &mut InventoryUi, actions: &mut Vec<InvAction>, p
 
 /// The "+" menu: what it creates goes in `id`. `in_all`: its new folder is
 /// shown on the All tab, search cleared (`InventoryUi::show_created`).
+/// `top`: the root, offered for a folder too while `id` is a selected row's
+/// (`InventoryUi::top_folder_target`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn new_menu(
     ui: &mut egui::Ui,
     p: &Palette,
     id: Uuid,
+    top: Option<Uuid>,
     enabled: bool,
     in_all: bool,
     st: &mut InventoryUi,
@@ -216,6 +219,11 @@ pub(super) fn new_menu(
 ) {
     if menu::item_if(ui, p, "folder-filled", aurora_i18n::tr!("common-new-folder"), enabled) {
         new_folder(st, actions, id, in_all);
+    }
+    if let Some(root) = top
+        && menu::item(ui, p, "folder-filled", aurora_i18n::tr!("inventory-new-folder-top"))
+    {
+        new_folder(st, actions, root, in_all);
     }
     for (kind, icon, name) in [
         (NewItem::Script, "code", aurora_i18n::tr!("common-new-script")),

@@ -1196,6 +1196,8 @@ pub struct InventoryUi {
     /// Last actual scroll offset and viewport height of this window's list.
     list_viewport: Option<(f32, f32)>,
     list_focus_frame: Option<u64>,
+    /// This frame's Esc came to the focused list (`clipboard::leave_on_esc`).
+    list_escape: bool,
     /// Which row order the list drew last, for the work done outside it.
     shown_order: keyboard::ShownOrder,
     /// The list's focus target that opened this document window, so closing
@@ -2022,6 +2024,12 @@ impl InventoryUi {
         if self.single_folder.is_some() || self.tab == 0 && layout.is_some_and(|layout| layout != aurora::Layout::Compact) {
             return (self.browse, false);
         }
+        // the only selected row Ctrl-clicked away leaves `selected` set:
+        // nothing is selected, so the root
+        if self.selection.is_empty() {
+            return (root, true);
+        }
+
         let parent = self.selected.and_then(|id| {
             if inv.folders.contains_key(&id) {
                 Some(id)
@@ -2030,6 +2038,21 @@ impl InventoryUi {
             }
         });
         (parent.unwrap_or(root), true)
+    }
+
+    /// The root, when the "+" menu offers it beside New Folder's `target`
+    /// (`new_folder_target`): in the tree, with a row selected. A list
+    /// that fills its window leaves no empty space to click the selection
+    /// away (`clipboard::blank_click`), and the tree has no row for the
+    /// root as Firestorm's My Inventory (#5827). A folder window's `root` is its
+    /// folder, not My inventory: no entry there.
+    fn top_folder_target(&self, inv: &Inventory, root: Uuid, target: (Uuid, bool)) -> Option<Uuid> {
+        let (to, in_all) = target;
+        if root != inv.root || !in_all || to == root || self.pending.is_some() || !rules::destination(inv, root) {
+            return None;
+        }
+
+        Some(root)
     }
 
     /// Whether `change`'s first new folder is a New Folder's (`new_folders`),
@@ -3224,11 +3247,13 @@ fn status(
     };
     ui.horizontal(|ui| {
         let (to, in_all) = st.new_folder_target(inv, root, None);
+        let top = st.top_folder_target(inv, root, (to, in_all));
         super::widgets::icon_menu(ui, p, "plus", aurora_i18n::tr!("common-new-folder"), |ui| {
             context::new_menu(
                 ui,
                 p,
                 to,
+                top,
                 st.pending.is_none() && rules::destination(inv, to),
                 in_all,
                 st,

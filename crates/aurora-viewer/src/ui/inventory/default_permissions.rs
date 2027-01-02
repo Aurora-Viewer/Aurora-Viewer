@@ -168,6 +168,7 @@ mod tests {
                     ui,
                     &theme.palette(),
                     uuid::Uuid::nil(),
+                    None,
                     false,
                     false,
                     &mut st,
