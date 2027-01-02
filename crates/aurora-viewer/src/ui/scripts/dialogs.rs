@@ -431,6 +431,15 @@ impl Preferences {
                         ui.add(egui::Label::new(self.preview.custom(preview, p, egui::FontId::monospace(settings.font_size.clamp(8.0,32.0)), settings, "", false, false, false)));
                     });
                     crate::ui::widgets::divider(ui, p);
+                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.minimap, aurora_i18n::tr!("script-preferences-minimap"));
+                    ui.add_enabled_ui(settings.minimap, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(aurora_i18n::tr!("script-preferences-minimap-width"));
+                            ui.add(egui::DragValue::new(&mut settings.minimap_width).range(40..=100));
+                            ui.label(aurora_i18n::tr!("script-preferences-minimap-opacity"));
+                            ui.add(egui::DragValue::new(&mut settings.minimap_opacity).range(10..=100).suffix(" %"));
+                        });
+                    });
                     crate::ui::widgets::switch_labeled(ui, p, &mut settings.word_wrap, aurora_i18n::tr!("script-preferences-word-wrap"));
                     crate::ui::widgets::switch_labeled(ui, p, &mut settings.search_prefer_left, aurora_i18n::tr!("script-preferences-search-left"));
                     crate::ui::widgets::switch_labeled(ui, p, &mut settings.search_inline, aurora_i18n::tr!("script-preferences-search-inline"));
