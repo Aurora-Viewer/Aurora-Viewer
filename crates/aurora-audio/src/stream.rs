@@ -405,6 +405,8 @@ fn play_once(url: &str, stop: &Arc<AtomicBool>, status: &StatusHandle, cmd_tx: &
             chunk.rate
         };
         let pcm: &[f32] = if rate == ENGINE_SAMPLE_RATE {
+            // A later segment at the old rate must start with fresh history.
+            resampler = None;
             &stereo
         } else {
             if resampler.as_ref().is_none_or(|(r, _)| *r != rate) {
