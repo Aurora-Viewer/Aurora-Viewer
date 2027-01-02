@@ -69,6 +69,8 @@ const COUNT_KEPT: u32 = 68u;
 const KEPT_RECTS: u32 = 8u;
 // Casters drawn as what moves for having just changed (CullFrame.unsettled).
 const UNSETTLED: u32 = 64u;
+// Still casters that keep changing where they stand (CullFrame.restless).
+const RESTLESS: u32 = 64u;
 // argument regions after the bins: occlusion phase 1 and phase 2 prepass
 // lists of each main bin (own counts)
 const REGION_PRE1: u32 = 35u;
@@ -254,7 +256,8 @@ struct CullFrame {
     shadow_reach: vec4<f32>,
     // the projectors' kept shadow maps (held_projectors.rs), a bit per map:
     // x those that take only what stands still this frame, y those that take
-    // only the rest; z: 1 while the maps can be kept
+    // only the rest; z: 1 while the maps can be kept; w: how many of
+    // `restless` count
     held: vec4<u32>,
     // the sun's kept cascades (held_cascades.rs): x a bit per cascade whose
     // layer holds its still casters this frame, y how many of `unsettled`
@@ -275,6 +278,10 @@ struct CullFrame {
     // the spheres (`CullObject.sphere`) of the still casters that changed a
     // moment ago: no layer holds them yet
     unsettled: array<vec4<f32>, 64>,
+    // the spheres of the still casters that keep changing where they stand
+    // (held_projectors.rs `Restless`): binned with what moves in a
+    // projector's map
+    restless: array<vec4<f32>, 64>,
 }
 
 struct OcclParams {
@@ -766,6 +773,17 @@ fn stands_still(o: CullObject, bits: u32, n: u32) -> bool {
         && o.avatar >= n && o.anchor == 0u && (bits & FACE_ANIMATED) == 0u;
 }
 
+// Whether a projector's map takes `o` with what moves although it stands
+// still: it keeps changing where it stands (gpu_cull.rs `face_bins`).
+fn restless(o: CullObject) -> bool {
+    for (var j = 0u; j < min(frame.held.w, RESTLESS); j++) {
+        if (all(frame.restless[j] == o.sphere)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Whether a caster is of those the sun's kept layers hold from frame to
 // frame (gpu_cull.rs `kept_kind`, kept line for line): one that stands still,
 // has come in, casts, and did not change a moment ago.
@@ -927,7 +945,7 @@ fn face_mask(i: u32) -> u32 {
     let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
     let sized = large || captured || probe_caster;
     // (not in a kept projector map, which outlives the camera's place)
-    let still = frame.held.z != 0u && stands_still(o, f.bits, n);
+    let still = frame.held.z != 0u && stands_still(o, f.bits, n) && !restless(o);
     if (!sized && !(still && shadow_reach) && layers == 0u) {
         return 0u;
     }

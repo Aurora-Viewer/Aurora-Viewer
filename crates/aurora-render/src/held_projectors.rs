@@ -117,6 +117,72 @@ pub(crate) struct Beam {
     pub terrain: u64,
 }
 
+/// The still casters whose faces or records keep changing where they stand
+/// (a texture a script slides, a transparency that pulses): told to the
+/// culling, which bins them with what moves (`CullFrame::restless`). A map
+/// is then kept without them, and their next change draws no map again.
+/// Without this, one such caster in a beam left its map never kept.
+#[derive(Debug, Default)]
+pub(crate) struct Restless {
+    /// Each with its last change.
+    list: Vec<([f32; 4], Instant)>,
+    touching: Vec<[f32; 4]>,
+}
+
+impl Restless {
+    /// Takes the frame's changes. [`Self::touching`] is then the places
+    /// whose maps are to draw again: a caster that came, went or moved; one
+    /// that starts to change, which the kept maps still hold as it was; and
+    /// one that has not changed for [`SETTLE`], which they hold again from
+    /// now on. A caster that changes again within `SETTLE` is not one: no
+    /// map holds it. Beyond `gpu_cull::RESTLESS` such casters, the others
+    /// draw their maps again at each change, as all did.
+    pub fn take(&mut self, changes: &StillChanges, now: Instant) {
+        let bits = |s: &[f32; 4]| s.map(f32::to_bits);
+        self.touching.clear();
+        for sphere in &changes.changed {
+            match self.list.iter_mut().find(|(s, _)| bits(s) == bits(sphere)) {
+                Some(known) => known.1 = now,
+                None => {
+                    if self.list.len() < crate::gpu_cull::RESTLESS {
+                        self.list.push((*sphere, now));
+                    }
+                    self.touching.push(*sphere);
+                }
+            }
+        }
+        if changes.changed.is_empty() {
+            self.touching.extend_from_slice(&changes.bounds);
+        } else {
+            let changed: std::collections::HashSet<[u32; 4]> = changes.changed.iter().map(bits).collect();
+            self.touching.extend(changes.bounds.iter().filter(|s| !changed.contains(&bits(s))));
+        }
+        let touching = &mut self.touching;
+        self.list.retain(|&(sphere, at)| {
+            let waits = now.duration_since(at) < SETTLE;
+            if !waits {
+                touching.push(sphere);
+            }
+            waits
+        });
+    }
+
+    pub fn touching(&self) -> &[[f32; 4]] {
+        &self.touching
+    }
+
+    /// For `CullFrame::restless`.
+    pub fn spheres(&self) -> impl ExactSizeIterator<Item = [f32; 4]> + '_ {
+        self.list.iter().map(|known| known.0)
+    }
+
+    /// No map is kept: nothing is held apart any more.
+    pub fn forget(&mut self) {
+        self.list.clear();
+        self.touching.clear();
+    }
+}
+
 /// What a projector's map takes this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -425,6 +491,7 @@ struct Layers {
 /// The projectors' kept maps: the layers aside and how each map stands.
 pub(crate) struct HeldProjectors {
     pub maps: HeldMaps,
+    pub restless: Restless,
     layers: Option<Layers>,
     lay: wgpu::RenderPipeline,
     save: wgpu::RenderPipeline,
@@ -449,6 +516,7 @@ impl HeldProjectors {
         let pipeline = |label, group: &wgpu::BindGroupLayout, fs| depth_copy_pipeline(device, label, &shader, group, fs, format);
         HeldProjectors {
             maps: HeldMaps::default(),
+            restless: Restless::default(),
             lay: pipeline("held projectors: lay", &layers_layout, "fs_from_layer"),
             save: pipeline("held projectors: save", &atlas_layout, "fs_from_atlas"),
             layers: None,
@@ -680,6 +748,89 @@ mod tests {
     fn lamp(at: Vec3) -> Mat4 {
         let fov = std::f32::consts::FRAC_PI_2;
         crate::Projector::new(at, glam::Quat::IDENTITY, Vec3::splat(0.1), 10.0, Vec3::new(fov, 30.0, 0.0), 0).shadow_matrix
+    }
+
+    #[test]
+    fn a_caster_that_keeps_changing_draws_the_maps_again_when_it_starts_and_when_it_stops() {
+        let (mut restless, t0) = (Restless::default(), Instant::now());
+        let (sign, door) = ([1.0, 2.0, 3.0, 0.5], [9.0, 2.0, 3.0, 1.0]);
+        let told = |changed: &[[f32; 4]], moved: &[[f32; 4]]| StillChanges {
+            lost: 0,
+            bounds: changed.iter().chain(moved).copied().collect(),
+            changed: changed.to_vec(),
+        };
+        // a sign whose texture a script slides ten times a second
+        restless.take(&told(&[sign], &[]), t0);
+        assert_eq!(restless.touching(), [sign]);
+        for step in 1..30 {
+            restless.take(&told(&[sign], &[]), t0 + MS * 100 * step);
+            assert!(restless.touching().is_empty(), "step {step}");
+            assert_eq!(restless.spheres().collect::<Vec<_>>(), [sign]);
+            // (a frame between two steps tells nothing)
+            restless.take(&StillChanges::default(), t0 + MS * (100 * step + 50));
+            assert!(restless.touching().is_empty());
+        }
+        // a door that moves is told each time, and the sign stays apart
+        restless.take(&told(&[sign], &[door]), t0 + MS * 3000);
+        assert_eq!(restless.touching(), [door]);
+        // the script stops: the maps take the sign back once it has settled
+        let last = t0 + MS * 3000;
+        restless.take(&StillChanges::default(), last + SETTLE - MS);
+        assert!(restless.touching().is_empty() && restless.spheres().len() == 1);
+        restless.take(&StillChanges::default(), last + SETTLE);
+        assert_eq!(restless.touching(), [sign]);
+        assert_eq!(restless.spheres().len(), 0);
+        restless.take(&StillChanges::default(), last + SETTLE + MS);
+        assert!(restless.touching().is_empty());
+    }
+
+    #[test]
+    fn the_casters_beyond_what_the_culling_is_told_draw_their_maps_again_as_before() {
+        let (mut restless, t0) = (Restless::default(), Instant::now());
+        let many: Vec<[f32; 4]> = (0..crate::gpu_cull::RESTLESS + 1).map(|i| [i as f32, 0.0, 0.0, 1.0]).collect();
+        let changes = StillChanges {
+            lost: 0,
+            bounds: many.clone(),
+            changed: many.clone(),
+        };
+        restless.take(&changes, t0);
+        assert_eq!(restless.touching().len(), many.len());
+        restless.take(&changes, t0 + MS * 100);
+        assert_eq!(restless.touching(), [many[crate::gpu_cull::RESTLESS]]);
+        assert_eq!(restless.spheres().len(), crate::gpu_cull::RESTLESS);
+        restless.forget();
+        assert_eq!(restless.spheres().len(), 0);
+    }
+
+    #[test]
+    fn a_map_is_kept_with_a_caster_that_keeps_changing_in_its_beam() {
+        let (mut maps, mut restless, t0) = (HeldMaps::default(), Restless::default(), Instant::now());
+        let sign = [1.0, 2.0, 3.0, 0.5];
+        let mut steps = Vec::new();
+        // 16 ms frames; the sign changes every 96 ms, for three seconds
+        for i in 0..188u32 {
+            let now = t0 + MS * 16 * i;
+            let changes = if i % 6 == 0 {
+                StillChanges {
+                    lost: 0,
+                    bounds: vec![sign],
+                    changed: vec![sign],
+                }
+            } else {
+                StillChanges::default()
+            };
+            restless.take(&changes, now);
+            let b = Beam {
+                touched: !restless.touching().is_empty(),
+                ..beam(0)
+            };
+            steps.push(frame(&mut maps, t0, MS * 16 * i, &[b])[0]);
+        }
+        // whole until it has settled after the first change, then kept
+        let captured = steps.iter().position(|s| *s == Step::Capture).expect("captured");
+        assert!(MS * 16 * captured as u32 <= SETTLE + MS * 64, "captured at frame {captured}");
+        assert!(steps[captured + 1..].iter().all(|s| matches!(s, Step::Held { .. })));
+        assert_eq!(restless.spheres().collect::<Vec<_>>(), [sign]);
     }
 
     #[test]

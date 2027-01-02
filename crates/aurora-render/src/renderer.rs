@@ -20948,6 +20948,7 @@ impl Backend {
                         | (u64::from(crate::shadow_cull::blend_casts()) << 41)
                         | ((self.shelter_slot as u64) << 48);
                     held.maps.begin(changes.lost, key);
+                    held.restless.take(&changes, now);
                     for (k, vp) in spot_vp.iter().enumerate() {
                         let shelter = shelter_map.is_some_and(|(s, _)| s == k);
                         let Some(vp) = vp.filter(|_| !shelter && held.keeps(k)) else {
@@ -20966,7 +20967,7 @@ impl Backend {
                                 g.draw_distance,
                                 g.edge[0],
                             ),
-                            touched: crate::held_projectors::touched(&planes, &changes.bounds),
+                            touched: crate::held_projectors::touched(&planes, held.restless.touching()),
                             terrain: crate::held_projectors::terrain_key(
                                 spot_terrain_lists[k]
                                     .iter()
@@ -20976,7 +20977,10 @@ impl Backend {
                         spot_steps[k] = Some(held.maps.plan(&beam, true, now));
                     }
                 }
-                None => held.maps.forget(),
+                None => {
+                    held.maps.forget();
+                    held.restless.forget();
+                }
             }
             held.log(now, told);
         }
@@ -21101,12 +21105,16 @@ impl Backend {
                 let bits = |of: fn(crate::held_projectors::Step) -> bool| {
                     (0..SPOT_SHADOWS).fold(0u32, |m, k| m | (u32::from(spot_steps[k].is_some_and(of)) << k))
                 };
+                let restless = self.held_projectors.restless.spheres();
                 frame.held = [
                     bits(crate::held_projectors::Step::still_only),
                     bits(crate::held_projectors::Step::moving_only),
                     1,
-                    0,
+                    restless.len() as u32,
                 ];
+                for (to, sphere) in frame.restless.iter_mut().zip(restless) {
+                    *to = sphere;
+                }
             }
             if let Some(plan) = &kept_sun {
                 frame.kept = [(1 << CASCADES) - 1, plan.unsettled.len() as u32, 0, 0];

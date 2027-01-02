@@ -161,6 +161,9 @@ pub const KEPT_RECT_NONE: [f32; 4] = [2.0, 2.0, -2.0, -2.0];
 /// Casters drawn as what moves for having just changed
 /// (`CullFrame::unsettled`).
 pub const UNSETTLED: usize = 64;
+/// Still casters that keep changing where they stand, left out of the
+/// projectors' kept maps (`CullFrame::restless`).
+pub const RESTLESS: usize = 64;
 /// Projector shadow maps of a frame.
 pub const SPOT_SHADOWS: usize = crate::projector_shadows::MAX_PROJECTOR_SHADOWS;
 /// Argument regions: the bins, then the occlusion's phase 1 and phase 2
@@ -703,7 +706,8 @@ pub struct CullFrame {
     /// map: x those that take only what stands still this frame
     /// ([`stands_still`]), y those that take only the rest; z: 1 while the
     /// maps can be kept, and what stands still then casts in them whatever
-    /// its size on screen (a kept map outlives the camera's place).
+    /// its size on screen (a kept map outlives the camera's place); w: how
+    /// many of `restless` count.
     pub held: [u32; 4],
     /// The sun's kept cascades (held_cascades.rs): `[0]` a bit per cascade
     /// whose layer holds its still casters this frame, `[1]` how many of
@@ -724,6 +728,10 @@ pub struct CullFrame {
     /// The spheres (`CullObject::sphere`) of the still casters that changed
     /// a moment ago: no layer holds them yet.
     pub unsettled: [[f32; 4]; UNSETTLED],
+    /// The spheres of the still casters that keep changing where they
+    /// stand (held_projectors.rs `Restless`): in a projector's map they are
+    /// binned with what moves.
+    pub restless: [[f32; 4]; RESTLESS],
 }
 
 /// Whether a caster is one a kept projector map holds from frame to frame
@@ -816,6 +824,7 @@ impl CullFrame {
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
             unsettled: [[0.0; 4]; UNSETTLED],
+            restless: [[0.0; 4]; RESTLESS],
         }
     }
 }
@@ -1147,7 +1156,8 @@ fn face_bins_all(
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
     let sized = large || captured || probe_caster;
     // (not in a kept projector map, which outlives the camera's place)
-    let still = frame.held[2] != 0 && stands_still(&o, f.bits, n);
+    let still =
+        frame.held[2] != 0 && stands_still(&o, f.bits, n) && !frame.restless[..(frame.held[3] as usize).min(RESTLESS)].contains(&o.sphere);
     if !sized && !(still && shadow_reach) && layers == 0 {
         return none;
     }
@@ -2532,7 +2542,12 @@ mod tests {
         // parts to make again and the unsettled casters).
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 11 * 16 + (10 + 3 * KEPT_RECTS + UNSETTLED) * 16
+            (5 + SPOT_SHADOWS) * 6 * 16
+                + 16
+                + 4 * 64
+                + 3 * SHADOW_PLANES * 16
+                + 11 * 16
+                + (10 + 3 * KEPT_RECTS + UNSETTLED + RESTLESS) * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -2560,11 +2575,14 @@ mod tests {
                 "kept_eye",
                 "kept_rule",
                 "kept_rects",
-                "unsettled"
+                "unsettled",
+                "restless"
             ]
         );
         assert!(src.contains(&format!("kept_rects: array<vec4<f32>, {}>,", 3 * KEPT_RECTS)));
         assert!(src.contains(&format!("unsettled: array<vec4<f32>, {UNSETTLED}>,")));
+        assert!(src.contains(&format!("restless: array<vec4<f32>, {RESTLESS}>,")));
+        assert!(src.contains(&format!("const RESTLESS: u32 = {RESTLESS}u;")));
         assert!(src.contains(&format!("const PACK_LANES: u32 = {PACK_LANES}u;")));
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
         assert!(src.contains(&format!("counts: array<atomic<u32>, {COUNTS}>;")));
@@ -3124,6 +3142,15 @@ mod tests {
             // (what stands still casts there whatever its size on screen)
             [kept_only, moving_only, kept_only, moving_only, kept_only, 0]
         );
+        // a still caster that keeps changing is binned with what moves, in
+        // the maps that can be kept; the others' casters as they were
+        let mut restless = frame;
+        restless.restless[0] = objects[0].sphere;
+        restless.held[3] = 1;
+        assert_eq!(spots(&restless, 0), moving_only);
+        assert_eq!(spots(&restless, 3), spots(&frame, 3));
+        restless.held[3] = 0;
+        assert_eq!(spots(&restless, 0), kept_only);
         // a map drawn whole holds what the two halves of a kept one hold,
         // and no face is in both
         for i in 0..6 {
@@ -3299,6 +3326,7 @@ mod tests {
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
             unsettled: [[0.0; 4]; UNSETTLED],
+            restless: [[0.0; 4]; RESTLESS],
         }
     }
 
@@ -4367,7 +4395,10 @@ mod tests {
             frame.sizes[3] |= frame_flags::SPOT << k;
         }
         // kept projector maps: four drawn to be kept, four kept, the rest whole
-        frame.held = [0x00f0, 0x0f00, 1, 0];
+        frame.held = [0x00f0, 0x0f00, 1, 5];
+        for (j, r) in frame.restless.iter_mut().enumerate() {
+            *r = objects[(j * 53 + 11) % n_obj as usize].sphere;
+        }
         // caster volumes: the east half in the second cascade, a slanted slab in the third
         frame.shadow_planes[1][0] = [-1.0, 0.0, 0.0, 5.0];
         frame.shadow_planes[2][3] = [0.6, 0.0, 0.8, 10.0];

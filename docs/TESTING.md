@@ -22108,7 +22108,13 @@ What the inventory must show with these scenarios:
   comes, goes, moves or changes in the beam, a light that moves, or a beam
   the camera's reach no longer holds whole (the shadow distance, the fade at
   the draw distance) has the map drawn whole again in that same frame; a
-  kept layer is drawn again every four seconds whatever was told. The maps
+  kept layer is drawn again every four seconds whatever was told. A caster
+  that keeps changing where it stands (a texture a script slides, a
+  transparency that pulses: a change again within half a second) is drawn
+  with what moves from its first change until half a second after its
+  last: the map is drawn whole when it starts and when it stops, and is
+  kept without it in between, where it was never kept at all (up to 64 such
+  casters; the others draw their maps again at each change). The maps
   are the same to the bit as drawn whole, but for two things: on the one
   frame a layer is drawn, that one map shows what moves a frame late; and
   what stands still casts in the projectors' maps whatever its size on
