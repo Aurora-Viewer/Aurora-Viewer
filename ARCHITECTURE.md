@@ -631,6 +631,14 @@ with the former order on the GPU, including colour, gbuffer and per-sample
 depth coverage. `aurora-viewer/src/demo_alpha_mask_ab.rs` supplies static
 layered Mask/Blend prims and procedural textures for offline comparisons.
 
+In the blended pass, one base sample feeds the raw rigged split, the
+coverage test and the material. Emissive masks use face alpha for coverage.
+Distance fade applies before the cutoff and derez fade after lighting.
+Empty legacy materials still evaluate their maps because a reflection can
+raise their alpha. In the offline demo, `AURORA_ALPHA_CHECK=1` compares the
+shortcut with the full material before rejection. `alpha_tests.rs` checks
+the production fragment on the GPU with counters and injected faults.
+
 `world/outfit_backup.rs` defines versioned, pretty-printed JSON outfit recipes:
 inventory item UUIDs, clothing link descriptions (layer order), item types and
 attachment points, without assets or permissions. `ui/appearance/json.rs` shares

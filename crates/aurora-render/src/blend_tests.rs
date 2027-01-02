@@ -9,6 +9,7 @@ fn transparent_pbr_sidedness_matches_colour_and_depth_on_gpu() {
     let mut fragments = String::new();
     for name in [
         "blend_class",
+        "material_base_texel",
         "fs_blend",
         "depth_contact",
         "fs_depth_contact",
@@ -38,6 +39,10 @@ const BLEND_CLASS:u32=0u;
 const FOLD_AVATAR_NO_WATER:bool=false;
 const FOLD_AVATAR_NO_SNOW:bool=false;
 const BLEND_WRITES_DEPTH:bool=true;
+const ALPHA_DECISION_CHECK:bool=false;
+const FLAG_EMISSIVE_MASK:u32={emissive}u;
+const FLAG_LEGACY_MAT:u32={legacy}u;
+fn edge_alpha(record:u32)->f32 {{return 1.0;}}
 const DEPTH_CONTACT_ALPHA:f32=0.5;
 const TRACE_RECEIVER_PASS:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
@@ -54,7 +59,7 @@ fn water_clip_camera_under()->bool{{return frame.camera_pos.z<frame.params.y;}}
 fn water_clip_above(world_pos:vec3<f32>)->bool{{return world_pos.z>=water_clip_level(world_pos);}}
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat) record:u32,
     @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) normal:vec3<f32>}};
-struct Material {{color:vec4<f32>}};
+struct Material {{color:vec4<f32>,legacy_env:f32,legacy_spec:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
 struct DepthMaskOut {{clip:vec4<f32>,record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
 // (no pipeline of this test measures a texel against the surface behind it)
@@ -63,11 +68,11 @@ fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
-fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
-fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
+fn eval_material_sampled(v:VsOut,front:bool,base:vec4<f32>)->Material {{return Material(records[v.record].base_color,0.0,vec4<f32>(0.0));}}
+fn legacy_may_glare(record:u32,env:f32,gloss:f32,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
 fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Material {{return m;}}
-fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
+fn rez_alpha(record:u32,world_z:f32)->f32 {{return 1.0;}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32> {{return vec4<f32>(1.0);}}
 fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
 {fragments}
@@ -92,6 +97,8 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
         double_sided = flags::DOUBLE_SIDED,
         portal = flags::PORTAL_EFFECT,
         mask = flags::ALPHA_MASK,
+        emissive = flags::EMISSIVE_MASK,
+        legacy = flags::LEGACY_MAT,
     );
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
@@ -1229,7 +1236,9 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
     // The solid split and opaque passes test the same product themselves.
     // Keep this check tied to their thresholds and to the split direction.
     let split = body(&object, "fs_blend");
-    assert!(split.contains("let half = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;"));
+    assert!(split.contains("let base = material_base_texel(in);"));
+    assert!(split.contains("let raw = base.a * rec.base_color.a;"));
+    assert!(split.contains("let half = raw >= 0.5;"));
     assert!(split.contains("if ((BLEND_SPLIT == 1u) != half) {\n            discard;"));
     assert!(body(&object, "fs_depth_opaque").contains("sample_tex(rec.tex.x, in.uv).a * rec.base_color.a < 0.95"));
     assert!(object.contains("override DEPTH_CONTACT_ALPHA: f32 = 0.5;"));
@@ -1613,10 +1622,10 @@ var<private> records:array<DrawRecord,1>;
 var<private> given:vec4<f32>;
 var<private> lit:f32;
 struct VsOut {{clip:vec4<f32>,record:u32,world_pos:vec3<f32>}};
-struct Material {{color:vec4<f32>}};
+struct Material {{color:vec4<f32>,legacy_env:f32,legacy_spec:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
-fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
-fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
+fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x),0.0,vec4<f32>(0.0));}}
+fn legacy_may_glare(record:u32,env:f32,gloss:f32,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
 fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
@@ -2074,7 +2083,12 @@ fn blended_passes_leave_once_after_their_material() {
     ] {
         let start = object.find(&format!("fn {name}(")).expect("the pass");
         let text = &object[start..start + object[start..].find("\n}\n").expect("its end")];
-        let after = &text[text.find("eval_material(").expect("its material")..];
+        let material = if name == "fs_blend" {
+            "eval_material_sampled("
+        } else {
+            "eval_material("
+        };
+        let after = &text[text.find(material).expect("its material")..];
         assert_eq!(after.matches(way_out).count(), 1, "{name}: its one way out");
         let left = after.replacen(way_out, "", 1);
         assert!(

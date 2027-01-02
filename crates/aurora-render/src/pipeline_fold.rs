@@ -1073,7 +1073,13 @@ fn color_only_source(mut s: String) -> Option<String> {
         let start = s.find(&format!("fn {entry}("))?;
         let end = start + s[start..].find("\n}")?;
         let mut part = s[start..end].to_owned();
-        if !part.contains("let rec = records[in.record];") {
+        // fs_blend borrows the record to test coverage before shading.
+        let binding = if entry == "fs_blend" {
+            "let rec = &records[in.record];"
+        } else {
+            "let rec = records[in.record];"
+        };
+        if !part.contains(binding) {
             return None;
         }
         for &(from, to) in values {
@@ -1118,7 +1124,10 @@ fn color_only_source(mut s: String) -> Option<String> {
             // Diffuse may still be alpha-tested, including simplified glTF.
             // Keep the mask and the single depth-dependent exit intact.
             ("(rec.flags.x & FLAG_PORTAL_EFFECT) != 0u", "false"),
-            ("legacy_may_glare(rec, m, in.world_pos, in.clip.xy)", "false"),
+            (
+                "legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy)",
+                "false",
+            ),
         ],
     )?;
     Some(s)
