@@ -349,9 +349,25 @@ impl App {
             let asked = self.snapshots.vf.pick_origin.zip(self.world.main_origin());
             let answer = answer.map(|p| p + asked.map_or(glam::Vec3::ZERO, |(from, to)| vf::origin_shift(from, to)));
             let avatar = answer
-                .filter(|_| self.settings.snapshot.viewfinder.area == AfArea::Avatar)
+                .filter(|_| {
+                    self.settings.snapshot.dof.focus != PhotoFocus::Manual && self.settings.snapshot.viewfinder.area == AfArea::Avatar
+                })
                 .and_then(|hit| self.vf_avatar_at(hit));
-            if std::mem::take(&mut self.snapshots.vf.adding) {
+            if self.settings.snapshot.dof.focus == PhotoFocus::Manual {
+                // MF: the click places the reticle (already moved) and sets
+                // the distance from the point under it, like Firestorm's
+                // depth of field (CameraDoFFocus). The slider keeps that
+                // value; a later drag still changes it.
+                let target = answer.map_or(vf::FAR, |p| dof::distance_along(eye, at, p));
+                let d = vf::manual_distance_from_pick(target);
+                self.settings.snapshot.dof.distance = d;
+                self.snapshots.vf.subjects.clear();
+                self.snapshots.vf.last_point = answer;
+                self.snapshots.vf.af.manual(d);
+                self.snapshots.vf.dial = Dial::Distance;
+                log::info!("viewfinder: manual focus at {d:.2} m");
+                self.settings.save();
+            } else if std::mem::take(&mut self.snapshots.vf.adding) {
                 // an avatar's face on the Avatar area, else the point itself
                 let subject = match (avatar, answer) {
                     (Some((id, _)), _) => Some(Subject::Avatar(id)),
@@ -604,9 +620,10 @@ impl App {
     }
 
     /// Focus where the AF point is (a click moved it, or the shutter is
-    /// half-pressed): the depth under it, then the hunt.
+    /// half-pressed): the depth under it, then the hunt in AF-S, or the
+    /// manual distance in MF.
     fn vf_focus(&mut self, renderer: &mut Renderer) {
-        if self.settings.snapshot.dof.focus != PhotoFocus::Click {
+        if !matches!(self.settings.snapshot.dof.focus, PhotoFocus::Click | PhotoFocus::Manual) {
             return;
         }
         let (x, y) = self.vf_point_px(renderer);
@@ -727,7 +744,8 @@ impl App {
     }
 
     /// A press of the left button in the world while the viewfinder shows:
-    /// the AF point moves there and focuses; a menu open closes instead;
+    /// the AF point moves there and focuses (in MF, the distance of that
+    /// point); a menu open closes instead;
     /// Ctrl alone passes the click to the world; a HUD or a poser handle
     /// under the pointer keeps it. With Shift in AF-S, the avatar (Avatar
     /// area) or the point there joins the group

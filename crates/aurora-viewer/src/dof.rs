@@ -228,7 +228,8 @@ impl PhotoDof {
             d.f_number
         };
         self.distance = if self.distance.is_finite() {
-            self.distance.clamp(0.3, 200.0)
+            self.distance
+                .clamp(crate::snapshot::viewfinder::MIN_FOCUS, crate::snapshot::viewfinder::MANUAL_FAR)
         } else {
             d.distance
         };

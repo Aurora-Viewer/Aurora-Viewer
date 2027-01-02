@@ -27,6 +27,22 @@ pub const MIN_FOCUS: f32 = 0.3;
 pub const FAR: f32 = 1000.0;
 /// Distances from here are shown as infinity.
 pub const INFINITY: f32 = 100.0;
+/// The photo window's manual distance slider ends here (m); farther is
+/// infinity for the lens (`PhotoDof::sanitize`).
+pub const MANUAL_FAR: f32 = 200.0;
+
+/// The manual distance a click in MF takes from the pick under the
+/// reticle: the scene distance, `MANUAL_FAR` when nothing is under the
+/// point (the sky, `FAR`) or the pick is not a number, kept in the
+/// slider's range (`MIN_FOCUS` to `MANUAL_FAR`). Firestorm's depth of
+/// field focuses the point clicked the same way (CameraDoFFocus).
+pub fn manual_distance_from_pick(distance: f32) -> f32 {
+    if !distance.is_finite() {
+        return MANUAL_FAR;
+    }
+    distance.clamp(MIN_FOCUS, MANUAL_FAR)
+}
+
 /// The apertures the dial steps through: every third of a stop of the
 /// photo's lens (`dof::PHOTO_F_NUMBER`), as engraved on one, a whole stop
 /// every third place.
@@ -1625,5 +1641,19 @@ mod tests {
             let (b, sh) = s.split();
             assert_eq!(Sounds::of(b, sh), s);
         }
+    }
+
+    #[test]
+    fn a_manual_click_takes_the_picked_distance() {
+        assert_eq!(manual_distance_from_pick(4.2), 4.2);
+        assert_eq!(manual_distance_from_pick(0.1), MIN_FOCUS);
+        assert_eq!(manual_distance_from_pick(FAR), MANUAL_FAR);
+        assert_eq!(manual_distance_from_pick(250.0), MANUAL_FAR);
+        assert_eq!(manual_distance_from_pick(f32::NAN), MANUAL_FAR);
+        assert_eq!(manual_distance_from_pick(f32::INFINITY), MANUAL_FAR);
+        let mut af = Autofocus::default();
+        af.manual(manual_distance_from_pick(4.2));
+        assert_eq!(af.phase, Phase::Manual);
+        assert_eq!(af.distance(), 4.2);
     }
 }
