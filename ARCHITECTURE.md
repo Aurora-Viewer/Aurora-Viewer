@@ -3695,6 +3695,10 @@ so asynchronous saves and wrapped errors never enlarge the floater. `app/shape_e
 opens it from Appearance, the self-avatar/attachment menu or the worn shape's
 inventory menu, restores the camera
 on closing and provides `AURORA_DEMO_SHAPE`.
+The draft retains the original parameter entries; per-parameter restore copies
+that entry (or removes it when originally absent) without changing siblings.
+The shape UI paints a passive marker at the original slider position and uses
+its normal change notification for a restore.
 `shape_editor/xml_import.rs` reads an appearance XML (`linden_genepool` 1.0) on
 a worker after its native dialog and sets the weights the edited wearable carries
 (`ShapeParams::wearable_range`) in the shape, physics or layer draft; the three

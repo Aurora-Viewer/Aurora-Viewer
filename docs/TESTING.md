@@ -15677,11 +15677,17 @@ a worn mesh body/head, rigid and flexible attachments, creator HUD clicks,
 shape edits and outfit changes. The stage is local; no teleport, rezzed object,
 agent relocation or inspection-driven heading change should occur.
 
-**`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose`**
+**`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose|ghost|ghost-compact`**
 opens the editor with a synthetic worn shape, without reading a real inventory or
 connecting to a grid. Category modes select the corresponding controls; `male`
 selects the male shape, `readonly` removes Modify, `nocopy` removes Copy, `dirty`
 opens the unsaved-changes confirmation and `save-as` opens the copy name dialog.
+The `ghost` and `ghost-compact` modes start with an edited height slider,
+respectively with and without hint images. The original-value marker remains
+faint. Change another parameter, then press the height restore arrow; only
+height returns to its baseline. Check that Save/Cancel and read-only behaviour
+are unchanged. The unit tests cover slider geometry, independent restoration
+and both hint modes.
 `saving` holds a synthetic save pending, and `save-feedback` shows a wrapped
 save error. In both, the editor must keep its size, with the three buttons
 reachable at the bottom; only the parameter list gives space to the status.

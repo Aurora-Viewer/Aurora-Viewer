@@ -172,7 +172,8 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
 - **A well-behaved client.** Aurora speaks to the servers the way they
   expect: same messages, same request rates.
 - **Shape and clothing editing**, with 82 body and face controls, textured
-  mesh previews and saved copies; the editors of skin, hair, eyes, tattoos,
+  mesh previews, individual shape parameter restoration and saved copies;
+  the editors of skin, hair, eyes, tattoos,
   alphas and the nine clothing types, previewed on you before you save; and
   manual or automatic hover height to keep your feet grounded.
 - **Gestures**, with a manager, an editor, chat triggers, shortcuts,

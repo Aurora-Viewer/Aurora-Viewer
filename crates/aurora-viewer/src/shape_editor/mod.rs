@@ -82,6 +82,33 @@ impl Draft {
             .unwrap_or(param.default)
             .clamp(param.min, param.max)
     }
+    /// Starting value for this edit, from the last confirmed saved shape.
+    pub fn original_value(&self, param: &catalog::Param) -> f32 {
+        self.original
+            .params
+            .get(&param.id)
+            .copied()
+            .unwrap_or(param.default)
+            .clamp(param.min, param.max)
+    }
+
+    pub fn param_changed(&self, param: &catalog::Param) -> bool {
+        self.original.params.get(&param.id) != self.edited.params.get(&param.id)
+    }
+
+    /// Restore the exact original entry (including absence).
+    pub fn reset_param(&mut self, param: &catalog::Param) -> bool {
+        if !self.param_changed(param) {
+            return false;
+        }
+        if let Some(value) = self.original.params.get(&param.id).copied() {
+            self.edited.params.insert(param.id, value);
+        } else {
+            self.edited.params.remove(&param.id);
+        }
+        true
+    }
+
     pub fn set(&mut self, param: &catalog::Param, value: f32) {
         if value.is_finite() {
             self.edited.params.insert(param.id, value.clamp(param.min, param.max));

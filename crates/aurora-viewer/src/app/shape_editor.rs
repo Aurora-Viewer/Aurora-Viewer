@@ -1,6 +1,17 @@
 use super::*;
 use crate::shape_editor::worn_shape;
 
+/// Save only preferences changed by the editor in this frame, not demo overrides.
+pub(super) fn update_preferences(settings: &mut Settings, before: (bool, bool), after: (bool, bool)) -> bool {
+    if before.0 != after.0 {
+        settings.shape_show_hints = after.0;
+    }
+    if before.1 != after.1 {
+        settings.shape_height_feet = after.1;
+    }
+    before != after
+}
+
 impl App {
     pub(super) fn demo_shape_drag(&mut self) {
         if self.shape_ui.demo_drag.is_some() && self.shape_ui.models.is_empty() {
@@ -232,6 +243,11 @@ impl App {
             if mode == "male" {
                 draft.edited.params.insert(80, 1.0);
             }
+            if matches!(mode.as_str(), "ghost" | "ghost-compact")
+                && let Some(param) = crate::shape_editor::catalog::PARAMS.iter().find(|p| p.id == 33)
+            {
+                draft.set(param, param.min + (param.max - param.min) * 0.82);
+            }
             if mode == "dirty" {
                 draft.edited.params.insert(33, 2.0);
                 self.shape_ui.close_confirmation = true;
@@ -246,6 +262,11 @@ impl App {
                 aurora_i18n::tr!("shape-save-unconfirmed"),
                 aurora_i18n::tr!("shape-save-interrupted")
             );
+        }
+        match mode.as_str() {
+            "ghost" => self.shape_ui.hints = true,
+            "ghost-compact" => self.shape_ui.hints = false,
+            _ => {}
         }
         self.shape_ui.changed(&mut self.world);
         // AURORA_DEMO_SHAPE_XML=<file>: the Import button's path without its dialog.
@@ -288,6 +309,32 @@ impl App {
                 };
                 let _ = tx.send(result);
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_preferences_save_only_the_controls_changed_in_the_frame() {
+        let layouts = [(false, false), (false, true), (true, false), (true, true)];
+        for saved in layouts {
+            for before in layouts {
+                for after in layouts {
+                    // A demo can override the stored hints; changing height
+                    // units must not accidentally persist that override.
+                    let mut settings = Settings {
+                        shape_show_hints: saved.0,
+                        shape_height_feet: saved.1,
+                        ..Settings::default()
+                    };
+                    assert_eq!(update_preferences(&mut settings, before, after), before != after);
+                    assert_eq!(settings.shape_show_hints, if before.0 != after.0 { after.0 } else { saved.0 });
+                    assert_eq!(settings.shape_height_feet, if before.1 != after.1 { after.1 } else { saved.1 });
+                }
+            }
         }
     }
 }
