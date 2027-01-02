@@ -208,14 +208,20 @@ fn srgb_to_linear_post(c: vec3<f32>) -> vec3<f32> {
 
 // legacyGamma (postDeferredTonemap.glsl, postDeferredGammaCorrect.glsl,
 // CASF.glsl with LEGACY_GAMMA): 1 - (1 - c)^gamma on the sRGB-encoded
-// color, after linear_to_srgb, with the sky's raw gamma. Our pipeline
-// stays linear until the output, hence the round trip.
+// color, after linear_to_srgb, with the sky's raw gamma.
+fn legacy_gamma_srgb(srgb: vec3<f32>) -> vec3<f32> {
+    if (abs(post.legacy_gamma - 1.0) < 1e-4) {
+        return srgb;
+    }
+    let c = vec3<f32>(1.0) - clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec3<f32>(1.0) - pow(c, vec3<f32>(post.legacy_gamma));
+}
+
 fn legacy_gamma(m: vec3<f32>) -> vec3<f32> {
     if (abs(post.legacy_gamma - 1.0) < 1e-4) {
         return m;
     }
-    let c = vec3<f32>(1.0) - clamp(linear_to_srgb(m), vec3<f32>(0.0), vec3<f32>(1.0));
-    return srgb_to_linear_post(vec3<f32>(1.0) - pow(c, vec3<f32>(post.legacy_gamma)));
+    return srgb_to_linear_post(legacy_gamma_srgb(linear_to_srgb(m)));
 }
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -502,53 +508,59 @@ fn fs_post(screen: Out) -> @location(0) vec4<f32> {
     var in = screen;
     let wave = rippled(in.uv);
     in.uv = wave.xy;
+    // CAS returns display color. Keep legacy gamma, glow and dithering
+    // in the same space unless an effect needs linear light.
     var m: vec3<f32>;
     if (post.fxaa > 0.5) {
-        m = fxaa(in.uv);
-    } else if (post.sharpen > 0.001) {
-        // CASF.glsl: sharpening, then linear_to_srgb and legacyGamma
-        m = legacy_gamma(srgb_to_linear_post(cas(in.uv)));
+        m = linear_to_srgb(fxaa(in.uv));
     } else {
-        m = tap(in.uv);
+        if (post.sharpen > 0.001) {
+            m = cas(in.uv);
+        } else {
+            m = linear_to_srgb(tap_linear(in.uv));
+        }
+        m = legacy_gamma_srgb(m);
     }
     if (post.glow > 0.5) {
         // glowcombineF.glsl: added in display space, then clamped by the 8-bit target
         let g = textureSampleLevel(glow_tex, hdr_sampler, post.photo_part.xy + in.uv * post.photo_part.zw, 0.0).rgb;
-        m = srgb_to_linear_post(min(linear_to_srgb(m) + g, vec3<f32>(1.0)));
-    }
-    // (the light it carries, barely there)
-    m += (vec3<f32>(1.0) - m) * m * wave.z * 0.16;
-    if (post.debug_glow > 0.5) {
-        // red: glow x 10 (0.1 saturates), green: glow x 2, blue: dimmed scene
-        let a = textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).a;
-        let l = dot(m, vec3<f32>(0.2126, 0.7152, 0.0722));
-        m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
+        m = min(m + g, vec3<f32>(1.0));
     }
     var alpha = 1.0;
-    if (post.cutout > 2.5) {
-        // the live view against a key color (a green screen to film
-        // against): what is left empty shows that color, flat
-        m = mix(post.cutout_key.rgb, m, cutout_cover(in.uv));
-    } else if (post.cutout > 1.5) {
-        // the live view: what the photo leaves empty shows as a checkerboard
-        let cell = vec2<u32>(in.clip.xy / 12.0);
-        let light = ((cell.x + cell.y) & 1u) == 0u;
-        let checker = select(vec3<f32>(0.16), vec3<f32>(0.32), light);
-        m = mix(checker, m, cutout_cover(in.uv));
-    } else if (post.cutout > 0.5) {
-        alpha = cutout_cover(in.uv);
-    }
-    // (the debug view is read by its numbers: no noise on it)
-    let steps = select(post.dither, 0.0, post.debug_glow > 0.5);
-    if (post.output_srgb < 0.5) {
-        // target is not an sRGB format: encode manually
-        m = linear_to_srgb(m);
-        if (steps > 0.0) {
-            m = dithered(m, in.clip.xy);
+    // The ripple, luminance diagnostic and cutout backgrounds use linear light.
+    if (wave.z != 0.0 || post.debug_glow > 0.5 || post.cutout > 0.5) {
+        m = srgb_to_linear_post(m);
+        m += (vec3<f32>(1.0) - m) * m * wave.z * 0.16;
+        if (post.debug_glow > 0.5) {
+            // red: glow x 10 (0.1 saturates), green: glow x 2, blue: dimmed scene
+            let a = textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).a;
+            let l = dot(m, vec3<f32>(0.2126, 0.7152, 0.0722));
+            m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
         }
-    } else if (steps > 0.0) {
-        // (the target encodes: its steps are the encoded color's)
-        m = srgb_to_linear_post(dithered(linear_to_srgb(m), in.clip.xy));
+        if (post.cutout > 2.5) {
+            // the live view against a key color (a green screen to film
+            // against): what is left empty shows that color, flat
+            m = mix(post.cutout_key.rgb, m, cutout_cover(in.uv));
+        } else if (post.cutout > 1.5) {
+            // the live view: what the photo leaves empty shows as a checkerboard
+            let cell = vec2<u32>(in.clip.xy / 12.0);
+            let light = ((cell.x + cell.y) & 1u) == 0u;
+            let checker = select(vec3<f32>(0.16), vec3<f32>(0.32), light);
+            m = mix(checker, m, cutout_cover(in.uv));
+        } else if (post.cutout > 0.5) {
+            alpha = cutout_cover(in.uv);
+        }
+        if (post.output_srgb > 0.5 && (post.dither <= 0.0 || post.debug_glow > 0.5)) {
+            return vec4<f32>(m, alpha);
+        }
+        m = linear_to_srgb(m);
+    }
+    // Dither in display space. An sRGB target does its own encoding.
+    if (post.debug_glow < 0.5) {
+        m = dithered(m, in.clip.xy);
+    }
+    if (post.output_srgb > 0.5) {
+        m = srgb_to_linear_post(m);
     }
     return vec4<f32>(m, alpha);
 }
