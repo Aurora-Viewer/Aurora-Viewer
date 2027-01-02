@@ -361,6 +361,14 @@ fn fitting_chips(widths: &[f32], width: f32) -> usize {
     n
 }
 
+/// The heart after a member's name: a friend's only.
+fn member_heart(p: &Palette, world: &World, id: &Uuid) -> Option<Color32> {
+    world
+        .social
+        .is_friend(id)
+        .then(|| crate::ui::colors::friend_heart(p, world.is_partner(id)))
+}
+
 /// A member's two lines: the name (the friend's heart and the staff tag
 /// after it), then their second line and the chips of their other sets,
 /// as many as fit. Returns whether the name was cut.
@@ -375,10 +383,10 @@ fn member_names(
     color: Color32,
     second: &str,
     chips: &[(String, Color32)],
-    friend: bool,
+    heart: Option<Color32>,
     mark: Option<crate::world::staff::Mark>,
 ) -> bool {
-    let heart = friend.then_some(rows::SetMark::Icon("heart-filled", p.success));
+    let heart = heart.map(|color| rows::SetMark::Icon("heart-filled", color));
     // the first line alone, in the top half of the row
     let first = Rect::from_center_size(Pos2::new(rect.center().x, rect.center().y - 7.0), Vec2::new(rect.width(), 18.0));
     let cut = rows::person_names(ui, p, first, left, right, name, color, "", heart, None, mark);
@@ -461,7 +469,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut PeopleU
         color,
         &second_line(world, &id),
         &chips,
-        world.social.is_friend(&id),
+        member_heart(p, world, &id),
         crate::world::staff::mark(world, &id),
     );
     let action = rows::select(ui, &resp, &mut st.sel, &mut st.anchor, order, id);
@@ -597,7 +605,7 @@ fn carried_card(ui: &mut egui::Ui, c: &Ctx, data: &super::RadarData, st: &People
         color,
         &second,
         &chips,
-        world.social.is_friend(&id),
+        member_heart(p, world, &id),
         crate::world::staff::mark(world, &id),
     );
     // the others chosen go along: their number on the card's corner

@@ -46,6 +46,13 @@ const PICK_RETRY_AFTER: Duration = Duration::from_secs(3);
 /// than a list asked before the save takes to come, on a slow region too.
 const PICK_KEPT_FOR: Duration = Duration::from_secs(60);
 
+/// A profile the viewer needs for itself (our own, for the partner) is asked
+/// again when no reply came this long after the request, at most `WATCH_TRIES`
+/// requests in all. The network layer only logs a failed `AgentProfile` GET
+/// (no event), so without this the answer would never come for the login.
+const WATCH_RETRY_AFTER: Duration = Duration::from_secs(20);
+const WATCH_TRIES: u8 = 3;
+
 pub enum PickRead {
     Send,
     FirstAfterMove,
@@ -59,6 +66,9 @@ pub struct Profiles {
     requested: HashSet<Uuid>,
     /// Requests sent whose reply has not arrived yet.
     in_flight: HashSet<Uuid>,
+    /// Profiles asked with `want_watched`: when the last request went out,
+    /// and how many were made.
+    watched: HashMap<Uuid, (Instant, u8)>,
     /// Profiles asked again whose first AvatarGroupsReply replaces the
     /// groups known; the next packets of the same reply add to them.
     groups_reset: HashSet<Uuid>,
@@ -83,6 +93,39 @@ impl Profiles {
     pub fn want(&mut self, id: Uuid) {
         if !id.is_nil() && !self.map.contains_key(&id) && !self.requested.contains(&id) {
             self.pending.insert(id);
+        }
+    }
+
+    /// Like `want`, for a profile the viewer itself depends on: `retry_unanswered`
+    /// asks it again when the reply does not come.
+    pub fn want_watched(&mut self, id: Uuid, now: Instant) {
+        if !id.is_nil() && !self.map.contains_key(&id) && !self.requested.contains(&id) {
+            self.pending.insert(id);
+            self.watched.entry(id).or_insert((now, 1));
+        }
+    }
+
+    /// Ask the watched profiles again whose reply is overdue.
+    pub fn retry_unanswered(&mut self, now: Instant) {
+        let due: Vec<Uuid> = self
+            .watched
+            .iter()
+            .filter(|(id, (at, _))| self.awaiting(id) && now.duration_since(*at) >= WATCH_RETRY_AFTER)
+            .map(|(id, _)| *id)
+            .collect();
+        self.watched
+            .retain(|id, _| due.contains(id) || self.pending.contains(id) || self.in_flight.contains(id));
+        for id in due {
+            let tries = self.watched.get(&id).map_or(WATCH_TRIES, |w| w.1);
+            if tries >= WATCH_TRIES {
+                self.watched.remove(&id);
+            } else {
+                // not `refresh`: that is for a reopened window and drops
+                // the confirmed pick locations
+                self.requested.remove(&id);
+                self.pending.insert(id);
+                self.watched.insert(id, (now, tries + 1));
+            }
         }
     }
 
@@ -1042,6 +1085,70 @@ mod legacy_merge_tests {
         profiles.pick_received(owner, pick, Instant::now());
         profiles.merge_picks(owner, vec![other.clone()]);
         assert_eq!(profiles.get(&owner).expect("profile").picks, [other]);
+    }
+
+    #[test]
+    fn a_watched_profile_is_asked_again_when_no_reply_comes() {
+        let id = Uuid::from_u128(7);
+        let t0 = Instant::now();
+        let mut ps = Profiles::default();
+        ps.want_watched(id, t0);
+        assert_eq!(ps.take_requests(), [id]);
+        // not overdue yet
+        ps.retry_unanswered(t0 + Duration::from_secs(5));
+        assert!(ps.take_requests().is_empty());
+        // overdue: asked again, twice at most more
+        for round in 1..=2u64 {
+            ps.retry_unanswered(t0 + WATCH_RETRY_AFTER * round as u32);
+            assert_eq!(ps.take_requests(), [id], "retry {round}");
+        }
+        ps.retry_unanswered(t0 + WATCH_RETRY_AFTER * 3);
+        assert!(ps.take_requests().is_empty(), "three requests in all");
+        assert!(ps.awaiting(&id), "still unanswered, only no longer asked");
+        // a late reply is still taken
+        ps.insert(properties(id));
+        assert!(!ps.awaiting(&id));
+    }
+
+    #[test]
+    fn a_retry_keeps_the_confirmed_pick_locations() {
+        let id = Uuid::from_u128(7);
+        let pick = Uuid::from_u128(9);
+        let t0 = Instant::now();
+        let mut ps = Profiles::default();
+        ps.pick_locations.insert(
+            pick,
+            PickLocation {
+                owner: id,
+                position: glam::DVec3::ZERO,
+                requested: None,
+                confirmed: true,
+                saved: None,
+            },
+        );
+        ps.want_watched(id, t0);
+        assert_eq!(ps.take_requests(), [id]);
+        ps.retry_unanswered(t0 + WATCH_RETRY_AFTER);
+        assert_eq!(ps.take_requests(), [id]);
+        assert!(ps.pick_locations.contains_key(&pick));
+    }
+
+    #[test]
+    fn a_watched_profile_that_answered_is_not_asked_again() {
+        let id = Uuid::from_u128(7);
+        let t0 = Instant::now();
+        let mut ps = Profiles::default();
+        ps.want_watched(id, t0);
+        assert_eq!(ps.take_requests(), [id]);
+        ps.insert(properties(id));
+        ps.retry_unanswered(t0 + WATCH_RETRY_AFTER * 2);
+        assert!(ps.take_requests().is_empty());
+        // an ordinary want is never asked again
+        let other = Uuid::from_u128(8);
+        ps.want(other);
+        assert_eq!(ps.take_requests(), [other]);
+        ps.retry_unanswered(t0 + WATCH_RETRY_AFTER * 4);
+        assert!(ps.take_requests().is_empty());
     }
 
     #[test]
