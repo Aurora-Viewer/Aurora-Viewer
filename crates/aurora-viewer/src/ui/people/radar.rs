@@ -245,10 +245,12 @@ impl RadarSettings {
         !column.optional() || self.columns & column.bit() != 0
     }
 
-    /// The radar needs the profiles: a column shows them, or the age alert
-    /// watches them.
+    /// The radar needs the profiles: a column shows them, the Notes sort
+    /// orders by them, or the age alert watches them.
     pub fn wants_profiles(&self) -> bool {
-        self.age_alert || [Column::Payment, Column::Notes, Column::Age].into_iter().any(|c| self.shows(c))
+        self.age_alert
+            || self.sort == Column::Notes.sort_index()
+            || [Column::Payment, Column::Notes, Column::Age].into_iter().any(|c| self.shows(c))
     }
 }
 
@@ -1388,6 +1390,20 @@ mod tests {
             }
             .wants_profiles()
         );
+    }
+
+    #[test]
+    fn notes_sort_requests_profiles_with_profile_columns_hidden() {
+        for sort_descending in [false, true] {
+            let settings = RadarSettings {
+                columns: 0,
+                age_alert: false,
+                sort: Column::Notes.sort_index(),
+                sort_descending,
+                ..Default::default()
+            };
+            assert!(settings.wants_profiles());
+        }
     }
 
     #[test]

@@ -284,11 +284,12 @@ fn second_line(world: &World, id: &Uuid, format: u8) -> String {
 }
 
 /// The sorts of the list: the columns of Firestorm's radar that a row shows.
-const SORTS: [(Column, &str); 4] = [
+const SORTS: [(Column, &str); 5] = [
     (Column::Range, "common-distance"),
     (Column::Name, "common-name"),
     (Column::Seen, "people-sort-arrival"),
     (Column::Age, "radar-col-age"),
+    (Column::Notes, "radar-col-notes"),
 ];
 
 /// Open the sheet of `id`; the window grows for it on the next frame if it
