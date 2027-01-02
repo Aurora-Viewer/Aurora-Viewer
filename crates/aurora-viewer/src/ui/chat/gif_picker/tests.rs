@@ -65,13 +65,51 @@ fn the_search_leaves_once_the_typing_pauses() {
 
 #[test]
 fn the_rating_and_the_tab_ask_again() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT};
     let mut picker = demo_picker();
+    // the demo account is adult: the settings' choice reaches the request
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
     picker.begin(picker.wanted(0.0).expect("trending"));
     picker.settings.rating = Rating::Strict;
     assert_eq!(picker.wanted(0.0).map(|r| r.rating), Some(Rating::Strict));
     picker.begin(picker.wanted(0.0).expect("strict"));
     picker.tab = Some(Provider::Klipy);
     assert_eq!(picker.wanted(0.0).map(|r| r.provider), Some(Provider::Klipy));
+}
+
+#[test]
+fn a_request_never_asks_above_the_account_s_content_access() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE, SIM_ACCESS_PG};
+    let mut picker = demo_picker();
+    picker.settings.rating = Rating::Relaxed;
+    // the choice kept is untouched; what leaves the viewer is capped, and a
+    // change of the account asks again
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_PG,
+        preferred: SIM_ACCESS_PG,
+    };
+    let general = picker.wanted(0.0).expect("trending on opening");
+    assert_eq!(general.rating, Rating::Strict, "a General account asks for Strict only");
+    picker.begin(general);
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_MATURE,
+        preferred: SIM_ACCESS_MATURE,
+    };
+    assert_eq!(picker.wanted(0.0).map(|r| r.rating), Some(Rating::Moderate), "Moderate at most");
+    picker.begin(picker.wanted(0.0).expect("moderate"));
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    assert_eq!(
+        picker.wanted(0.0).map(|r| r.rating),
+        Some(Rating::Relaxed),
+        "an Adult account gets the choice back"
+    );
+    assert_eq!(picker.settings.rating, Rating::Relaxed, "the setting was never changed");
 }
 
 #[test]
@@ -143,12 +181,174 @@ fn no_favourite_asks_nothing() {
     assert_eq!(request.query, Query::Favorites(Vec::new()));
     picker.begin(request);
     assert!(!picker.loading, "nothing to wait for");
-    picker.settings.toggle_favorite(Provider::Giphy, "x");
+    let rating = picker.rating();
+    picker.settings.toggle_favorite(Provider::Giphy, "x", rating);
     assert_eq!(
         picker.wanted(0.0).map(|r| r.query),
         Some(Query::Favorites(vec!["x".into()])),
         "a new favourite asks again"
     );
+}
+
+#[test]
+fn favourites_and_recent_gifs_kept_under_a_wider_filter_are_not_asked_for() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_PG};
+    let adult = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    let general = AgentAccess {
+        max: SIM_ACCESS_PG,
+        preferred: SIM_ACCESS_PG,
+    };
+    let mut picker = demo_picker();
+    picker.settings.rating = Rating::Relaxed;
+    picker.access = adult;
+    picker.settings.toggle_favorite(Provider::Giphy, "wide", Rating::Relaxed);
+    picker.settings.toggle_favorite(Provider::Giphy, "strict", Rating::Strict);
+    picker.settings.note_sent(Provider::Giphy, "sent-wide", Rating::Relaxed);
+    picker.favorites = true;
+    let open = picker.wanted(0.0).expect("the favourites");
+    assert_eq!(open.query, Query::Favorites(vec!["strict".into(), "wide".into()]));
+    picker.begin(open);
+    // the account is limited to General: the favourite kept under Relaxed is
+    // not asked for again, the Strict one is
+    picker.access = general;
+    let narrowed = picker.wanted(0.0).expect("the cap changed");
+    assert_eq!(narrowed.query, Query::Favorites(vec!["strict".into()]));
+    picker.begin(narrowed);
+    assert_eq!(picker.wanted(0.0), None, "nothing else to ask");
+    // the recent GIFs follow the same rule
+    picker.favorites = false;
+    picker.recent = true;
+    let recent = picker.wanted(0.0).expect("the recent tab");
+    assert_eq!(
+        recent.query,
+        Query::Favorites(Vec::new()),
+        "the sent GIF kept under Relaxed is not asked for by a General account"
+    );
+    picker.access = adult;
+    assert_eq!(
+        picker.wanted(0.0).map(|r| r.query),
+        Some(Query::Favorites(vec!["sent-wide".into()])),
+        "the account widens: it comes back"
+    );
+}
+
+#[test]
+fn sending_or_starring_a_kept_gif_again_keeps_its_filter() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_PG};
+    let adult = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    let general = AgentAccess {
+        max: SIM_ACCESS_PG,
+        preferred: SIM_ACCESS_PG,
+    };
+    let gif = page(Provider::Giphy, &["kept"], None).expect("a gif").gifs.remove(0);
+    let mut picker = demo_picker();
+    picker.access = adult;
+    picker.settings.rating = Rating::Relaxed;
+    picker.settings.toggle_favorite(gif.provider, &gif.id, Rating::Relaxed);
+    // send it again from the Favourites tab under a stricter filter: the
+    // filter it was seen under is kept with its recent entry
+    picker.settings.rating = Rating::Strict;
+    picker.favorites = true;
+    let shown = picker.wanted(0.0).expect("the favourites tab");
+    picker.begin(shown);
+    picker.sent(&gif);
+    assert_eq!(picker.settings.recent_rating(gif.provider, &gif.id), Some(Rating::Relaxed));
+    // a General account does not ask for it again
+    picker.access = general;
+    picker.favorites = false;
+    picker.recent = true;
+    let recent = picker.wanted(0.0).expect("the recent tab");
+    assert_eq!(recent.query, Query::Favorites(Vec::new()));
+    // starring a recent GIF keeps the filter stored with it too
+    picker.access = adult;
+    picker.settings.rating = Rating::Moderate;
+    let recent_only = page(Provider::Giphy, &["recent-only"], None).expect("a gif").gifs.remove(0);
+    picker.settings.note_sent(recent_only.provider, &recent_only.id, Rating::Relaxed);
+    picker.recent = true;
+    let shown = picker.wanted(0.0).expect("the recent tab");
+    picker.begin(shown);
+    assert_eq!(picker.kept_rating(&recent_only), Rating::Relaxed);
+    picker
+        .settings
+        .toggle_favorite(recent_only.provider, &recent_only.id, picker.kept_rating(&recent_only));
+    assert_eq!(
+        picker.settings.favorite_rating(recent_only.provider, &recent_only.id),
+        Some(Rating::Relaxed)
+    );
+    // out of the two tabs, the current filter is the one stored
+    picker.recent = false;
+    let shown = picker.wanted(0.0).expect("trending again");
+    picker.begin(shown);
+    assert_eq!(picker.kept_rating(&recent_only), Rating::Moderate);
+}
+
+#[test]
+fn a_tile_from_a_tab_keeps_its_filter_while_a_search_is_typed() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT};
+    let adult = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    let gif = page(Provider::Giphy, &["wide"], None).expect("a gif").gifs.remove(0);
+    let mut picker = demo_picker();
+    picker.access = adult;
+    picker.settings.rating = Rating::Relaxed;
+    picker.settings.toggle_favorite(gif.provider, &gif.id, Rating::Relaxed);
+    picker.favorites = true;
+    let shown = picker.wanted(0.0).expect("the favourites tab");
+    picker.begin(shown);
+    // typing a search clears the tab flags, but the old tiles stay while the
+    // debounce waits; they still come from the Favourites tab
+    picker.query = "cat".into();
+    picker.typed_at = Some(1.0);
+    picker.favorites = false;
+    picker.recent = false;
+    assert_eq!(picker.wanted(1.2), None, "the debounce keeps the old tiles");
+    picker.settings.rating = Rating::Strict;
+    picker.sent(&gif);
+    assert_eq!(picker.settings.recent_rating(gif.provider, &gif.id), Some(Rating::Relaxed));
+}
+
+#[test]
+fn the_empty_tabs_say_when_the_account_rating_hides_their_gifs() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_PG};
+    let adult = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    let general = AgentAccess {
+        max: SIM_ACCESS_PG,
+        preferred: SIM_ACCESS_PG,
+    };
+    let mut picker = demo_picker();
+    picker.access = general;
+    picker.favorites = true;
+    assert_eq!(picker.empty_note(Provider::Giphy), aurora_i18n::tr!("ui-chat-gif-no-favorites"));
+    picker.favorites = false;
+    picker.recent = true;
+    assert_eq!(picker.empty_note(Provider::Giphy), aurora_i18n::tr!("ui-chat-gif-no-recent"));
+    // an entry kept under Relaxed is hidden from the General account
+    picker.settings.toggle_favorite(Provider::Giphy, "wide", Rating::Relaxed);
+    picker.settings.note_sent(Provider::Giphy, "wide", Rating::Relaxed);
+    picker.favorites = true;
+    assert_eq!(picker.empty_note(Provider::Giphy), aurora_i18n::tr!("ui-chat-gif-favorites-hidden"));
+    picker.favorites = false;
+    picker.recent = true;
+    assert_eq!(picker.empty_note(Provider::Giphy), aurora_i18n::tr!("ui-chat-gif-recent-hidden"));
+    // on an Adult account the same entries are below the cap: nothing is
+    // hidden by the rating, so the ordinary text comes back
+    picker.access = adult;
+    assert_eq!(picker.empty_note(Provider::Giphy), aurora_i18n::tr!("ui-chat-gif-no-recent"));
+    // another service with no entries at all keeps its ordinary text too
+    picker.recent = false;
+    picker.favorites = true;
+    assert_eq!(picker.empty_note(Provider::Klipy), aurora_i18n::tr!("ui-chat-gif-no-favorites"));
 }
 
 #[test]

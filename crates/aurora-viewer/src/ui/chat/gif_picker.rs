@@ -41,6 +41,13 @@ const MAX_THUMBS_IN_FLIGHT: usize = 6;
 /// Tiles kept with their frames; those out of view go first.
 const MAX_THUMBS: usize = 36;
 
+/// The saved-list tab a row came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptTab {
+    Favorites,
+    Recent,
+}
+
 /// What the picker asks a service for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Request {
@@ -48,6 +55,8 @@ pub(super) struct Request {
     query: Query,
     rating: Rating,
     key: String,
+    /// The saved-list tab the results belong to, while they are shown.
+    kept: Option<KeptTab>,
 }
 
 enum Answer {
@@ -132,6 +141,10 @@ pub(super) struct Out {
 pub struct GifPicker {
     /// Preferences › Chat, given every frame by the app.
     pub settings: gs::Settings,
+    /// What the account may see (the login's ceiling and its maturity
+    /// preference), given every frame by the app: no request asks for a
+    /// filter above it (issue #5835).
+    pub access: aurora_net::search::AgentAccess,
     /// The favourites or the random id changed: the app saves them.
     pub changed: bool,
     /// "Preferences" was clicked (no key): the app opens the GIF settings.
@@ -182,6 +195,8 @@ impl Default for GifPicker {
         let (tx, rx) = mpsc::channel();
         GifPicker {
             settings: gs::Settings::default(),
+            // no login yet: General content, the strictest filter
+            access: aurora_net::search::AgentAccess::default(),
             changed: false,
             open_settings: false,
             demo: false,
@@ -264,30 +279,62 @@ impl GifPicker {
             .unwrap_or(last)
     }
 
+    /// The filter in use: the settings' choice, held at or below the
+    /// account's content access (issue #5835).
+    fn rating(&self) -> Rating {
+        self.settings.rating.at_most(Rating::for_access(self.access))
+    }
+
+    /// The filter stored with `gif` when its shown results come from the
+    /// Favourites or Recent tab; the current filter for the results of a
+    /// search. Typing a search clears the tab flags while the debounce
+    /// leaves the old tiles clickable, so the shown request says which tab
+    /// they came from. A kept GIF sent or starred again keeps the filter it
+    /// was seen under, so that a later, narrower account does not ask for
+    /// it (#5835).
+    fn kept_rating(&self, gif: &Gif) -> Rating {
+        let kept = match self.asked.as_ref().and_then(|r| r.kept) {
+            Some(KeptTab::Favorites) => self.settings.favorite_rating(gif.provider, &gif.id),
+            Some(KeptTab::Recent) => self.settings.recent_rating(gif.provider, &gif.id),
+            None => None,
+        };
+        kept.unwrap_or_else(|| self.rating())
+    }
+
     /// The request the picker should show at `now`, when it is not the one
     /// shown: None while the typing has not paused, or nothing changed.
     pub(super) fn wanted(&self, now: f64) -> Option<Request> {
         let provider = self.tab();
         let key = self.key(provider)?;
-        let query = if self.favorites {
-            Query::Favorites(self.settings.favorite_ids(provider))
+        // favourites and recent GIFs kept under a wider filter than the
+        // account may use are not asked for again (#5835)
+        let cap = Rating::for_access(self.access);
+        let (query, kept) = if self.favorites {
+            (
+                Query::Favorites(self.settings.favorite_ids(provider, cap)),
+                Some(KeptTab::Favorites),
+            )
         } else if self.recent {
-            Query::Favorites(self.settings.recent_ids(provider))
+            (Query::Favorites(self.settings.recent_ids(provider, cap)), Some(KeptTab::Recent))
         } else {
             let text = self.query.trim();
-            if text.is_empty() {
+            let query = if text.is_empty() {
                 Query::Trending
             } else if self.typed_at.is_some_and(|t| now - t < DEBOUNCE) {
                 return None;
             } else {
                 Query::Search(text.to_owned())
-            }
+            };
+            (query, None)
         };
         let request = Request {
             provider,
             query,
-            rating: self.settings.rating,
+            // never above the account's content access (#5835); a change of
+            // it makes another request
+            rating: self.rating(),
             key,
+            kept,
         };
         (self.asked.as_ref() != Some(&request)).then_some(request)
     }
@@ -575,7 +622,8 @@ impl GifPicker {
 
     /// A GIF was sent: its service counts it.
     pub(super) fn sent(&mut self, gif: &Gif) {
-        self.settings.note_sent(gif.provider, &gif.id);
+        let rating = self.kept_rating(gif);
+        self.settings.note_sent(gif.provider, &gif.id, rating);
         self.changed = true;
         if self.demo {
             return;
@@ -721,6 +769,27 @@ impl GifPicker {
         out
     }
 
+    /// What an empty grid says: the tabs explain when their contents are
+    /// only hidden by the account's maturity rating.
+    fn empty_note(&self, tab: Provider) -> String {
+        let cap = Rating::for_access(self.access);
+        if self.favorites {
+            if self.settings.has_hidden_favorites(tab, cap) {
+                aurora_i18n::tr!("ui-chat-gif-favorites-hidden").to_owned()
+            } else {
+                aurora_i18n::tr!("ui-chat-gif-no-favorites").to_owned()
+            }
+        } else if self.recent {
+            if self.settings.has_hidden_recent(tab, cap) {
+                aurora_i18n::tr!("ui-chat-gif-recent-hidden").to_owned()
+            } else {
+                aurora_i18n::tr!("ui-chat-gif-no-recent").to_owned()
+            }
+        } else {
+            aurora_i18n::tr!("ui-chat-gif-none").to_owned()
+        }
+    }
+
     /// The grid of tiles, or why there is none. A tile clicked is returned.
     fn grid(&mut self, ui: &mut egui::Ui, p: &Palette, tab: Provider, pass: u64, now: f64) -> Option<Gif> {
         self.drawn.clear();
@@ -751,12 +820,8 @@ impl GifPicker {
         if self.gifs.is_empty() {
             let text = if self.loading {
                 aurora_i18n::tr!("ui-chat-gif-loading").to_owned()
-            } else if self.favorites {
-                aurora_i18n::tr!("ui-chat-gif-no-favorites").to_owned()
-            } else if self.recent {
-                aurora_i18n::tr!("ui-chat-gif-no-recent").to_owned()
             } else {
-                aurora_i18n::tr!("ui-chat-gif-none").to_owned()
+                self.empty_note(tab)
             };
             note(ui, &text);
             return None;
@@ -842,7 +907,8 @@ impl GifPicker {
             ui.ctx().request_repaint_after(d);
         }
         if let Some(gif) = star {
-            self.settings.toggle_favorite(gif.provider, &gif.id);
+            let rating = self.kept_rating(&gif);
+            self.settings.toggle_favorite(gif.provider, &gif.id, rating);
             self.changed = true;
         }
         if last_row_shown && let Some((request, page)) = self.more() {
