@@ -927,6 +927,10 @@ impl Scene {
             if dist >= view.range {
                 continue;
             }
+            // (a photo of the scene without some avatars: nor their lights)
+            if world.photo_isolation.drops_worn_lights() && !crate::snapshot::isolate::object_visible(world, idx) {
+                continue;
+            }
             let mut position = center;
             let mut projector = None;
             let mut texture = None;
@@ -1847,6 +1851,44 @@ mod tests {
         assert_eq!(lit(true), [prim]);
         assert!(lit(false).is_empty());
         assert_eq!(lit(true), [prim], "back");
+    }
+
+    /// The photo's "Avatars" isolation: the lights an avatar left out wears
+    /// go with it, those of the scene and of the avatars picked stay.
+    #[test]
+    fn an_avatar_left_out_of_the_photo_takes_its_lights_along() {
+        use crate::snapshot::isolate::Mode;
+        let (mut world, mut scene, worn_prim, scene_prim) = crate::scene::picking::tests::scene_with_two_objects();
+        let (wearer, wearer_id) = world
+            .objects
+            .avatars()
+            .find(|(_, o)| o.full_id != world.agent_id)
+            .map(|(_, o)| (o.key.local_id, o.full_id))
+            .expect("another demo resident");
+        let center = world.objects.get(scene_prim).unwrap().position;
+        for prim in [worn_prim, scene_prim] {
+            world.objects.get_mut_untracked(prim).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+                color: [1.0, 0.8, 0.5, 1.0],
+                radius: 5.0,
+                cutoff: 0.0,
+                falloff: 0.75,
+            });
+            scene.light_objects.insert(prim);
+            (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        }
+        world.objects.get_mut(worn_prim).unwrap().parent_id = wearer;
+        let view = camera(center - Vec3::X * 3.0, Vec3::X);
+        let lit = |world: &World| {
+            let (mut objects, mut lights) = (vec![worn_prim, scene_prim], Vec::new());
+            scene.light_candidates(world, &view, Instant::now(), &mut objects, &mut lights);
+            lights.iter().map(|c| c.idx).collect::<Vec<_>>()
+        };
+        assert_eq!(lit(&world), [worn_prim, scene_prim], "no isolation");
+        world.photo_isolation.set_open(true);
+        world.photo_isolation.set_mode(Mode::Avatars);
+        assert_eq!(lit(&world), [scene_prim], "nobody picked");
+        world.photo_isolation.toggle(wearer_id);
+        assert_eq!(lit(&world), [worn_prim, scene_prim], "its wearer picked");
     }
 
     /// A probe is lit by the lights nearest to it, whichever way the camera

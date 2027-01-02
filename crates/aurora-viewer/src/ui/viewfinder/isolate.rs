@@ -1,17 +1,37 @@
 //! The viewfinder's isolation panel (issue #977): what the photo shows
-//! (everything, our avatar alone, or the avatars and objects chosen), the
-//! list of the chosen with a cross each, the button that chooses in the
-//! scene, and the transparent background. While choosing, the pointer over
-//! the photo's frame names what is under it, and a click adds or removes
-//! it (`app::photo_isolate`). HUDs are chosen like the rest; alone, they
-//! fill the frame unless the switch says otherwise. The rule is
-//! `snapshot::isolate`.
+//! (everything, our avatar alone, the avatars and objects chosen, or the
+//! whole scene with only the avatars picked), the list of the chosen with a
+//! cross each, the button that chooses in the scene, and the transparent
+//! background. While choosing, the pointer over the photo's frame names what
+//! is under it, and a click adds or removes it (`app::photo_isolate`). HUDs
+//! are chosen like the objects; alone, they fill the frame unless the switch
+//! says otherwise. The rule is `snapshot::isolate`.
 
 use super::controls::segmented;
 use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, side_panel, widgets};
 use crate::snapshot::isolate::Mode;
 use crate::theme::Palette;
 use egui::{Align2, Id, Order, Pos2, Rect, Sense, Vec2};
+
+/// How many of the `count` modes stand side by side: all of them where the
+/// `needed` width fits in `room`, else half, in two rows. Four words of some
+/// languages, or in a large text, do not fit in one.
+pub(in crate::ui) fn a_row(needed: f32, room: f32, count: usize) -> usize {
+    if needed <= room { count } else { count.div_ceil(2) }
+}
+
+/// The width of a cell of the panel's `segmented` that holds the longest of
+/// `labels`, the gap to the next cell included.
+fn widest(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font = bold(ui.ctx(), 12.0);
+    let width = |text: &&str| {
+        ui.painter()
+            .layout_no_wrap((*text).to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    labels.iter().map(width).fold(0.0, f32::max) + 6.0
+}
 
 /// What the panel and the choosing ask of the app.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +76,15 @@ pub struct IsolateRow {
     pub kind: RowKind,
 }
 
+/// What an empty list says in the Director, which has no HUDs; the photo
+/// mode's "My choice" has its own words.
+pub(in crate::ui) fn none_listed(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Avatars => aurora_i18n::tr!("photo-isolate-avatars-none"),
+        _ => aurora_i18n::tr!("photo-isolate-none"),
+    }
+}
+
 impl Viewfinder {
     /// The panel, left of the dock.
     /// `exposed`: why the photo keeps its background (`SnapshotUi::exposed`).
@@ -92,12 +121,22 @@ impl Viewfinder {
                         aurora_i18n::tr!("photo-isolate-chosen"),
                         aurora_i18n::tr!("photo-isolate-chosen-huds-tip"),
                     ),
+                    (
+                        Mode::Avatars,
+                        aurora_i18n::tr!("photo-isolate-avatars"),
+                        aurora_i18n::tr!("photo-isolate-avatars-tip"),
+                    ),
                 ];
                 let items: Vec<(&str, bool, &str)> = modes.iter().map(|(m, t, tip)| (*t, iso.mode == *m, *tip)).collect();
-                if let Some(i) = segmented(ui, p, &items, Some(ui.available_width())) {
-                    out.push(Out::Isolate(Isolate::Mode(modes[i].0)));
+                let labels: Vec<&str> = modes.iter().map(|(_, text, _)| *text).collect();
+                let room = ui.available_width();
+                let per_row = a_row(widest(ui, &labels) * labels.len() as f32, room, labels.len());
+                for (row, part) in items.chunks(per_row).enumerate() {
+                    if let Some(i) = segmented(ui, p, part, Some(room)) {
+                        out.push(Out::Isolate(Isolate::Mode(modes[row * per_row + i].0)));
+                    }
                 }
-                if iso.mode == Mode::Chosen {
+                if iso.mode.uses_list() {
                     ui.add_space(8.0);
                     self.isolate_list(ui, p, f, out);
                     ui.add_space(6.0);
@@ -125,7 +164,7 @@ impl Viewfinder {
                         out.push(Out::Isolate(Isolate::FillFrame(on)));
                     }
                 }
-                if iso.mode != Mode::Off {
+                if !iso.mode.keeps_scene() {
                     ui.add_space(8.0);
                     let mut on = iso.transparent;
                     // (light is added to a scene: it has none to fall on)
@@ -139,6 +178,8 @@ impl Viewfinder {
                     .on_disabled_hover_text(refused.unwrap_or_default());
                 }
                 let hint = match (iso.mode, iso.picking) {
+                    (Mode::Avatars, true) => Some(aurora_i18n::tr!("photo-isolate-avatars-pick-hint")),
+                    (Mode::Avatars, false) => Some(aurora_i18n::tr!("photo-isolate-avatars-hint")),
                     (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-huds-hint")),
                     (Mode::Off, _) => Some(aurora_i18n::tr!("photo-isolate-hint")),
                     _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
@@ -155,11 +196,11 @@ impl Viewfinder {
     /// What is chosen, a row each with its cross.
     fn isolate_list(&mut self, ui: &mut egui::Ui, p: &Palette, f: &Frame, out: &mut Vec<Out>) {
         if f.isolate_rows.is_empty() {
-            ui.label(
-                egui::RichText::new(aurora_i18n::tr!("photo-isolate-nothing"))
-                    .size(12.0)
-                    .color(p.muted),
-            );
+            let nothing = match f.isolation.mode {
+                Mode::Chosen => aurora_i18n::tr!("photo-isolate-nothing"),
+                mode => none_listed(mode),
+            };
+            ui.label(egui::RichText::new(nothing).size(12.0).color(p.muted));
             return;
         }
         crate::ui::scroll_area::ScrollArea::vertical()
@@ -223,5 +264,42 @@ impl Viewfinder {
                     );
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words of the modes fit in the panel and in the Director's window,
+    /// in one row or in two, in every language and at every text size (the
+    /// catalogues are read by name: the language of the run does not matter).
+    #[test]
+    fn the_modes_fit_in_every_language_at_every_text_size() {
+        const DIRECTOR: f32 = 320.0;
+        let keys = [
+            "photo-isolate-off",
+            "photo-isolate-own",
+            "photo-isolate-chosen",
+            "photo-isolate-avatars",
+        ];
+        for size in [1.0, 1.5, crate::settings::FONT_SCALE_MAX] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, size);
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                for (code, _) in aurora_i18n::available_languages() {
+                    let labels = keys.map(|key| aurora_i18n::text_in(code, key));
+                    let cell = widest(ui, &labels);
+                    let row = a_row(cell * 4.0, side_panel::WIDTH, 4) as f32;
+                    assert!(cell * row <= side_panel::WIDTH, "{code}, text {size}: {cell} by {row}");
+                    let options = labels.map(|label| (label, true));
+                    let width = |part: &[(&str, bool)]| widgets::segmented_size(ui, part).x;
+                    for part in options.chunks(a_row(width(&options), DIRECTOR, 4)) {
+                        assert!(width(part) <= DIRECTOR, "{code}, text {size}: the Director's");
+                    }
+                }
+            }));
+        }
+        assert_eq!((a_row(300.0, 360.0, 4), a_row(361.0, 360.0, 4)), (4, 2));
     }
 }

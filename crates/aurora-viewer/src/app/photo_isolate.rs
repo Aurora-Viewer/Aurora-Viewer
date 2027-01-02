@@ -25,7 +25,7 @@
 use super::App;
 use crate::snapshot::isolate;
 use crate::ui::viewfinder::{Isolate, IsolateRow, RowKind};
-use aurora_render::{DrawnMode, Renderer};
+use aurora_render::{DrawnFace, DrawnMode, Renderer};
 use uuid::Uuid;
 
 /// What a point asked of the renderer is for.
@@ -126,16 +126,22 @@ impl App {
             };
             self.snapshots.isolate_picks.remove(i);
             // the face in front: a strand of hair before the head
-            let root = drawn
-                .blend
-                .or(drawn.opaque)
-                .and_then(|f| self.scene.record_object(f.record))
-                .and_then(|(idx, _)| isolate::root_of(&self.world, idx))
-                .map(|(_, id)| id);
+            let root = |face: Option<DrawnFace>| {
+                let (idx, _) = self.scene.record_object(face?.record)?;
+                let (idx, id) = isolate::root_of(&self.world, idx)?;
+                Some((id, self.world.objects.get(idx).is_some_and(|o| o.is_avatar())))
+            };
+            let mut under = root(drawn.blend.or(drawn.opaque));
+            if pick != Pick::Anchor {
+                under = self.world.photo_isolation.reached(under, root(drawn.opaque));
+            }
+            let (root, avatar) = under.map(|(id, avatar)| (Some(id), avatar)).unwrap_or_default();
+            let pickable = self.world.photo_isolation.pickable(avatar);
+            let named = self.world.photo_isolation.names(avatar);
             match pick {
-                Pick::Hover => self.snapshots.isolate_hover = root,
+                Pick::Hover => self.snapshots.isolate_hover = root.filter(|_| named),
                 Pick::Toggle => {
-                    if let Some(id) = root {
+                    if let Some(id) = root.filter(|_| pickable) {
                         let added = self.world.photo_isolation.toggle(id);
                         log::info!("photo isolation: {id} {}", if added { "chosen" } else { "removed" });
                     }
@@ -184,7 +190,7 @@ impl App {
         let wanted: Vec<Uuid> = self
             .world
             .photo_isolation
-            .chosen()
+            .listed()
             .iter()
             .chain(self.world.photo_isolation.huds())
             .copied()
@@ -214,7 +220,7 @@ impl App {
     /// them out, nor in the local studio, which leaves the choices aside.
     pub(super) fn photo_picks_huds(&self) -> bool {
         self.panels.snapshot
-            && self.world.photo_isolation.picking
+            && self.world.photo_isolation.picks_huds()
             && !self.snapshots.ui.pano
             && !self.outfit_photo_mode()
             && !self.world.avatar_studio
@@ -315,9 +321,13 @@ impl App {
     /// (with whether it is chosen).
     pub(super) fn photo_isolate_rows(&self) -> (Vec<IsolateRow>, Option<(String, bool)>) {
         let iso = &self.world.photo_isolation;
-        let huds = if self.panels.snapshot { iso.huds() } else { &[] };
+        let huds = if self.panels.snapshot && iso.mode == isolate::Mode::Chosen {
+            iso.huds()
+        } else {
+            &[]
+        };
         let rows = iso
-            .chosen()
+            .listed()
             .iter()
             .chain(huds)
             .map(|id| {
@@ -328,17 +338,19 @@ impl App {
         let hover = self
             .snapshots
             .isolate_hover
-            .map(|id| (self.photo_isolate_name(&id).0, iso.is_chosen(&id)));
+            .map(|id| (self.photo_isolate_name(&id).0, iso.is_listed(&id)));
         (rows, hover)
     }
 
-    /// AURORA_DEMO_ISOLATE=<own|pick|hud>[-panel][-opaque][-keep][-back]
-    /// [-close][-place][-avatar][-square], with the
+    /// AURORA_DEMO_ISOLATE=<own|pick|avatars[-click]|hud>[-panel][-opaque][-keep]
+    /// [-back][-close][-place][-avatar][-square], with the
     /// photo mode open (AURORA_DEMO_SNAPSHOT): at frame 640 `own` shows our
     /// avatar alone on an empty background (`-opaque` keeping the sky and
     /// the ground); `pick` chooses in the scene instead, the pointer at the
     /// middle of the window, 70 % down (our avatar in the viewfinder) from
     /// frame 640 and a click there at 650, then stops choosing at 680;
+    /// `avatars` leaves every avatar out of the scene, and `avatars-click`
+    /// picks ours as `pick` does;
     /// `hud` (with AURORA_DEMO_HUDS) does the same over the HUD worn at the
     /// centre, on its card, which then fills the frame (`-place`: stays
     /// where it sits); `-avatar` adds our avatar to it, `-square` gives the
@@ -396,19 +408,23 @@ impl App {
             if picks {
                 iso.set_mode(isolate::Mode::Chosen);
                 iso.set_picking(true);
+            } else if words[0] == "avatars" {
+                iso.set_mode(isolate::Mode::Avatars);
+                iso.set_picking(words.contains(&"click"));
+                log::info!("isolation demo: the scene without avatars");
             } else {
                 iso.set_mode(isolate::Mode::Own);
                 log::info!("isolation demo: our avatar alone");
             }
         }
-        if picks {
+        if picks || words.contains(&"click") {
             if frame == 650 {
                 self.snapshots.isolate_point = Some((at, Pick::Toggle));
             } else if frame < 670 {
                 self.snapshots.isolate_point = Some((at, Pick::Hover));
             } else if frame == 680 && !words.contains(&"keep") {
                 iso.set_picking(false);
-                log::info!("isolation demo: choosing stopped, {} chosen", iso.chosen().len() + iso.huds().len());
+                log::info!("isolation demo: choosing stopped, {} chosen", iso.listed().len() + iso.huds().len());
             }
         }
     }
@@ -430,7 +446,8 @@ impl App {
             Isolate::Mode(mode) => {
                 iso.set_mode(mode);
                 // nothing chosen yet: straight to choosing
-                let nothing = iso.chosen().is_empty() && !(photo && iso.huds_alone());
+                // (not for the avatars shown: nobody is a photo too)
+                let nothing = iso.listed().is_empty() && !(photo && iso.huds_alone());
                 iso.set_picking(mode == isolate::Mode::Chosen && nothing);
             }
             Isolate::FillFrame(on) => iso.fill_huds = on,

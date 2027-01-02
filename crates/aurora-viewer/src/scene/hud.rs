@@ -116,7 +116,7 @@ impl Scene {
         let fill = if world.hud_fill { self.hud_fill(world, size) } else { None };
         // choosing for the photo's isolation: those chosen are outlined
         let photo = &world.photo_isolation;
-        let photo_picks = photo.picking && !photo.huds().is_empty();
+        let photo_picks = photo.picks_huds() && !photo.huds().is_empty();
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
         let mut blend = Vec::new();

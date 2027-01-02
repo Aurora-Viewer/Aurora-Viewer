@@ -4754,7 +4754,7 @@ impl Scene {
         }
         self.photo_marks.clear();
         if iso.picking {
-            let mut stack: Vec<usize> = iso.chosen().iter().filter_map(|id| world.objects.index_of_uuid(id)).collect();
+            let mut stack: Vec<usize> = iso.listed().iter().filter_map(|id| world.objects.index_of_uuid(id)).collect();
             while let Some(idx) = stack.pop() {
                 if self.photo_marks.insert(idx)
                     && let Some(o) = world.objects.get(idx)

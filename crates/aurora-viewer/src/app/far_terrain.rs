@@ -267,7 +267,9 @@ impl App {
         // (nothing left to build around, and all of the world drawn)
         let stats = &self.scene.stats;
         let quiet = stats.geom_pending == 0 && stats.sync_backlog == 0 && stats.jobs < 8;
-        let whole = self.settings.debug.hidden_types == Default::default() && !self.world.photo_isolation.applied();
+        // (avatars and what they wear are never in the far land's pictures:
+        // an isolation that leaves out nobody but avatars stops nothing)
+        let whole = self.settings.debug.hidden_types == Default::default() && self.world.photo_isolation.scene_whole();
         let ground = self.world.ground_height(self.camera.position);
         let frame = far.update(
             &mut self.world,

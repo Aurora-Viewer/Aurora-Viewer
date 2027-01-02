@@ -206,8 +206,10 @@ fn photo_isolation_hides_portal_surfaces_without_retiring_portals_or_clearance()
         assert_eq!(state.visible(&world).count(), 1, "choosing shows the world");
         world.photo_isolation.picking = false;
     }
-    world.photo_isolation.mode = Mode::Off;
-    assert_eq!(state.visible(&world).count(), 1);
+    for mode in [Mode::Off, Mode::Avatars] {
+        world.photo_isolation.mode = mode;
+        assert_eq!(state.visible(&world).count(), 1, "the scene is in the photo");
+    }
     world.photo_isolation.mode = Mode::Own;
     world.photo_isolation.open = false;
     assert_eq!(state.visible(&world).count(), 1, "closing photo mode restores the surface");

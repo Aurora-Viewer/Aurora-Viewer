@@ -806,8 +806,9 @@ pub(super) fn film_format(format: recorder::Format) -> &'static str {
 
 /// The photo mode's isolation, for the film: everything, our avatar alone,
 /// or the avatars and objects chosen in the scene, on an empty background or
-/// not. The same state, rule and choices as the photo's (`snapshot::isolate`,
-/// `ui::viewfinder::isolate`): what is chosen here is chosen there.
+/// not; or the whole scene with only the avatars picked. The same state, rule
+/// and choices as the photo's (`snapshot::isolate`, `ui::viewfinder::isolate`):
+/// what is chosen here is chosen there.
 fn isolate_section(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -816,19 +817,27 @@ fn isolate_section(
     out: &mut Vec<Isolate>,
     key: &mut Option<[u8; 3]>,
 ) {
-    let modes = [Shown::Off, Shown::Own, Shown::Chosen];
-    let mut mode = modes.iter().position(|shown| *shown == iso.mode).unwrap_or(0);
+    let modes = [Shown::Off, Shown::Own, Shown::Chosen, Shown::Avatars];
+    let mode = modes.iter().position(|shown| *shown == iso.mode).unwrap_or(0);
     let options = [
         (aurora_i18n::tr!("photo-isolate-off"), true),
         (aurora_i18n::tr!("photo-isolate-own"), true),
         (aurora_i18n::tr!("photo-isolate-chosen"), true),
+        (aurora_i18n::tr!("photo-isolate-avatars"), true),
     ];
-    if widgets::segmented(ui, p, &mut mode, &options) {
-        out.push(Isolate::Mode(modes[mode]));
+    let needed = widgets::segmented_size(ui, &options).x;
+    let per_row = super::viewfinder::a_row(needed, ui.available_width(), options.len());
+    for (row, part) in options.chunks(per_row).enumerate() {
+        // (past the row's end where the mode is in the other one)
+        let first = row * per_row;
+        let mut at = mode.checked_sub(first).unwrap_or(usize::MAX);
+        if widgets::segmented(ui, p, &mut at, part) {
+            out.push(Isolate::Mode(modes[first + at]));
+        }
     }
-    if iso.mode == Shown::Chosen {
+    if iso.mode.uses_list() {
         if rows.is_empty() {
-            ui.label(RichText::new(aurora_i18n::tr!("photo-isolate-none")).size(12.0).color(p.muted));
+            ui.label(RichText::new(super::viewfinder::none_listed(iso.mode)).size(12.0).color(p.muted));
         }
         for row in rows {
             ui.horizontal(|ui| {
@@ -846,11 +855,17 @@ fn isolate_section(
         if widgets::action_button(ui, p, glyph, label, kind, text_button_size(ui)).clicked() {
             out.push(Isolate::Picking(!iso.picking));
         }
-        if iso.picking {
-            ui.label(RichText::new(aurora_i18n::tr!("photo-isolate-pick-hint")).size(12.0).color(p.muted));
+        let hint = match (iso.mode, iso.picking) {
+            (Shown::Avatars, true) => Some(aurora_i18n::tr!("photo-isolate-avatars-pick-hint")),
+            (Shown::Avatars, false) => Some(aurora_i18n::tr!("photo-isolate-avatars-hint")),
+            (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-hint")),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            ui.label(RichText::new(hint).size(12.0).color(p.muted));
         }
     }
-    if iso.mode != Shown::Off {
+    if !iso.mode.keeps_scene() {
         let mut empty = iso.transparent;
         if widgets::checkbox(ui, p, &mut empty, aurora_i18n::tr!("director-isolate-empty"))
             .on_hover_text(aurora_i18n::tr!("director-isolate-empty-tip"))
