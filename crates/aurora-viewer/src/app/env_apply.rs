@@ -229,7 +229,16 @@ impl App {
                 real_time: self.settings.night_sky_hour == crate::world::night_sky::StarHour::RealTime,
                 changed: false,
             });
+        let s = &self.settings;
+        let balance = [s.sun_gain, s.ambient_gain, s.reflection_gain];
+        self.env_ui.balance = balance;
+        self.env_ui.classic_sky = !self.options_ui.sky_tone_mapped;
         let reset = self.env_ui.show_lighting(ctx, p, &mut self.world.eep, &mut open);
+        if self.env_ui.balance != balance {
+            let s = &mut self.settings;
+            [s.sun_gain, s.ambient_gain, s.reflection_gain] = self.env_ui.balance;
+            self.lighting_unsaved = true;
+        }
         if open {
             self.set_env_beacons(self.env_ui.beacons);
         }
@@ -240,10 +249,10 @@ impl App {
             self.settings.night_sky_latitude = night.latitude;
             self.settings.night_sky_longitude = night.longitude;
             self.settings.sync_night_sky();
-            self.night_sky_unsaved = true;
+            self.lighting_unsaved = true;
         }
-        if self.night_sky_unsaved && !ctx.input(|i| i.pointer.any_down()) {
-            self.night_sky_unsaved = false;
+        if self.lighting_unsaved && !ctx.input(|i| i.pointer.any_down()) {
+            self.lighting_unsaved = false;
             self.settings.save();
         }
         self.lighting_was_open = open;

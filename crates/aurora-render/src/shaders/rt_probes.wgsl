@@ -189,6 +189,13 @@ fn probes_along(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, ambl
 // where one covers it (`shade_pbr`'s `amb` and `lit`), the sky's hemisphere
 // without probes.
 fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> ProbeLight {
+    let a = ambient_as_captured(lit, p, n);
+    let gain = lit.sky_horizon.w;
+    return ProbeLight(a.rgb * gain, a.lit * gain, a.covered);
+}
+
+// `ambient_at` before the ambient gain, which the probes' maps do not carry.
+fn ambient_as_captured(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> ProbeLight {
     let sky = ProbeLight(hemisphere(lit, n), vec3<f32>(0.0), false);
     if (probe_set.enabled == 0u) {
         return sky;

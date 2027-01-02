@@ -34,7 +34,11 @@
 // share of the sky the volume sees there, and the light the faces around
 // bounce: a PBR face by its Fresnel
 // share (common.wgsl `shade_pbr`), a legacy one by its glossy environment
-// (rt_common.wgsl `legacy_mirror`).
+// (rt_common.wgsl `legacy_mirror`). Light balance's reflection gain is on
+// the sky mirrored here as on the faces the view sees. The light the faces
+// around bounce takes it below 1 only: it is read from the volume these
+// hits fill, and above 1 a bright metal's bounces would grow each time
+// round instead of converging.
 // `ray`: from the ray's origin to the hit. `snow`: how much of it lying
 // snow covers (rt_snow.wgsl `snow_on_hit`; `base` has its colour already):
 // no mirror, no metal and no glow under it, as the view draws the snow over
@@ -61,10 +65,14 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
     let v = -normalize(ray);
     let grazing = 1.0 - max(dot(s.normal, v), 0.0);
     let along = reflect(-v, s.normal);
+    // Light balance's reflection gain: on the mirrored sky, and on the bounced
+    // light no higher than 1 (above)
+    let gain = lit.clouds.z;
+    let less = min(gain, 1.0);
     if (hit_uses_pbr(s.record, flags)) {
         let packed = pbr_packed(s.record, s.uv, lod);
         let metallic = packed.z * (1.0 - snow);
-        let mirrored = sky_mirrored(lit, along, packed.y) * open + around;
+        let mirrored = sky_mirrored(lit, along, packed.y) * open * gain + around * less;
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
         let sent = hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, reach, bounced)
@@ -74,9 +82,17 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
     var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, reach, bounced);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, diffuse);
-        diffuse = diffuse * mix(m.w, 1.0, snow) + m.xyz * (1.0 - snow) * (sky_along(lit, along) * open + around);
+        let sky = sky_along(lit, along) * open;
+        let mirrored = sky * gain + around * less;
+        // (the environment covers the gloss as it does the face's colour)
+        let gloss = m.gloss * mix(1.0, m.kept, less);
+        // (where the gloss takes light from the face, a high gain takes no
+        // more of it, as object.wgsl `legacy_light`; nothing up to a gain of 1)
+        let spared = min(gloss, vec3<f32>(0.0)) * sky * (less - gain);
+        let kept = mix(mix(1.0, m.kept, less), 1.0, snow);
+        diffuse = diffuse * kept + ((gloss + m.env) * mirrored + spared) * (1.0 - snow);
         // (by the share that a lamp gives it)
-        hit_taken *= mix(m.w, 1.0, snow);
+        hit_taken *= kept;
     }
     return diffuse * hit_left(diffuse) + glow;
 }
@@ -135,11 +151,13 @@ fn hit_reach(lit: HitLight, open: f32) -> f32 {
 // hits leave out what a face takes of it from them: that share is bounced
 // once.
 fn sky_sent(lit: HitLight, n: vec3<f32>) -> vec3<f32> {
+    // the ambient gain over the sky's colour and its cloud share alike
+    let gain = lit.sky_horizon.w;
     let sky = hemisphere(lit, n);
     if (lit.clouds.y <= 0.0) {
-        return sky;
+        return sky * gain;
     }
     // common.wgsl `ll_ambient_lighting`
     let a = min(abs(dot(n, lit.light.xyz)), 1.0) * 0.5;
-    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0));
+    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0)) * gain;
 }

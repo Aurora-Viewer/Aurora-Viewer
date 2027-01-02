@@ -118,6 +118,9 @@ pub(super) struct Lit {
     sun: Vec3,
     colors: [Vec3; 5],
     fog: f32,
+    /// Light balance's ambient and reflection gains (the sunlight's is in the
+    /// sun's colour).
+    gains: [f32; 2],
     water: aurora_render::WaterParams,
     sky: aurora_render::SkyParams,
     /// The rain or the snow, whether there are clouds, the volumetric fog.
@@ -131,6 +134,7 @@ impl Lit {
             sun: f.sun_dir,
             colors: [f.sun_color, f.sky_zenith, f.sky_horizon, f.ground_color, f.fog_color],
             fog: f.fog_density,
+            gains: [f.ambient_gain, f.reflection_gain],
             water: f.water,
             sky: f.sky,
             weather: (f.rain, f.clouds.is_some(), f.fog.map(|fog| (fog.density, fog.height))),
@@ -150,6 +154,7 @@ impl Lit {
             && self.sun.distance(other.sun) < 2e-3
             && self.colors.iter().zip(&other.colors).all(|(a, b)| near(*a, *b))
             && close(self.fog, other.fog)
+            && self.gains == other.gains
             && alike(&self.sky, &other.sky)
             && close(self.weather.0, other.weather.0)
             && (self.weather.1, self.weather.2) == (other.weather.1, other.weather.2)
@@ -984,6 +989,7 @@ mod tests {
             sun: Vec3::new(0.6, 0.0, 0.8),
             colors: [Vec3::splat(0.5); 5],
             fog: 0.01,
+            gains: [1.0; 2],
             water: aurora_render::WaterParams::default(),
             sky: aurora_render::SkyParams {
                 gamma: 1.0,
@@ -1004,7 +1010,9 @@ mod tests {
             ..lit()
         };
         assert!(was.same(&sun), "a few seconds later");
-        let mut other = [(); 9].map(|()| lit());
+        let mut other = [(); 11].map(|()| lit());
+        other[9].gains = [0.0, 1.0];
+        other[10].gains = [1.0, 1.01];
         Arc::make_mut(&mut other[5].lights)[0].falloff = 0.8;
         Arc::make_mut(&mut other[6].lights)[0].source_radius = 0.3;
         other[7].water.fog_color.x += 0.1;

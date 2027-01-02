@@ -30,6 +30,7 @@
 //! LGPL 2.1.
 
 use super::widgets::{self, ChoiceList as _, Floater};
+use crate::light_balance::{FILL_SCALE, GainScale, SUN_SCALE, hundredths};
 use crate::theme::Palette;
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
@@ -169,6 +170,12 @@ pub struct EnvironmentUi {
     confirm_reset: bool,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
+    /// "Personal lighting"'s "Light balance": the gains of sunlight, ambient
+    /// light and reflections (kept by the app in the settings).
+    pub balance: [f32; 3],
+    /// The sky shown is a classic one, which the gains leave as it is (kept by
+    /// the app).
+    pub classic_sky: bool,
     /// Where the real night sky is seen from (kept by the app in the
     /// settings; `None` with the Legacy Viewer's stars).
     pub night: Option<NightSkyPick>,
@@ -572,6 +579,9 @@ impl EnvironmentUi {
         .fixed()
         .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
         .show(ctx, p, open, |ui| {
+            // first and without a local sky: it acts on whatever sky is shown
+            light_balance(ui, p, &mut self.balance, self.classic_sky);
+            widgets::divider(ui, p);
             let Some(mut s) = eep.personal_sky() else {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
@@ -703,27 +713,7 @@ impl EnvironmentUi {
                 night_sky_rows(ui, p, night);
             }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if self.confirm_reset {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
-                            .size(12.0)
-                            .color(p.ink),
-                    );
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
-                        self.confirm_reset = false;
-                        out = Some(EnvAction::Shared);
-                    }
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                        self.confirm_reset = false;
-                    }
-                } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
-                    .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
-                    .clicked()
-                {
-                    self.confirm_reset = true;
-                }
-            });
+            out = foot_reset(ui, p, &mut self.confirm_reset, &mut self.balance);
             if !same_sky(&before, &s) {
                 eep.edit_personal(|sky| {
                     *sky = s;
@@ -811,6 +801,82 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
     });
 }
 
+/// The foot of "Personal lighting": "Reset" asks once ("Return to shared
+/// environment?"), then returns [`EnvAction::Shared`] and sets the light
+/// balance (`gains`) back to 1 with it: with gains left on, the picture would
+/// not be the shared environment. Only this button does so: the other ways back
+/// to the shared environment leave the user's gains.
+fn foot_reset(ui: &mut egui::Ui, p: &Palette, asked: &mut bool, gains: &mut [f32; 3]) -> Option<EnvAction> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        if *asked {
+            ui.label(
+                RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
+                    .size(12.0)
+                    .color(p.ink),
+            );
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
+                *asked = false;
+                *gains = [1.0; 3];
+                out = Some(EnvAction::Shared);
+            }
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
+                *asked = false;
+            }
+        } else {
+            let hint = format!(
+                "{}\n{}",
+                aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"),
+                aurora_i18n::tr!("lighting-reset-also-balance")
+            );
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                *asked = true;
+            }
+        }
+    });
+    out
+}
+
+/// The balance of sunlight, ambient light and reflections (`gains`, in that
+/// order). The values are settings, not part of the sky.
+fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_sky: bool) {
+    section(ui, p, aurora_i18n::tr!("lighting-balance"));
+    if classic_sky {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("lighting-balance-classic-sky"))
+                .size(11.0)
+                .color(p.muted),
+        );
+    }
+    let [sun, ambient, reflection] = gains;
+    ui.add_enabled_ui(!classic_sky, |ui| {
+        gain_slider(ui, p, aurora_i18n::tr!("lighting-sun-gain"), sun, SUN_SCALE).on_hover_text(aurora_i18n::tr!("lighting-sun-gain-help"));
+        // (the sky has an "Ambient" of its own further down)
+        gain_slider(ui, p, aurora_i18n::tr!("lighting-ambient-gain"), ambient, FILL_SCALE)
+            .on_hover_text(aurora_i18n::tr!("lighting-ambient-gain-help"));
+        gain_slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, FILL_SCALE)
+            .on_hover_text(aurora_i18n::tr!("lighting-reflection-gain-help"));
+        ui.horizontal_wrapped(|ui| {
+            if let Some(stops) = crate::light_balance::contrast_stops(*sun, *ambient) {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!(
+                        "lighting-contrast",
+                        stops = aurora_i18n::number_text(&format!("{stops:+.1}"))
+                    ))
+                    .size(11.0)
+                    .color(p.muted_dim),
+                );
+            }
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("lighting-reset-balance")).clicked() {
+                (*sun, *ambient, *reflection) = (1.0, 1.0, 1.0);
+            }
+        });
+    });
+}
+
 fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
     ui.add_space(2.0);
     ui.label(RichText::new(title).size(13.0).strong().color(p.ink));
@@ -830,14 +896,7 @@ pub(super) fn slider_w(
     label_w: f32,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 18.0), egui::Sense::hover());
-        ui.painter().text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
-            p.ink,
-        );
+        slider_label(ui, p, label, label_w);
         // clamped and stepped when moved only: a value off the 0.01 steps
         // (any real sky) stays as it is, and the settings unchanged
         ui.add(widgets::restricted_number(
@@ -849,6 +908,117 @@ pub(super) fn slider_w(
                 .trailing_fill(true),
             widgets::TextPolicy::Decimal,
         ))
+    })
+    .inner
+}
+
+fn slider_label(ui: &mut egui::Ui, p: &Palette, label: &str, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), egui::Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        p.ink,
+    );
+}
+
+/// A [`slider`] for a gain of the light balance: the handle along
+/// [`GainScale`] (gain 1 in its middle, finer toward 0), the number the gain
+/// itself. The response is the handle's and the number's.
+pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mut f32, scale: GainScale) -> egui::Response {
+    ui.horizontal(|ui| {
+        slider_label(ui, p, label, 130.0);
+        let before = *gain;
+        let track = ui.add(
+            egui::Slider::from_get_set(0.0..=1.0, |at| {
+                if let Some(at) = at {
+                    *gain = scale.gain_at(at as f32);
+                }
+                f64::from(scale.at(*gain))
+            })
+            .show_value(false)
+            // set when moved only, as `slider`: egui's default writes the value
+            // back each frame, which would round a saved 2.999 to 3
+            .clamping(egui::SliderClamping::Edits)
+            // (egui would pull the handle off the pointer, to round places)
+            .smart_aim(false)
+            .trailing_fill(true),
+        );
+        // An arrow key moves the gain by a hundredth: by a point of the
+        // handle it would stay at 0, and at 1 within the catch.
+        // (asked outside `ui.input`, which holds the context's lock)
+        let focused = track.has_focus();
+        let presses = ui.input(|input| {
+            use egui::{Key, accesskit::Action};
+            let keys = |key| if focused { input.num_presses(key) as i32 } else { 0 };
+            let asked = |action| input.num_accesskit_action_requests(track.id, action) as i32;
+            keys(Key::ArrowRight) - keys(Key::ArrowLeft) + asked(Action::Increment) - asked(Action::Decrement)
+        });
+        if presses != 0 {
+            *gain = scale.stepped(before, presses);
+        }
+        // A screen reader asks for a gain, which egui takes for a place.
+        let asked = ui.input(|input| {
+            use egui::accesskit::{Action, ActionData};
+            input
+                .accesskit_action_requests(track.id, Action::SetValue)
+                .filter_map(|request| match request.data {
+                    Some(ActionData::NumericValue(value)) => Some(value as f32),
+                    _ => None,
+                })
+                // the last of a frame's requests, as egui's own slider
+                .last()
+        });
+        if let Some(asked) = asked {
+            *gain = scale.clamp(hundredths(asked));
+        }
+        // typed or dragged: as `slider`'s number
+        let number = ui.add(widgets::restricted_number(
+            egui::DragValue::from_get_set(|typed| {
+                if let Some(typed) = typed {
+                    *gain = scale.clamp(hundredths(typed as f32));
+                }
+                f64::from(*gain)
+            })
+            .custom_parser(aurora_i18n::parse_number)
+            .range(0.0..=f64::from(scale.top))
+            .clamp_existing_to_range(false)
+            .speed(0.01)
+            .max_decimals(2),
+            widgets::TextPolicy::Decimal,
+        ));
+        // egui's slider and number take a screen reader's request when they
+        // are gray too, and take a value that is no number with it.
+        let refused = !ui.is_enabled()
+            || ui.input(|input| {
+                use egui::accesskit::{Action, ActionData};
+                [track.id, number.id].into_iter().any(|id| {
+                    input
+                        .accesskit_action_requests(id, Action::SetValue)
+                        .any(|request| matches!(request.data, Some(ActionData::NumericValue(value)) if !value.is_finite()))
+                })
+            });
+        if refused {
+            *gain = before;
+        }
+        // ... and hears the gain and its ends, not the handle's place in 0..1.
+        ui.ctx().accesskit_node_builder(track.id, |node| {
+            node.set_label(label);
+            node.set_numeric_value(f64::from(*gain));
+            node.set_max_numeric_value(f64::from(scale.top));
+            node.set_numeric_value_step(0.01);
+        });
+        // the number has the same name as its handle
+        ui.ctx().accesskit_node_builder(number.id, |node| node.set_label(label));
+        let mut response = track | number;
+        if refused {
+            // egui has marked the request it took, which is put back above
+            response.flags.remove(egui::response::Flags::CHANGED);
+        } else if *gain != before {
+            response.mark_changed();
+        }
+        response
     })
     .inner
 }
@@ -1264,6 +1434,7 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
 
     fn selector_modes_id() -> egui::Id {
         egui::Id::unique("environment-selector-width-modes-test")
@@ -1649,5 +1820,286 @@ mod tests {
         assert!(d.y < -0.99, "90° is south of east: {d}");
         let (_, e) = azimuth_elevation(rotation_from(0.0, 90.0));
         assert!((e - 90.0).abs() < 0.1, "{e}");
+    }
+
+    #[test]
+    fn light_balance_drawn_changes_nothing() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut gains = [6.543, 0.0, 2.999];
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                light_balance(ui, &p, &mut gains, false);
+                light_balance(ui, &p, &mut gains, true);
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(gains, [6.543, 0.0, 2.999]);
+    }
+
+    /// A sunlight gain slider, its handle's travel as wide as in "Personal
+    /// lighting": the rect from the rail's left end to the number's right.
+    fn draw_gain(ui: &mut egui::Ui, gain: &mut f32) -> egui::Response {
+        let p = crate::theme::Theme::default().palette();
+        ui.spacing_mut().slider_width = 160.0;
+        gain_slider(ui, &p, "gain", gain, SUN_SCALE)
+    }
+
+    fn gain_frame(frames: &mut Frames, gain: &mut f32, events: Vec<egui::Event>) -> egui::Response {
+        let mut response = None;
+        frames.run(events, |ui| response = Some(draw_gain(ui, gain)));
+        response.expect("drawn")
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_gain_slider_reaches_its_ends_and_has_one_in_its_middle() {
+        for (x, expected) in [(0.5, 0.0), (80.0, 1.0), (159.5, 8.0)] {
+            let (mut frames, mut gain) = (Frames::new(), 0.5);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            let pos = egui::pos2(rect.left() + x, rect.center().y);
+            frames.click(pos, |ui| {
+                draw_gain(ui, &mut gain);
+            });
+            assert_eq!(gain, expected, "pressed at {x}");
+        }
+    }
+
+    #[test]
+    fn a_small_drag_in_the_middle_of_a_gain_slider_does_not_skip_one() {
+        for offset in [0.0, 0.25, 0.5, 0.75] {
+            let (mut frames, mut gain) = (Frames::new(), 1.0);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            let at = |x: f32| egui::pos2(rect.left() + x + offset, rect.center().y);
+            let down = vec![egui::Event::PointerMoved(at(60.0)), pointer(at(60.0), true)];
+            gain_frame(&mut frames, &mut gain, down);
+            let seen: Vec<f32> = (60..=100)
+                .map(|x| {
+                    gain_frame(&mut frames, &mut gain, vec![egui::Event::PointerMoved(at(x as f32))]);
+                    gain
+                })
+                .collect();
+            assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "{seen:?}");
+            assert!(seen[0] < 1.0 && seen[seen.len() - 1] > 1.0, "{seen:?}");
+            assert!(seen.contains(&1.0), "offset {offset}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn arrow_keys_step_a_gain_slider_by_a_hundredth_at_zero_and_one() {
+        use egui::Key::{ArrowLeft, ArrowRight};
+        let (mut frames, mut gain) = (Frames::new(), 0.0);
+        let handle = gain_frame(&mut frames, &mut gain, Vec::new()).id;
+        frames.ctx.memory_mut(|m| m.request_focus(handle));
+        // (a frame with the focus: the arrows then stay with the handle)
+        gain_frame(&mut frames, &mut gain, Vec::new());
+        for (from, arrow, to) in [
+            (0.0, ArrowRight, 0.01),
+            (0.01, ArrowLeft, 0.0),
+            (1.0, ArrowRight, 1.01),
+            (1.0, ArrowLeft, 0.99),
+            (1.01, ArrowLeft, 1.0),
+            (8.0, ArrowRight, 8.0),
+        ] {
+            gain = from;
+            gain_frame(&mut frames, &mut gain, vec![key(arrow, true)]);
+            gain_frame(&mut frames, &mut gain, vec![key(arrow, false)]);
+            assert_eq!(gain, to, "{arrow:?} from {from}");
+        }
+    }
+
+    #[test]
+    fn the_wheel_leaves_a_gain_slider_alone() {
+        for value in [0.0, 1.0] {
+            let (mut frames, mut gain) = (Frames::new(), value);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            for x in [rect.left() + 40.0, rect.right() - 10.0] {
+                let over = egui::Event::PointerMoved(egui::pos2(x, rect.center().y));
+                let turn = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                };
+                gain_frame(&mut frames, &mut gain, vec![over, turn]);
+                gain_frame(&mut frames, &mut gain, Vec::new());
+            }
+            assert_eq!(gain, value);
+        }
+    }
+
+    #[test]
+    fn a_screen_reader_hears_and_sets_the_gain_not_the_handle() {
+        use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+        let (mut frames, mut gain) = (Frames::new(), 1.0);
+        frames.ctx.enable_accesskit();
+        let handle = gain_frame(&mut frames, &mut gain, Vec::new()).id;
+        let heard = |frames: &mut Frames, gain: &mut f32| {
+            let (_, platform) = frames.run_with_output(Vec::new(), |ui| {
+                draw_gain(ui, gain);
+            });
+            let update = platform.accesskit_update.expect("a tree");
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == handle.accesskit_id())
+                .expect("the handle");
+            (node.label().map(str::to_owned), node.numeric_value(), node.max_numeric_value())
+        };
+        assert_eq!(heard(&mut frames, &mut gain), (Some("gain".to_owned()), Some(1.0), Some(8.0)));
+        let request = |action, data| {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: handle.accesskit_id(),
+                data,
+            })
+        };
+        for (action, data, expected) in [
+            (Action::SetValue, Some(ActionData::NumericValue(2.5)), 2.5),
+            (Action::SetValue, Some(ActionData::NumericValue(20.0)), 8.0),
+            (Action::SetValue, Some(ActionData::NumericValue(0.5)), 0.5),
+            (Action::Increment, None, 0.51),
+            (Action::Decrement, None, 0.5),
+        ] {
+            gain_frame(&mut frames, &mut gain, vec![request(action, data)]);
+            assert_eq!(gain, expected, "{action:?}");
+            assert_eq!(heard(&mut frames, &mut gain).1, Some(f64::from(expected)));
+        }
+        // of two requests in one frame the last one holds
+        let two = [3.0, 4.0].map(|value| request(Action::SetValue, Some(ActionData::NumericValue(value))));
+        gain_frame(&mut frames, &mut gain, two.to_vec());
+        assert_eq!(gain, 4.0);
+        gain_frame(
+            &mut frames,
+            &mut gain,
+            vec![request(Action::SetValue, Some(ActionData::NumericValue(0.5)))],
+        );
+        // The number beside the handle can be asked too. Neither takes a value
+        // that is no number, and gray ones take nothing.
+        let (_, platform) = frames.run_with_output(Vec::new(), |ui| {
+            draw_gain(ui, &mut gain);
+        });
+        let nodes = platform.accesskit_update.expect("a tree").nodes;
+        let (number, node) = nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::SpinButton)
+            .expect("the number");
+        assert_eq!(node.label(), Some("gain"));
+        let set = |value| (Action::SetValue, Some(ActionData::NumericValue(value)));
+        for target in [handle.accesskit_id(), *number] {
+            for (gray, (action, data)) in [
+                (false, set(f64::NAN)),
+                (false, set(f64::INFINITY)),
+                (false, set(f64::NEG_INFINITY)),
+                (true, set(3.0)),
+                (true, (Action::Increment, None)),
+                (true, (Action::Decrement, None)),
+            ] {
+                let request = egui::Event::AccessKitActionRequest(ActionRequest {
+                    action,
+                    target_tree: TreeId::ROOT,
+                    target_node: target,
+                    data: data.clone(),
+                });
+                let mut changed = false;
+                frames.run(vec![request], |ui| {
+                    if gray {
+                        ui.disable();
+                    }
+                    changed |= draw_gain(ui, &mut gain).changed();
+                });
+                assert_eq!((gain, changed), (0.5, false), "{action:?} {data:?}, gray: {gray}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gain_can_be_typed() {
+        for (typed, expected) in [("2.5", 2.5), ("9", 8.0), ("0", 0.0), ("1.234", 1.23)] {
+            let (mut frames, mut gain) = (Frames::new(), 1.0);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            frames.click(egui::pos2(rect.right() - 10.0, rect.center().y), |ui| {
+                draw_gain(ui, &mut gain);
+            });
+            gain_frame(&mut frames, &mut gain, Vec::new());
+            gain_frame(&mut frames, &mut gain, vec![egui::Event::Text(typed.to_owned())]);
+            gain_frame(&mut frames, &mut gain, vec![key(egui::Key::Enter, true)]);
+            gain_frame(&mut frames, &mut gain, Vec::new());
+            assert_eq!(gain, expected, "typed {typed}");
+        }
+    }
+
+    /// Clicks the foot's "Reset", then `answer` under its question: what the
+    /// window asks of the app, and the gains afterwards.
+    fn answer_the_foot_reset(answer: &str) -> (Option<EnvAction>, [f32; 3]) {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let (mut asked, mut gains, mut out) = (false, [3.0, 0.5, 0.0], None);
+        for label in [aurora_i18n::tr!("common-reset"), answer] {
+            let mut draw = |ui: &mut egui::Ui| out = foot_reset(ui, &p, &mut asked, &mut gains).or(out);
+            let texts = frames.run(Vec::new(), &mut draw);
+            frames.click(painted(&texts, label).rect.center(), &mut draw);
+        }
+        assert!(!asked, "the question is answered");
+        (out, gains)
+    }
+
+    #[test]
+    fn a_confirmed_foot_reset_sets_the_light_balance_back() {
+        let (out, gains) = answer_the_foot_reset(aurora_i18n::tr!("common-yes"));
+        assert_eq!(out, Some(EnvAction::Shared));
+        assert_eq!(gains, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_declined_foot_reset_keeps_the_light_balance() {
+        let (out, gains) = answer_the_foot_reset(aurora_i18n::tr!("common-no"));
+        assert_eq!(out, None);
+        assert_eq!(gains, [3.0, 0.5, 0.0]);
+    }
+
+    /// The lists' own way back to the shared environment (the restore button,
+    /// also in Quick preferences) is not the foot's "Reset".
+    #[test]
+    fn the_lists_shared_environment_keeps_the_light_balance() {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let mut window = EnvironmentUi {
+            balance: [3.0, 0.5, 0.0],
+            ..Default::default()
+        };
+        let (mut lighting, mut out) = (false, Vec::new());
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.set_max_width(360.0);
+            window.selector_body(ui, &p, LocalView::SHARED, false, None, 100.0, &mut lighting, None, &mut out);
+        };
+        let texts = frames.run(Vec::new(), &mut draw);
+        // the restore button stands right after "Personal lighting…"
+        let button = painted(&texts, aurora_i18n::tr!("common-personal-lighting")).rect;
+        for x in (8..40).step_by(4) {
+            frames.click(egui::pos2(button.right() + x as f32, button.center().y), &mut draw);
+        }
+        assert!(out.contains(&EnvAction::Shared), "the restore button was not hit: {out:?}");
+        assert_eq!(window.balance, [3.0, 0.5, 0.0]);
     }
 }

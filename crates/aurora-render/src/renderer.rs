@@ -752,6 +752,10 @@ fn irradiance_pass_uniforms(u: &mut FrameU, sky: &SkyParams, light_scale: f32, l
     u.sky_zenith = no_light(u.sky_zenith);
     u.sky_horizon = no_light(u.sky_horizon);
     u.ground_color = no_light(u.ground_color);
+    // the view applies the ambient and reflection gains to what it reads
+    // from this map: captured with them, they would count twice
+    u.ground_color[3] = 1.0;
+    u.sky_horizon[3] = 1.0;
     u.sky_cloud_color[3] = 0.0;
     // The irradiance capture just changed the ambient and both blue
     // colours. Recompute its own atmosphere, preserving the cloud shadow.
@@ -16302,8 +16306,10 @@ impl Backend {
         u.sun_dir = f.sun_dir.normalize_or(Vec3::Z).extend(f.sun_visible).to_array();
         u.sun_color = f.sun_color.extend(1.0).to_array();
         u.sky_zenith = f.sky_zenith.extend(1.0).to_array();
-        u.sky_horizon = f.sky_horizon.extend(1.0).to_array();
-        u.ground_color = f.ground_color.extend(1.0).to_array();
+        // w: the reflection gain (common.wgsl shade_pbr, object.wgsl legacy_light)
+        u.sky_horizon = f.sky_horizon.extend(f.reflection_gain).to_array();
+        // w: the ambient gain (common.wgsl shade_pbr)
+        u.ground_color = f.ground_color.extend(f.ambient_gain).to_array();
         u.fog = f.fog_color.extend(f.fog_density).to_array();
         let n_lights = f.lights.len().min(MAX_LIGHTS);
         u.params = [f.exposure, f.water_height, if f.shadows { 1.0 } else { 0.0 }, n_lights as f32];
@@ -20317,6 +20323,8 @@ impl Backend {
             let (radiance_bits, irradiance_bits) = crate::probes::capture_lighting::bits(c.sky_only, irr_capture);
             u.misc = [0.0, 0.0, 0.0, 2.0];
             u.clip_plane = [0.0; 4];
+            // the view applies the reflection gain when it shows the capture
+            u.sky_horizon[3] = 1.0;
             u.light_sets.mode[2] |= radiance_bits | crate::probes::capture_lighting::DOME;
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
@@ -30083,8 +30091,9 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         let mut u: Box<FrameU> = bytemuck::zeroed_box();
         u.sky_ambient = [0.5, 0.5, 0.5, 0.7];
         u.sky_zenith = [0.4, 0.4, 0.4, 1.0];
-        u.sky_horizon = [0.3, 0.3, 0.3, 1.0];
-        u.ground_color = [0.2, 0.2, 0.2, 1.0];
+        // (w: the reflection and ambient gains)
+        u.sky_horizon = [0.3, 0.3, 0.3, 3.0];
+        u.ground_color = [0.2, 0.2, 0.2, 2.0];
         u.sky_blue_horizon = [0.2, 0.4, 0.8, 0.9];
         u.sky_cloud_color = [1.0, 1.0, 1.0, 0.5];
         u.sun_color = [3.0, 3.0, 3.0, 1.0];
@@ -31679,7 +31688,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // (and each reads the environment through it alone)
         for line in [
             "ProbeLookup(r, env_rough * probe_max_lod(), false)",
-            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;",
+            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;",
             "var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, n);",
             "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
         ] {

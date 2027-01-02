@@ -526,19 +526,31 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
         let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);
-        let blurred = fresnel * (1.0 - sharp) * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
+        // Light balance's reflection gain on what the hit mirrors itself
+        let gain = params.lit.clouds.z;
+        let blurred = fresnel * (1.0 - sharp) * gain * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
         let body = diffuse + blurred;
-        let left = mirroring_left(body, fresnel * sharp, hit, reflect(dir, s.normal));
-        return Sent(body * left + glow_lit, fresnel * sharp * left);
+        let mirror = fresnel * sharp * gain;
+        let left = mirroring_left(body, mirror, hit, reflect(dir, s.normal));
+        return Sent(body * left + glow_lit, mirror * left);
     }
     var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
     var mirror = vec3<f32>(0.0);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, lit);
-        mirror = m.xyz * (1.0 - snow);
-        lit *= mix(m.w, 1.0, snow);
+        // (the reflection gain; below 1 it lessens the share taken from
+        // the face too, as ssr.wgsl's does)
+        let gain = params.lit.clouds.z;
+        // (the environment covers the gloss as it does the face's colour)
+        let gloss = m.gloss * mix(1.0, m.kept, min(gain, 1.0));
+        // (where the gloss takes light from the face, a high gain takes no
+        // more of it, as object.wgsl `legacy_light`; nothing up to a gain of 1)
+        let spared = min(gloss, vec3<f32>(0.0)) * (min(gain, 1.0) - gain);
+        mirror = ((gloss + m.env) * gain + spared) * (1.0 - snow);
+        let kept = mix(mix(1.0, m.kept, min(gain, 1.0)), 1.0, snow);
+        lit *= kept;
         // (by the share that a lamp gives it)
-        hit_taken *= mix(m.w, 1.0, snow);
+        hit_taken *= kept;
     }
     let left = mirroring_left(lit, mirror, hit, reflect(dir, s.normal));
     return Sent(lit * left + glow_lit, mirror * left);

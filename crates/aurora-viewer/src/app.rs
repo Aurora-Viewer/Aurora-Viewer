@@ -1604,9 +1604,9 @@ pub struct App {
     env_scan: bool,
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
-    /// Personal Lighting changed the night sky's place: saved once the
-    /// mouse button is up.
-    night_sky_unsaved: bool,
+    /// Personal Lighting changed a setting (the night sky's place, the light
+    /// balance): saved once the mouse button is up.
+    lighting_unsaved: bool,
     /// Sky and water editors (LLFloaterFixedEnvironment).
     env_editor: ui::env_editor::EnvEditorUi,
     /// A Windlight preset being read for "Import" (bytes and preset name).
@@ -3165,7 +3165,7 @@ impl App {
             env_ui: Default::default(),
             env_scan: false,
             lighting_was_open: false,
-            night_sky_unsaved: false,
+            lighting_unsaved: false,
             env_editor: Default::default(),
             env_import: None,
             day_editor: Default::default(),
@@ -15889,6 +15889,14 @@ impl App {
                 64.0,
             );
         }
+        // Light balance; none of it on the classic skies, whose light is
+        // drawn as the sky says
+        let env_held = self.rlva_environment_windows_locked();
+        let [sun_gain, ambient_gain, reflection_gain] = crate::light_balance::drawn_gains(
+            [self.settings.sun_gain, self.settings.ambient_gain, self.settings.reflection_gain],
+            env_held || env.sky.no_post,
+        );
+        env.sun_color *= sun_gain;
         if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
             env.sun_dir = sun;
         }
@@ -16425,6 +16433,8 @@ impl App {
             sky_zenith: env.zenith,
             sky_horizon: env.horizon,
             ground_color: env.ground,
+            ambient_gain,
+            reflection_gain,
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),

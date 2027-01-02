@@ -4561,24 +4561,27 @@ impl TraceLight<'_> {
         ]);
         // (rt_light.wgsl `sky_reach`)
         lit[2][3] = self.traced_ambient;
+        // (rt_light.wgsl `HitLight.sky_horizon`'s w: the ambient gain, which
+        // the frame carries in `ground_color`'s w)
+        lit[3][3] = self.ground_color[3];
         // (rt_light.wgsl `HitLight.ground_color`'s w: the diagnosis alone)
         lit[4][3] = if ab_glow_map_off() { 1.0 } else { 0.0 };
         let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
         lit[5..sky_end].copy_from_slice(&self.sky_rows);
         lit[sky_end..].copy_from_slice(&self.snow);
+        // (rt_light.wgsl `HitLight.clouds`' z: the reflection gain, which
+        // the frame carries in `sky_horizon`'s w)
+        lit[sky_end - 1][2] = self.sky_horizon[3];
         lit
     }
 
     fn sky(&self) -> crate::rt_light_changes::SkyLight {
-        let rgb = |c: [f32; 4]| glam::Vec3::new(c[0], c[1], c[2]);
-        crate::rt_light_changes::SkyLight {
-            sun: self.sun_up.then(|| self.sun_dir.normalize_or(glam::Vec3::Z)),
-            sun_color: rgb(self.sun_color),
-            zenith: rgb(self.sky_zenith),
-            horizon: rgb(self.sky_horizon),
-            ground: rgb(self.ground_color),
-            share: self.traced_ambient,
-        }
+        crate::rt_light_changes::SkyLight::of_frame(
+            self.sun_up.then(|| self.sun_dir.normalize_or(glam::Vec3::Z)),
+            self.sun_color,
+            [self.sky_zenith, self.sky_horizon, self.ground_color],
+            self.traced_ambient,
+        )
     }
 }
 
