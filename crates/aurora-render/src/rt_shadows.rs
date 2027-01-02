@@ -1557,6 +1557,7 @@ pub(crate) struct PoseTracker {
     movers_were: HashMap<u32, [[f32; 4]; 4]>,
     /// Active-avatar soft-tissue side-buffer blocks (indexed by skeleton slot).
     physics_body: HashMap<u32, Box<[[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize]>>,
+    physics_extra: HashMap<u32, Box<[[[f32; 4]; 4]; crate::types::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]>>,
 }
 
 /// A skeleton's faces, and the pose its bottom level was last built in: a
@@ -1592,6 +1593,7 @@ struct Skeleton {
     joints: Vec<[[f32; 4]; 4]>,
     built_models: Vec<[[f32; 4]; 4]>,
     built_body: Option<Box<[[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize]>>,
+    built_extra: Option<Box<[[[f32; 4]; 4]; crate::types::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]>>,
     /// The most a face's own model moved it since, and the most a joint
     /// did, as each was last written (infinite: past what a shadow shows).
     moved: f32,
@@ -2544,7 +2546,7 @@ pub(crate) fn gather(
     }
     let budget = pose_budget(ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
-    choose_rebuilds_with_physics(palettes, written, &tracker.physics_body, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
+    choose_rebuilds_with_physics_channels(palettes, written, &tracker.physics_body, &tracker.physics_extra, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -2555,13 +2557,26 @@ impl PoseTracker {
     /// How far the avatar of the palette that starts at `base` stands from
     /// where its levels that wait were built (m): 0 when none waits,
     /// infinite when one was never built.
+    #[allow(dead_code)]
     pub(crate) fn set_physics_body(
         &mut self,
         blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize])],
     ) {
+        self.set_physics_soft_tissue(blocks, &[]);
+    }
+
+    pub(crate) fn set_physics_soft_tissue(
+        &mut self,
+        body_blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize])],
+        extra_blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_PHYSICS_EXTRA_ENTRIES as usize])],
+    ) {
         self.physics_body.clear();
-        for &(slot, block) in blocks {
+        for &(slot, block) in body_blocks {
             self.physics_body.insert(slot, Box::new(block));
+        }
+        self.physics_extra.clear();
+        for &(slot, block) in extra_blocks {
+            self.physics_extra.insert(slot, Box::new(block));
         }
     }
 
@@ -2644,10 +2659,41 @@ fn choose_rebuilds(
     choose_rebuilds_with_physics(palettes, written, &empty, camera, own, ceiling, budget, skeletons, out);
 }
 
+type PhysicsExtraMap = HashMap<u32, Box<[[[f32; 4]; 4]; crate::types::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]>>;
+
+#[allow(dead_code)]
 fn choose_rebuilds_with_physics(
     palettes: &[[[f32; 4]; 4]],
     written: &[std::ops::Range<usize>],
     physics_body: &PhysicsBodyMap,
+    camera: glam::Vec3,
+    own: Option<u32>,
+    ceiling: u64,
+    budget: u64,
+    skeletons: &mut BTreeMap<u32, Skeleton>,
+    out: &mut Faces,
+) {
+    let empty_extra = PhysicsExtraMap::new();
+    choose_rebuilds_with_physics_channels(
+        palettes,
+        written,
+        physics_body,
+        &empty_extra,
+        camera,
+        own,
+        ceiling,
+        budget,
+        skeletons,
+        out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_rebuilds_with_physics_channels(
+    palettes: &[[[f32; 4]; 4]],
+    written: &[std::ops::Range<usize>],
+    physics_body: &PhysicsBodyMap,
+    physics_extra: &PhysicsExtraMap,
     camera: glam::Vec3,
     own: Option<u32>,
     ceiling: u64,
@@ -2706,6 +2752,14 @@ fn choose_rebuilds_with_physics(
                 (None, None) => 0.0,
             };
             s.drifted = s.drifted.max(body_d);
+            if s.drifted <= allowed {
+                let extra_d = match (s.built_extra.as_deref(), physics_extra.get(&slot).map(|b| b.as_ref())) {
+                    (Some(built), Some(now)) => soft_tissue_block_drift(built, now, allowed),
+                    (None, Some(_)) | (Some(_), None) => SOFT_TISSUE_REACH,
+                    (None, None) => 0.0,
+                };
+                s.drifted = s.drifted.max(extra_d);
+            }
         }
         if !s.built || s.moved > allowed || s.drifted > allowed {
             must.push(key);
@@ -2797,14 +2851,23 @@ fn choose_rebuilds_with_physics(
         s.anchor_was = anchor;
         let slot = key / stride as u32;
         let body_jump = if rebuild && s.built && s.first & flags::SKINNED != 0 {
-            match (s.built_body.as_deref(), physics_body.get(&slot).map(|b| b.as_ref())) {
+            let bj = match (s.built_body.as_deref(), physics_body.get(&slot).map(|b| b.as_ref())) {
                 (Some(built), Some(now)) => built
                     .iter()
                     .zip(now)
                     .fold(0.0f32, |d, (a, b)| d.max(soft_tissue_drift(a, b))),
                 (None, Some(_)) | (Some(_), None) => SOFT_TISSUE_REACH,
                 (None, None) => 0.0,
-            }
+            };
+            let ej = match (s.built_extra.as_deref(), physics_extra.get(&slot).map(|b| b.as_ref())) {
+                (Some(built), Some(now)) => built
+                    .iter()
+                    .zip(now)
+                    .fold(0.0f32, |d, (a, b)| d.max(soft_tissue_drift(a, b))),
+                (None, Some(_)) | (Some(_), None) => SOFT_TISSUE_REACH,
+                (None, None) => 0.0,
+            };
+            bj.max(ej)
         } else {
             0.0
         };
@@ -2817,11 +2880,13 @@ fn choose_rebuilds_with_physics(
             s.joints.clear();
             s.joints.extend_from_slice(joints_of(key));
             s.built_models.clone_from(&s.models);
-            s.built_body = if s.first & flags::SKINNED != 0 {
-                physics_body.get(&slot).cloned()
+            if s.first & flags::SKINNED != 0 {
+                s.built_body = physics_body.get(&slot).cloned();
+                s.built_extra = physics_extra.get(&slot).cloned();
             } else {
-                None
-            };
+                s.built_body = None;
+                s.built_extra = None;
+            }
             s.built_at = s.origin(key, palettes);
             s.built_anchor = s.anchor(key, palettes);
             (s.moved, s.drifted) = (0.0, 0.0);

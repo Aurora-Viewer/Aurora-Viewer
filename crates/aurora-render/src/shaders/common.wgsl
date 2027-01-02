@@ -813,6 +813,10 @@ fn sft_body_base(skel_base: u32, use_prev: bool) -> u32 {
     return physics_channel_base(skel_base, PHYSICS_CHANNEL_BODY, use_prev);
 }
 
+fn sft_extra_base(skel_base: u32, use_prev: bool) -> u32 {
+    return physics_channel_base(skel_base, PHYSICS_CHANNEL_EXTRA, use_prev);
+}
+
 // Bindless textures pooled in pages (textures.rs): a slot's location packs
 // the page (high 16 bits) and its layer (low 16 bits).
 @group(2) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;

@@ -34,11 +34,14 @@ fn soft_tissue_raster_and_rt_shaders_stay_in_parity() {
 
     // 2. Shared core reads all packed side-buffer slots from physics_data[] (never palettes[]).
     assert!(!SOFT_TISSUE_WGSL.contains("palettes["), "soft_tissue.wgsl must route joint reads through sft_pal()");
-    for slot in [1u32, 2, 4, 8, 9, 10, 11, 20, 21, 22, 23, 24, 26, 27, 30, 31, 32] {
+    for slot in [1u32, 2, 8, 9, 10, 11, 20, 21, 22, 23, 24, 26, 27, 30, 31, 32] {
         let needle = format!("st_base + {slot}u");
         assert!(core_fn.contains(&needle), "soft_tissue.wgsl missing `{needle}`");
     }
-    assert!(core_fn.contains("select(3u, 19u, pi >= 2u)"));
+    assert!(core_fn.contains("sft_extra_base(base, use_prev)"));
+    for ext_slot in ["ext_raw + 1u", "ext_base + 2u +", "ext_base + 10u +"] {
+        assert!(core_fn.contains(ext_slot), "soft_tissue.wgsl missing Channel-1 `{ext_slot}`");
+    }
 
     // 3. Shared anatomical solidness, per-zone contact unpacking, and indentation ceiling.
     for token in [

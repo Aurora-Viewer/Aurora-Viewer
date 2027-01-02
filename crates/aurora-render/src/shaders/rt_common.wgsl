@@ -181,6 +181,10 @@ fn physics_channel_stride(channel: u32) -> u32 {
 fn sft_body_base(skel_base: u32, use_prev: bool) -> u32 {
     return physics_channel_base(skel_base, PHYSICS_CHANNEL_BODY, false);
 }
+
+fn sft_extra_base(skel_base: u32, use_prev: bool) -> u32 {
+    return physics_channel_base(skel_base, PHYSICS_CHANNEL_EXTRA, false);
+}
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
 // The instances' cull masks (rt_shadows.rs): the opaque

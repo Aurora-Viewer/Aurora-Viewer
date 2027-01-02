@@ -78,6 +78,12 @@ fn sft_vec4_comp(v: vec4<f32>, idx: u32) -> f32 {
     return select(select(v.x, v.y, idx == 1u), select(v.z, v.w, idx == 3u), idx >= 2u);
 }
 
+fn sft_mat4_comp(m: mat4x4<f32>, idx: u32) -> f32 {
+    let c = idx >> 2u;
+    let col = select(select(m[0], m[1], c == 1u), select(m[2], m[3], c == 3u), c >= 2u);
+    return sft_vec4_comp(col, idx & 3u);
+}
+
 fn sft_face_bit_set(m: mat4x4<f32>, sj: u32) -> bool {
     if (sj >= 288u) {
         return false;
@@ -166,6 +172,30 @@ fn soft_tissue_skin_core(
     let head = physics_data[st_base];
     if (head[3][3] != AVATAR_SNOW_MARK) {
         return skin;
+    }
+
+    let ext_raw = sft_extra_base(base, use_prev);
+    var ext_base = PHYSICS_SLOT_NONE;
+    var ext_cap_count = 0u;
+    var ext_plane_count = 0u;
+    var ext_torso_mask = 0u;
+    var ext_soft_mask = 0u;
+    var ext_fades = mat4x4<f32>(
+        vec4<f32>(1.0),
+        vec4<f32>(1.0),
+        vec4<f32>(1.0),
+        vec4<f32>(1.0),
+    );
+    if (ext_raw != PHYSICS_SLOT_NONE && ext_raw + 13u < arrayLength(&physics_data)) {
+        let ext_head = physics_data[ext_raw];
+        if (ext_head[1].x == AVATAR_SNOW_MARK) {
+            ext_base = ext_raw;
+            ext_cap_count = min(u32(max(ext_head[0].x, 0.0) + 0.5), 16u);
+            ext_plane_count = min(u32(max(ext_head[0].y, 0.0) + 0.5), 8u);
+            ext_torso_mask = u32(max(ext_head[0].z, 0.0) + 0.5);
+            ext_soft_mask = u32(max(ext_head[0].w, 0.0) + 0.5);
+            ext_fades = physics_data[ext_raw + 1u];
+        }
     }
 
     let vol = vec4<u32>(
@@ -297,28 +327,29 @@ fn soft_tissue_skin_core(
 
         var g_tilt_acc = vec3<f32>(0.0);
         var g_tilt_w = 0.0;
-        if (g_indent > 1e-4) {
-            let g_cap_n = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
-            let g_pln_n = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
+        if (g_indent > 1e-4 && ext_base != PHYSICS_SLOT_NONE) {
+            let g_cap_n = ext_cap_count;
+            let g_pln_n = ext_plane_count;
             let p_cur = p_g + g_delta;
-            for (var ci = 0u; ci < 8u; ci++) {
+            for (var ci = 0u; ci < 16u; ci++) {
                 if (ci >= g_cap_n) { break; }
-                let cm = physics_data[st_base + 4u + (ci >> 1u)];
+                if (((ext_torso_mask >> ci) & 1u) != 0u) { continue; }
+                let cap_fade = sft_mat4_comp(ext_fades, ci);
+                if (cap_fade <= 1e-4) { continue; }
+                let cm = physics_data[ext_base + 2u + (ci >> 1u)];
                 let c0 = (ci & 1u) * 2u;
-                let raw_ra = cm[c0].w;
-                if (raw_ra < 0.0) { continue; }
                 let ca = cm[c0].xyz;
                 let cb = cm[c0 + 1u].xyz;
                 let ab = cb - ca;
                 let tv = clamp(dot(p_cur - ca, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
                 let cl = ca + ab * tv;
-                let cap_r = mix(raw_ra, abs(cm[c0 + 1u].w), tv);
+                let cap_r = mix(cm[c0].w, cm[c0 + 1u].w, tv);
                 let diff = p_cur - cl;
                 let dist = length(diff);
                 let eff_r = cap_r + 0.0035 * g_soft;
                 if (dist < eff_r && dist > 1e-5) {
                     let n = diff / dist;
-                    let pen = min((eff_r - dist) * g_indent * g_headroom, g_r * 0.85);
+                    let pen = min((eff_r - dist) * g_indent * g_headroom, g_r * 0.85) * cap_fade;
                     g_delta += n * (pen * 0.85 * g_mask);
                     let tang = rad_dir - n * dot(rad_dir, n);
                     let tl = length(tang);
@@ -332,9 +363,9 @@ fn soft_tissue_skin_core(
             }
             let p_cur2 = p_g + g_delta;
             let g_bit = 1u << 18u;
-            for (var pi = 0u; pi < 4u; pi++) {
+            for (var pi = 0u; pi < 8u; pi++) {
                 if (pi >= g_pln_n) { break; }
-                let pm = physics_data[st_base + select(3u, 19u, pi >= 2u)];
+                let pm = physics_data[ext_base + 10u + (pi >> 1u)];
                 let pcol = (pi & 1u) * 2u;
                 let pt = pm[pcol].xyz;
                 let disk_r = pm[pcol].w;
@@ -555,14 +586,14 @@ fn soft_tissue_skin_core(
             }
         }
 
-        let f_cap_count = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
-        let f_plane_count = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
+        let f_cap_count = ext_cap_count;
+        let f_plane_count = ext_plane_count;
         let f_indent_str = head[1].z;
         let f_poisson = head[2].x;
         let f_softness = head[2].y;
         let f_rim_scale = head[2].z;
 
-        if (dom_f_mask > 1e-3 && f_indent_str > 1e-4) {
+        if (dom_f_mask > 1e-3 && f_indent_str > 1e-4 && ext_base != PHYSICS_SLOT_NONE) {
             let f_layer_boost = mix(1.0, dom_f_scale, 0.35);
             let layers_raw = sft_face_layers(dom_fz, dom_f_r, dom_f_ear_cant);
             let layers = vec3<f32>(
@@ -573,24 +604,25 @@ fn soft_tissue_skin_core(
             let f_eff_indent = f_indent_str * dom_f_scale;
             let spill_g = (0.24 + 0.34 * f_poisson) * clamp(f_rim_scale, 0.0, 2.0) * f_layer_boost;
             let p_f_cur = p_f + f_delta;
-            for (var k = 0u; k < 8u; k++) {
+            for (var k = 0u; k < 16u; k++) {
                 if (k >= f_cap_count) { break; }
-                let cm = physics_data[st_base + 4u + (k >> 1u)];
+                if (((ext_torso_mask >> k) & 1u) != 0u) { continue; }
+                let cap_fade = sft_mat4_comp(ext_fades, k);
+                if (cap_fade <= 1e-4) { continue; }
+                let cm = physics_data[ext_base + 2u + (k >> 1u)];
                 let c0 = (k & 1u) * 2u;
-                let raw_ra = cm[c0].w;
-                if (raw_ra < 0.0) { continue; }
                 let a = cm[c0].xyz;
                 let b = cm[c0 + 1u].xyz;
                 let ab = b - a;
                 let tv = clamp(dot(p_f_cur - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
                 let cl = a + ab * tv;
-                let cap_r = mix(raw_ra, abs(cm[c0 + 1u].w), tv);
+                let cap_r = mix(cm[c0].w, cm[c0 + 1u].w, tv);
                 let diff = p_f_cur - cl;
                 let dist = length(diff);
                 let eff_r = cap_r + 0.0022 * f_softness;
                 if (dist < eff_r && dist > 1e-5) {
                     let n = diff / dist;
-                    let comp = sft_compress_flesh(eff_r - dist, layers.x, layers.y, layers.z, f_eff_indent);
+                    let comp = sft_compress_flesh((eff_r - dist) * cap_fade, layers.x, layers.y, layers.z, f_eff_indent);
                     f_delta += n * (comp.x * dom_f_mask);
                     if (comp.y > 1e-5) {
                         var tang_f = dom_f_out - n * dot(dom_f_out, n);
@@ -608,9 +640,9 @@ fn soft_tissue_skin_core(
             if (f_plane_count > 0u) {
                 let p_f2 = p_f + f_delta;
                 let f_zone_bit = 1u << (12u + dom_fz);
-                for (var pi = 0u; pi < 4u; pi++) {
+                for (var pi = 0u; pi < 8u; pi++) {
                     if (pi >= f_plane_count) { break; }
-                    let pm = physics_data[st_base + select(3u, 19u, pi >= 2u)];
+                    let pm = physics_data[ext_base + 10u + (pi >> 1u)];
                     let pcol = (pi & 1u) * 2u;
                     let pt = pm[pcol].xyz;
                     let disk_r = pm[pcol].w;
@@ -672,8 +704,8 @@ fn soft_tissue_skin_core(
         return sft_apply_tilt(skin, p_f, norm, f_delta, f_tilt, f_tilt_w, 0.45);
     }
 
-    let cap_count = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
-    let plane_count = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
+    let cap_count = ext_cap_count;
+    let plane_count = ext_plane_count;
     let indent_str = head[1].z;
     let modal_str = head[1].w;
     let poisson = head[2].x;
@@ -1053,22 +1085,25 @@ fn soft_tissue_skin_core(
             var cap_flank = vec3<f32>(0.0);
             var cap_rim = vec3<f32>(0.0);
             var cap_bone_ref = 0.008;
-            for (var k = 0u; k < 8u; k++) {
+            for (var k = 0u; k < 16u; k++) {
                 if (k >= cap_count) {
                     break;
                 }
-                let cm = physics_data[st_base + 4u + (k >> 1u)];
-                let c0 = (k & 1u) * 2u;
-                let a = cm[c0].xyz;
-                let raw_ra = cm[c0].w;
-                if (raw_ra < 0.0 && (classic_w > 0.5 || (dom_ez != 4u && dom_ez != 5u))) {
+                let is_torso_cap = ((ext_torso_mask >> k) & 1u) != 0u;
+                if (is_torso_cap && (classic_w > 0.5 || (dom_ez != 4u && dom_ez != 5u))) {
                     continue;
                 }
-                let ra = abs(raw_ra);
+                let cap_fade = sft_mat4_comp(ext_fades, k);
+                if (cap_fade <= 1e-4) {
+                    continue;
+                }
+                let cm = physics_data[ext_base + 2u + (k >> 1u)];
+                let c0 = (k & 1u) * 2u;
+                let a = cm[c0].xyz;
+                let ra = cm[c0].w;
                 let b = cm[c0 + 1u].xyz;
-                let raw_rb = cm[c0 + 1u].w;
-                let soft_pair = raw_rb < 0.0;
-                let rb = abs(raw_rb);
+                let rb = cm[c0 + 1u].w;
+                let soft_pair = ((ext_soft_mask >> k) & 1u) != 0u;
 
                 let ab = b - a;
                 let ab2 = max(dot(ab, ab), 1e-8);
@@ -1166,7 +1201,8 @@ fn soft_tissue_skin_core(
                 let pen = select(mix(rad_pen, rigid_pl_pen, deep_t * flat_blend), mix(rad_pen, soft_pen, flat_blend), mutual_soft)
                     * side_w
                     * comp_drive
-                    * c_pen_boost;
+                    * c_pen_boost
+                    * cap_fade;
 
                 let local_rim_w = select(1.0, mix(1.0 - flat_blend, 1.0, classic_w), mutual_soft && use_self_cap_guard);
                 let cap_vol_scale = clamp(cap_r / max(zr * 0.65, 0.03), 0.16, 1.0);
@@ -1212,7 +1248,7 @@ fn soft_tissue_skin_core(
                         let b_mag = min(
                             pen_cap * bulge_gain * dir_bulge * rim * c_indent_mask * c_pen_boost * side_w * local_rim_w * collar_fade * cap_vol_scale,
                             mix(0.024, 0.011, bony_guard),
-                        );
+                        ) * cap_fade;
                         let toward_cap = min(dot(out_dir, push_n), 0.0) * ct_collar_sup;
                         let rim_raw = out_dir - push_n * toward_cap;
                         let rim_len = length(rim_raw);
@@ -1224,7 +1260,7 @@ fn soft_tissue_skin_core(
 
                 if (use_self_cap_guard && ct_lat_spread > 1e-4 && side_w > 1e-3 && layers.y > 1e-4) {
                     let eff_own_r = max(own_r_est, min(vert_rlen, zr * 1.15));
-                    let squeeze_pen = max((eff_r + eff_own_r) - lobe_dist, 0.0) * side_w * (1.0 - classic_w);
+                    let squeeze_pen = max((eff_r + eff_own_r) - lobe_dist, 0.0) * side_w * (1.0 - classic_w) * cap_fade;
                     if (squeeze_pen > 1e-4) {
                         let side_raw = cross(own_axis, sep_dir);
                         let side_len = length(side_raw);
@@ -1267,11 +1303,11 @@ fn soft_tissue_skin_core(
             let w_fillet = clamp(zr * (0.16 + 0.14 * softness) * w_fillet_comp * clamp(ct_flatness, 0.0, 1.0), 0.0, zr * 0.34);
             let w_comp_drive = 1.0 + w_extra_comp * 0.12;
             let w_bone_lim = max(vert_rlen, zr) * (0.90 + max(ct_bone_depth - 2.0, 0.0) * 0.30) * c_bone_boost;
-            for (var pi = 0u; pi < 4u; pi++) {
+            for (var pi = 0u; pi < 8u; pi++) {
                 if (pi >= plane_count) {
                     break;
                 }
-                let pm = physics_data[st_base + select(3u, 19u, pi >= 2u)];
+                let pm = physics_data[ext_base + 10u + (pi >> 1u)];
                 let pcol = (pi & 1u) * 2u;
                 let pt = pm[pcol].xyz;
                 let disk_r = pm[pcol].w;

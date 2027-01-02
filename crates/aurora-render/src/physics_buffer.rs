@@ -16,7 +16,7 @@
 //!   blocks for motion vectors.
 
 use crate::gpu_alloc::{Backoff, grow_upload_buffer};
-use crate::types::AVATAR_SOFT_TISSUE_ENTRIES;
+use crate::types::{AVATAR_PHYSICS_EXTRA_ENTRIES, AVATAR_SOFT_TISSUE_ENTRIES};
 use crate::writes::GpuWrites;
 use std::collections::HashMap;
 
@@ -33,6 +33,7 @@ pub const PHYSICS_CHANNEL_CUSTOM: usize = 3;
 pub const PHYSICS_CHANNEL_COUNT: usize = 4;
 
 const BODY_MATS: usize = AVATAR_SOFT_TISSUE_ENTRIES as usize;
+const EXTRA_MATS: usize = AVATAR_PHYSICS_EXTRA_ENTRIES as usize;
 
 /// Active skeleton payloads for a single physics side-buffer channel.
 #[derive(Clone, Copy)]
@@ -81,6 +82,7 @@ impl PhysicsSideBuffer {
 
     /// Pack active-avatar body blocks (channel 0) into the dense side-buffer.
     /// Returns `true` if the bound buffer handle changed (caller must bump `bind_generation`).
+    #[allow(dead_code)]
     pub(crate) fn update_body(
         &mut self,
         device: &wgpu::Device,
@@ -88,19 +90,41 @@ impl PhysicsSideBuffer {
         skel_count: usize,
         blocks: &[(u32, [[[f32; 4]; 4]; BODY_MATS])],
     ) -> bool {
-        if blocks.is_empty() || skel_count == 0 {
+        self.update_body_and_extra(device, writes, skel_count, blocks, &[])
+    }
+
+    /// Pack active-avatar Channel 0 (`BODY`) and Channel 1 (`EXTRA` unquantized colliders/planes).
+    /// Returns `true` if the bound buffer handle changed (caller must bump `bind_generation`).
+    pub(crate) fn update_body_and_extra(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        skel_count: usize,
+        body_blocks: &[(u32, [[[f32; 4]; 4]; BODY_MATS])],
+        extra_blocks: &[(u32, [[[f32; 4]; 4]; EXTRA_MATS])],
+    ) -> bool {
+        if (body_blocks.is_empty() && extra_blocks.is_empty()) || skel_count == 0 {
             return self.update_channels(device, writes, skel_count, &[PhysicsChannelSlice::EMPTY; PHYSICS_CHANNEL_COUNT]);
         }
-        let body_refs: Vec<(u32, &[[[f32; 4]; 4]])> = blocks.iter().map(|(slot, blk)| (*slot, blk.as_slice())).collect();
-        let channels = [
+        let body_refs: Vec<(u32, &[[[f32; 4]; 4]])> = body_blocks.iter().map(|(slot, blk)| (*slot, blk.as_slice())).collect();
+        let extra_refs: Vec<(u32, &[[[f32; 4]; 4]])> = extra_blocks.iter().map(|(slot, blk)| (*slot, blk.as_slice())).collect();
+        let ch0 = if body_refs.is_empty() {
+            PhysicsChannelSlice::EMPTY
+        } else {
             PhysicsChannelSlice {
                 stride_mats: BODY_MATS,
                 blocks: &body_refs,
-            },
-            PhysicsChannelSlice::EMPTY,
-            PhysicsChannelSlice::EMPTY,
-            PhysicsChannelSlice::EMPTY,
-        ];
+            }
+        };
+        let ch1 = if extra_refs.is_empty() {
+            PhysicsChannelSlice::EMPTY
+        } else {
+            PhysicsChannelSlice {
+                stride_mats: EXTRA_MATS,
+                blocks: &extra_refs,
+            }
+        };
+        let channels = [ch0, ch1, PhysicsChannelSlice::EMPTY, PhysicsChannelSlice::EMPTY];
         self.update_channels(device, writes, skel_count, &channels)
     }
 

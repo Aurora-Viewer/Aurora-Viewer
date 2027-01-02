@@ -1567,8 +1567,21 @@ impl Renderer {
         skel_count: usize,
         blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize])],
     ) {
-        self.rt_poses.set_physics_body(blocks);
-        if self.physics_buffer.update_body(&self.device, &mut self.writes, skel_count, blocks) {
+        self.set_physics_soft_tissue(skel_count, blocks, &[]);
+    }
+
+    /// Upload active-avatar Channel 0 (`BODY`) and Channel 1 (`EXTRA` colliders/planes) into binding 11.
+    pub fn set_physics_soft_tissue(
+        &mut self,
+        skel_count: usize,
+        body_blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_SOFT_TISSUE_ENTRIES as usize])],
+        extra_blocks: &[(u32, [[[f32; 4]; 4]; crate::types::AVATAR_PHYSICS_EXTRA_ENTRIES as usize])],
+    ) {
+        self.rt_poses.set_physics_soft_tissue(body_blocks, extra_blocks);
+        if self
+            .physics_buffer
+            .update_body_and_extra(&self.device, &mut self.writes, skel_count, body_blocks, extra_blocks)
+        {
             self.bind_generation += 1;
         }
     }
