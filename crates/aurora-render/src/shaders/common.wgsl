@@ -3528,8 +3528,7 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
     // reach) a coarser one that does while none holds it: one
     // `cascade_shadow` call for them all (the driver inlines every call).
     var s = -1.0;
-    var k = cascade;
-    loop {
+    for (var k = cascade; k < 3u; k++) {
         let got = cascade_shadow(world_pos, n, k);
         if (k == cascade) {
             s = got;
@@ -3542,11 +3541,10 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
         } else {
             s = got;
         }
-        k += 1u;
-        let blend_next = k == cascade + 1u && t > 0.0;
+        let blend_next = k == cascade && t > 0.0;
         // (a next one that the blend left empty is not read again: the
         // mirror's search goes on from the one after it)
-        let mirror_next = planar && k < 3u && s < 0.0;
+        let mirror_next = planar && s < 0.0;
         if (!blend_next && !mirror_next) {
             break;
         }
