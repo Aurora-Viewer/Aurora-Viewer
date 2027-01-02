@@ -30538,7 +30538,11 @@ impl ApplicationHandler for App {
         let page_keys = (self.web_has_focus() || self.media.focus.is_some()) && !ui::web_view::keyboard_taken(&self.egui_ctx);
         let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || page_keys);
         let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
-            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
+        if bound_key.is_some_and(|code| {
+            let input = Input::key(code);
+            self.command_search.toggle_key_repeats(&input, ke.repeat)
+                || self.settings.keybinds.held_repeat(ke.repeat, &input, &self.down, field_keys)
+        }));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
         // the interface scale at the end of the frame.
         let key_mods = match &event {
@@ -30563,6 +30567,8 @@ impl ApplicationHandler for App {
             && !self.exit_prompt.open
             && !self.web_has_focus()
             && self.media.focus.is_none();
+        let quick_find_press = matches!((&event, bound_key), (WindowEvent::KeyboardInput { event: ke, .. }, Some(code))
+            if self.keep_quick_find_press(egui::ViewportId::ROOT, code, ke, key_mods));
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
         // it never hovers, clicks or scrolls the windows (#1343)
         let held_pointer = self.cursor_hold.held() && cursor_hold::held_from_ui(&event);
@@ -30640,6 +30646,7 @@ impl ApplicationHandler for App {
             || chat_pass
             || web_tab
             || lens_shortcut
+            || quick_find_press
             || held_pointer
             || stationary_hidden_pointer
             || altgr_shortcut

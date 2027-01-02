@@ -135,6 +135,7 @@ impl App {
         if open || (requested && self.command_search_can_open(code, event, mods)) {
             if requested || button_key {
                 self.command_search.toggle(&self.egui_ctx, self.chat_ui.has_focus);
+                self.command_search.toggled_by(input);
                 self.down.clear();
                 self.check_temp_run();
                 self.egui_ctx.request_repaint();
@@ -152,6 +153,40 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// Whether `event` is a press of Quick Find's key, or a repeat of one,
+    /// that egui must not get: it takes Space and Enter as a click on the
+    /// control with the keyboard, whatever the modifiers. Where the palette
+    /// cannot open, a question whose button has the keyboard would be
+    /// answered (Delete). Its repeats count until the key is let go of, also
+    /// once Ctrl and Shift are up. Not the press of a focused inventory list
+    /// in `window`, which reads its own shortcut of that key there.
+    pub(super) fn keep_quick_find_press(&mut self, window: egui::ViewportId, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        if event.state != ElementState::Pressed {
+            return false;
+        }
+        if self.command_search.toggle_key_repeats(&Input::key(code), event.repeat) {
+            return true;
+        }
+        let keep = clicks_when_given_to_quick_find(&self.settings.keybinds, code, mods)
+            && !self.altgr_text_input(event)
+            && !crate::ui::inventory::list_in_window_keeps_chord(
+                &self.egui_ctx,
+                window,
+                &Input::key(code),
+                (mods.ctrl, mods.shift, mods.alt),
+            );
+        if keep && !event.repeat {
+            self.command_search.toggled_by(Input::key(code));
+        }
+        keep
+    }
+
+    /// A shortcut is being recorded, in the preferences or for a toolbar: it
+    /// takes the next press, Quick Find's key too.
+    pub(super) fn recording_shortcut(&self) -> bool {
+        self.options_ui.capture.is_some() || self.toolbar_ui.shortcut_capturing()
     }
 
     /// Whether the palette may open over what is on screen now, whatever
@@ -231,9 +266,17 @@ impl App {
     }
 }
 
+/// Whether `code` is Quick Find's key and would also click a control (Space
+/// and Enter; without Ctrl or Alt they stay the control's).
+fn clicks_when_given_to_quick_find(keys: &crate::keybinds::KeyBindings, code: KeyCode, mods: Mods) -> bool {
+    matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter)
+        && (mods.ctrl || mods.alt)
+        && keys.command_search_key(Input::key(code), mods)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{dismisses, edit_as_preferences, escape_stops_the_cat, may_show_on_map};
+    use super::{clicks_when_given_to_quick_find, dismisses, edit_as_preferences, escape_stops_the_cat, may_show_on_map};
     use crate::settings::Settings;
     use winit::keyboard::{Key, KeyCode, NamedKey};
 
@@ -242,6 +285,52 @@ mod tests {
         assert!(dismisses(KeyCode::Escape, &Key::Named(NamedKey::Escape)));
         assert!(!dismisses(KeyCode::Escape, &Key::Named(NamedKey::Process)));
         assert!(!dismisses(KeyCode::KeyP, &Key::Character("p".into())));
+    }
+
+    /// Quick Find's key never presses the button that has the keyboard, for
+    /// example Delete in a question; any other Space or Enter still does.
+    #[test]
+    fn the_quick_find_key_is_kept_from_the_focused_button() {
+        use crate::keybinds::{Action, Binding, Input, KeyBindings, Mods};
+        let mods = |ctrl, shift| Mods {
+            ctrl,
+            shift,
+            ..Mods::default()
+        };
+        let mut keys = KeyBindings::default();
+        let kept = |keys: &KeyBindings, code, mods| clicks_when_given_to_quick_find(keys, code, mods);
+        assert!(kept(&keys, KeyCode::Space, mods(true, true)));
+        for (code, mods) in [
+            (KeyCode::Space, mods(false, false)),
+            (KeyCode::Space, mods(false, true)),
+            (KeyCode::Space, mods(true, false)),
+            (KeyCode::Enter, mods(true, true)),
+            (KeyCode::KeyP, mods(true, true)),
+        ] {
+            assert!(!kept(&keys, code, mods), "{code:?} {mods:?}");
+        }
+        let give = |keys: &mut KeyBindings, code, mods| keys.set(Action::CommandSearch, 0, Some(Binding::captured(Input::key(code), mods)));
+        give(&mut keys, KeyCode::Enter, mods(true, false));
+        assert!(kept(&keys, KeyCode::Enter, mods(true, false)));
+        assert!(!kept(&keys, KeyCode::Space, mods(true, true)), "no longer its key");
+        give(&mut keys, KeyCode::Space, mods(false, false));
+        assert!(!kept(&keys, KeyCode::Space, mods(false, false)), "Space alone stays the button's");
+    }
+
+    /// A list in the main window keeps egui's focus while another window has
+    /// the keyboard: a press there is not the list's.
+    #[test]
+    fn an_inventory_list_keeps_its_keys_only_in_its_own_window() {
+        use crate::ui::inventory::{focus_list_for_test, list_in_window_keeps_chord};
+        let ctx = egui::Context::default();
+        let keeps = |window| {
+            let refresh = crate::keybinds::Input::key(KeyCode::F5);
+            list_in_window_keeps_chord(&ctx, window, &refresh, (false, false, false))
+        };
+        assert!(!keeps(egui::ViewportId::ROOT), "no list has the keyboard");
+        focus_list_for_test(&ctx, false);
+        assert!(keeps(egui::ViewportId::ROOT));
+        assert!(!keeps(egui::ViewportId::from_hash_of("another window")));
     }
 
     #[test]
