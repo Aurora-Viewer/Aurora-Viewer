@@ -1050,6 +1050,9 @@ struct DemoViewfinder {
     tab: crate::ui::snapshot::Tab,
     /// The 360° format.
     pano: bool,
+    /// A typed size of 3840 x 2160, its proportions locked: as it is
+    /// (false), or turned by its button (true).
+    custom: Option<bool>,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -4956,6 +4959,7 @@ LUT_3D_SIZE {n}
                     help: has("help"),
                     drawer: has("drawer"),
                     pano: has("pano"),
+                    custom: (has("custom") || has("flip")).then(|| has("flip")),
                     tab: if has("camera") {
                         crate::ui::snapshot::Tab::Camera
                     } else if has("lens") {
@@ -5131,6 +5135,16 @@ LUT_3D_SIZE {n}
                 s.viewfinder.pad = v.pad;
                 s.viewfinder.timer = if v.timer { 2 } else { 0 };
                 s.viewfinder.controls = v.controls;
+                if let Some(flip) = v.custom {
+                    let window = (1920, 1080);
+                    s.resolution = snapshot::Resolution::Custom;
+                    s.keep_ratio = true;
+                    s.custom = [3840, 2160];
+                    s.set_aspect(snapshot::Aspect::R16x9, window);
+                    if flip {
+                        s.flip_custom(window);
+                    }
+                }
                 if v.tilt != 0.0 {
                     self.camera.roll = v.tilt.to_radians();
                 }

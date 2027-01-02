@@ -29,7 +29,9 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
 resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
-and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all. The
+arrows beside a custom size swap its width and its height, to go from a
+landscape to a portrait and back; locked proportions turn with it.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 

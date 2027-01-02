@@ -1458,6 +1458,7 @@ impl SnapshotUi {
                             let label = a.short().unwrap_or(aurora_i18n::tr!("photo-aspect-window"));
                             if chip(ui, p, label, None, s.aspect == a, true).clicked() {
                                 s.aspect = a;
+                                s.custom_turned = false;
                             }
                         }
                         ui.add_space(8.0);
@@ -1541,6 +1542,7 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
                     // the typed size starts from the photo of the moment
                     let (w, h) = s.size(view.window);
                     s.custom = [w, h];
+                    s.custom_turned = false;
                 }
                 s.resolution = r;
             }
@@ -1553,11 +1555,16 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
             let wc = ui.add(egui::DragValue::new(&mut w).range(range.clone()).speed(4.0)).changed();
             let lock = if s.keep_ratio { "lock-filled" } else { "lock-open" };
             if widgets::icon_toggle(ui, p, lock, aurora_i18n::tr!("photo-keep-ratio"), s.keep_ratio) {
-                s.keep_ratio = !s.keep_ratio;
+                s.set_keep_ratio(!s.keep_ratio, view.window);
             }
             let hc = ui.add(egui::DragValue::new(&mut h).range(range).speed(4.0)).changed();
             if wc || hc {
                 s.set_custom(wc.then_some(w), hc.then_some(h), view.window);
+            }
+            // (a square has nothing to turn)
+            let tip = aurora_i18n::tr!("photo-flip-size");
+            if widgets::icon_button(ui, p, "arrows-exchange", tip, s.custom[0] != s.custom[1]) {
+                s.flip_custom(view.window);
             }
         } else {
             let (w, h) = view.photo;
@@ -4168,6 +4175,63 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The button beside the typed size swaps its values, one being typed
+    /// included, and its row keeps to the drawer's width.
+    #[test]
+    fn the_typed_size_has_a_button_that_flips_it() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = View {
+            tiles: 32,
+            ..test_view(&catalog)
+        };
+        let passes = aurora_i18n::tr!("photo-tiles", count = 32).to_string();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        let p = theme.palette();
+        let mut s = Settings {
+            aspect: Aspect::R3x2,
+            resolution: Resolution::Custom,
+            custom: [12_000, 8_000],
+            ..Settings::default()
+        };
+        // (the room's right edge, and the gap between two controls)
+        let (right, gap) = (std::cell::Cell::new(0.0), std::cell::Cell::new(0.0));
+        let draw = |ui: &mut egui::Ui, s: &mut Settings| {
+            ui.set_width(side_panel::WIDTH);
+            right.set(ui.max_rect().right());
+            gap.set(ui.spacing().item_spacing.x);
+            resolutions(ui, &p, s, &view);
+        };
+        let place = |texts: &[crate::ui::widgets::elide_tests::Text], source: &str| {
+            texts.iter().find(|t| t.source == source).expect("in the row").rect
+        };
+        // (the button, 20 points wide, is the last thing before the passes)
+        let button = |passes: Rect| passes.left_center() - Vec2::new(gap.get() + 10.0, 0.0);
+        frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        let row = place(&texts, &passes);
+        assert!(row.right() <= right.get() + 0.5, "{row:?}, {}", right.get());
+        // a width typed, then the button without leaving the field first
+        frames.click(place(&texts, &aurora_i18n::number_text("12000")).center(), |ui| draw(ui, &mut s));
+        frames.run(vec![egui::Event::Text("9000".into())], |ui| draw(ui, &mut s));
+        assert_eq!(s.custom, [9_000, 6_000]);
+        let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        frames.click(button(place(&texts, &passes)), |ui| draw(ui, &mut s));
+        for _ in 0..3 {
+            frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        }
+        assert_eq!((s.custom, s.aspect), ([6_000, 9_000], Aspect::R3x2));
+        // a square has nothing to turn
+        s.custom = [6_000, 6_000];
+        let before = s.clone();
+        frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
+        frames.click(button(place(&texts, &passes)), |ui| draw(ui, &mut s));
+        assert!(s == before);
     }
 
     /// The shutter stays under the pointer when the progress comes.

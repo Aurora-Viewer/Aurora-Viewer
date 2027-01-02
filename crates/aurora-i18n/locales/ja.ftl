@@ -8917,6 +8917,7 @@ photo-size = { $width }×{ $height }px
 photo-one-pass = 1回で描画
 photo-tiles = { $count }枚のタイルで描画
 photo-keep-ratio = 縦横比を固定
+photo-flip-size = 幅と高さを入れ替える
 photo-destination-disk = ディスク
 photo-destination-inventory = インベントリ
 photo-destination-profile = プロフィール
