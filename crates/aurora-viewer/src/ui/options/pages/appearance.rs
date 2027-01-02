@@ -554,6 +554,11 @@ fn colors(cx: &mut Cx) {
     cx.series().group(tr!("ui-options-emitter"), |cx| {
         cx.color(tr!("ui-options-avatars"), "", &field!(colors.sender_avatar));
         cx.color(tr!("common-objects"), "", &field!(colors.sender_object));
+        cx.toggle(
+            tr!("ui-options-chat-names-by-relation"),
+            tr!("ui-options-chat-names-by-relation-help"),
+            &field!(colors.relation_chat_names),
+        );
     });
     cx.series().group(tr!("ui-options-chat-mentions"), |cx| {
         cx.color(tr!("ui-options-font"), "", &field!(colors.mention_text));
