@@ -368,7 +368,7 @@ fn name_label(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, col
 }
 
 /// "today at 10:30", "yesterday at 22:41", "3 October 2026 at 09:12".
-fn when(line: &ChatLine) -> String {
+pub(super) fn when(line: &ChatLine) -> String {
     let time = hhmm(line.time);
     if time.is_empty() {
         return time;

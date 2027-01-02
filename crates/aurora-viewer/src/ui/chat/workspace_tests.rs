@@ -1545,6 +1545,7 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
             h.world.groups.sessions.insert(MEETING, info);
             let mut old = line("Jane Of The Very Long Display Name", JANE, ChatKind::Im, TEXT);
             old.time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+            let date = super::super::thread::when(&old);
             h.world.conversation_line(MEETING, old);
             h.world
                 .conversation_line(MEETING, line("Jane Of The Very Long Display Name", JANE, ChatKind::Im, TEXT));
@@ -1567,17 +1568,26 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
             // less the margin the messages keep at their right
             let right = window.right() - if panel { super::members::WIDTH } else { 0.0 } - 14.0;
             let new = aurora_i18n::upper(aurora_i18n::tr!("ui-chat-new-messages"));
-            // the thread's own texts (the column's are at the left)
+            // the thread's own texts (the column's are at the left, the
+            // panel's past `right`, where the date is still the thread's)
             let left = h.rect(entry_id(Pinned::Local)).right();
             let thread: Vec<_> = texts
                 .iter()
-                .filter(|t| t.rect.left() > left && t.rect.left() < right && t.rect.top() > window.top() + 60.0)
+                .filter(|t| {
+                    t.rect.left() > left && (t.rect.left() < right || !panel || t.source == date) && t.rect.top() > window.top() + 60.0
+                })
                 // the "New" line goes to the edge
                 .filter(|t| t.source != new)
                 .collect();
-            for (part, what) in [("Jane Of", "the heads"), ("long enough", "the messages")] {
+            // (Compact's times are hours alone, in a column of their own)
+            let dates = usize::from(style == ChatStyle::Aurora);
+            for (part, count, what) in [
+                ("Jane Of", 2, "the heads"),
+                ("long enough", 2, "the messages"),
+                (date.as_str(), dates, "the date"),
+            ] {
                 assert!(
-                    thread.iter().filter(|t| t.source.contains(part)).count() >= 2,
+                    thread.iter().filter(|t| t.source.contains(part)).count() >= count,
                     "{style:?}, {width}, x{scale}: {what} in {:?}",
                     thread.iter().map(|t| &t.source).collect::<Vec<_>>()
                 );
