@@ -917,26 +917,32 @@ fn lamp_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, own
         if (strands_cast && is_strand(h)) {
             return strand_stops(c, h, lying);
         }
-        *through *= pane_passes(c, posed, dir, own_pane, lying);
+        *through *= pane_passes_at(c, h, own_pane, lying);
         glass_weighed += 1u;
         return false;
     }
     return shadows_at(c, h, dir, curved, own);
 }
 
+// `glass_passes_at`, 1 for a pane of the light's own prim (`own`) and for one
+// nearer than `lying` (`lying_on`).
+fn pane_passes_at(c: RayIntersection, h: Hit, own: f32, lying: f32) -> vec3<f32> {
+    if (c.t < lying) {
+        return vec3<f32>(1.0);
+    }
+    if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
+        return vec3<f32>(1.0);
+    }
+    return glass_passes_at(c, h);
+}
+
 // `glass_passes`, 1 for a pane of the light's own prim (`own`) and for one
 // nearer than `lying` (`lying_on`).
 fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying: f32) -> vec3<f32> {
-    if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && c.t < lying) {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || c.t < lying) {
         return vec3<f32>(1.0);
     }
-    if (own > 0.5 && c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
-        let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
-        if (f32(cull_face(h.record).object + 1u) == own) {
-            return vec3<f32>(1.0);
-        }
-    }
-    return glass_passes(c, posed, dir);
+    return pane_passes_at(c, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index), own, lying);
 }
 
 // The place on a light's disc for the numbers `u` (0..1 each), in radii along
@@ -1173,13 +1179,17 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
     let p = came.at - vec2<f32>(0.5);
     let base = vec2<i32>(floor(p));
     let f = p - floor(p);
-    var weight = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var w0 = 0.0;
+    var w1 = 0.0;
+    var w2 = 0.0;
+    var w3 = 0.0;
     var total = 0.0;
     var moment = 0.0;
+    let screen_i = vec2<i32>(params.screen.xy);
     for (var k = 0; k < 4; k++) {
         let o = vec2<i32>(k & 1, k >> 1u);
         let q = base + o;
-        if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
+        if (any(q < vec2<i32>(0)) || any(q >= screen_i)) {
             continue;
         }
         let guide = textureLoad(prev_guide, q, 0);
@@ -1188,7 +1198,15 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
             continue;
         }
         let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
-        weight[k] = w;
+        if (k == 0) {
+            w0 = w;
+        } else if (k == 1) {
+            w1 = w;
+        } else if (k == 2) {
+            w2 = w;
+        } else {
+            w3 = w;
+        }
         moment += guide.w * w;
         total += w;
     }
@@ -1196,7 +1214,7 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
         return t;
     }
     t.at = base;
-    t.weight = vec4<f32>(weight[0], weight[1], weight[2], weight[3]) / total;
+    t.weight = vec4<f32>(w0, w1, w2, w3) / total;
     t.moving = came.moving;
     t.moment = moment / total;
     return t;
@@ -1207,13 +1225,20 @@ fn has_history(t: Taps) -> bool {
 }
 
 // Last frame's `history` where the surface stood: its four pixels by their
-// weights (`history_taps`).
+// weights (`history_taps`). Unrolled to avoid dynamic vector indexing on Apple GPUs.
 fn history_at(history: texture_2d<f32>, t: Taps) -> vec4<f32> {
     var sum = vec4<f32>(0.0);
-    for (var k = 0; k < 4; k++) {
-        if (t.weight[k] > 0.0) {
-            sum += textureLoad(history, t.at + vec2<i32>(k & 1, k >> 1u), 0) * t.weight[k];
-        }
+    if (t.weight.x > 0.0) {
+        sum += textureLoad(history, t.at, 0) * t.weight.x;
+    }
+    if (t.weight.y > 0.0) {
+        sum += textureLoad(history, t.at + vec2<i32>(1, 0), 0) * t.weight.y;
+    }
+    if (t.weight.z > 0.0) {
+        sum += textureLoad(history, t.at + vec2<i32>(0, 1), 0) * t.weight.z;
+    }
+    if (t.weight.w > 0.0) {
+        sum += textureLoad(history, t.at + vec2<i32>(1, 1), 0) * t.weight.w;
     }
     return sum;
 }
@@ -1692,8 +1717,14 @@ fn layer_point(ndc: vec2<f32>, size: vec2<i32>, dist: f32, flat: vec3<f32>, r: u
     let middle = normalize(from_eye_ndc(ndc, 0.5));
     // (`AURORA_RT_AB`'s `strands` taken out: its middle)
     if ((u32(params.changes.w) & 4u) == 0u) {
-        // (a turned square, clear of the pixel's rows and columns)
-        let a = array<vec2<f32>, 4>(vec2<f32>(-0.75, -0.25), vec2<f32>(0.25, -0.75), vec2<f32>(0.75, 0.25), vec2<f32>(-0.25, 0.75))[r & 3u];
+        // (a turned square, clear of the pixel's rows and columns; branchless
+        // select avoids a dynamically indexed local array)
+        let idx = r & 3u;
+        let a = select(
+            select(vec2<f32>(-0.75, -0.25), vec2<f32>(0.25, -0.75), idx == 1u),
+            select(vec2<f32>(0.75, 0.25), vec2<f32>(-0.25, 0.75), idx == 3u),
+            idx >= 2u,
+        );
         let toward = normalize(from_eye_ndc(ndc + a / vec2<f32>(size), 0.5));
         let far = dist * dot(middle, flat) / dot(toward, flat);
         // (a face seen edge on leaves the pixel)
@@ -1841,10 +1872,15 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
         let rays = select(1u, RESET_RAYS, reset);
         let start = turn(id.xy, u32(params.mode.z));
         let across = pixel_width(pixel, depth);
-        // which of the rays arrived (a bit each), and what the glass left
-        // of their light (0 for one stopped)
-        var arrived = 0u;
-        var through: array<vec3<f32>, RESET_RAYS>;
+        // which of the rays arrived and what the glass left of their light
+        // (accumulated inline instead of a dynamically indexed `through[RESET_RAYS]`
+        // var array, which spills 128 B to thread-private memory on Apple GPUs
+        // even on non-reset frames)
+        var arrived = false;
+        var first_through = vec3<f32>(0.0);
+        var sent = vec3<f32>(0.0);
+        var got = vec3<f32>(0.0);
+        var lit = 0.0;
         var penumbra = 0.0;
         // the fewest frames the share may average of a shadow found
         // (`lamp_frames`)
@@ -1856,10 +1892,18 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             var shift = 0.0;
             let ray = light_ray(to, origin, flat, n, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
-            if (ray.w < 0.0) {
-                arrived |= 1u << r;
-                through[r] = ray.xyz;
-            } else {
+            if (reset) {
+                let tint = light_tint(to);
+                sent += tint;
+                if (ray.w < 0.0) {
+                    got += tint * ray.xyz;
+                    lit += dot(ray.xyz, LUMA);
+                }
+            } else if (ray.w < 0.0) {
+                arrived = true;
+                first_through = ray.xyz;
+            }
+            if (ray.w >= 0.0) {
                 penumbra = ray.w;
                 most = min(most, lamp_frames(shift, lag_penumbra(ray.w, lights[to].apex.w), across));
             }
@@ -1869,24 +1913,12 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         found = bitcast<u32>(penumbra);
         if (reset) {
-            // the colours the rays set out for and those that arrived, from
-            // their lights drawn again: sums carried through the rays would
-            // be more for every traced frame to keep across them
-            var sent = vec3<f32>(0.0);
-            var got = vec3<f32>(0.0);
-            var lit = 0.0;
-            for (var r = 0u; r < RESET_RAYS; r++) {
-                let tint = light_tint(weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n));
-                sent += tint;
-                got += tint * through[r];
-                lit += dot(through[r], LUMA);
-            }
             // (a colour none of the lights drawn has takes the share)
             let share = lit / f32(RESET_RAYS);
             found = pack_reset(round(lit), select(vec3<f32>(share), got / max(sent, vec3<f32>(1e-6)), sent > vec3<f32>(0.0)));
-        } else if (arrived != 0u) {
+        } else if (arrived) {
             word |= MID_SEEN;
-            found = pack4x8unorm(vec4<f32>(through[0], 0.0));
+            found = pack4x8unorm(vec4<f32>(first_through, 0.0));
         }
     }
     textureStore(out_mid, pixel, vec4<u32>(word, bitcast<u32>(w), found, pack2x16snorm(pack_normal(n))));
@@ -1917,6 +1949,19 @@ fn cs_lights_reuse_list(@builtin(global_invocation_id) id: vec3<u32>) {
     lights_reuse(id, PHASE_LIST);
 }
 
+// Sun-only reuse entry points (`with_points == false`): dispatched when local
+// point-light ray tracing is off so the compiler eliminates the ReSTIR
+// neighbour-reuse and tint state from the register footprint.
+@compute @workgroup_size(8, 8)
+fn cs_lights_reuse_sun(@builtin(global_invocation_id) id: vec3<u32>) {
+    lights_reuse_body(id, PHASE_FULL, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_lights_reuse_list_sun(@builtin(global_invocation_id) id: vec3<u32>) {
+    lights_reuse_body(id, PHASE_LIST, false);
+}
+
 // `PHASE_ASK`: how many further rays the pixel asks for, and whether the
 // reuse came to count them at all.
 var<private> reuse_asked: u32;
@@ -1924,15 +1969,7 @@ var<private> reuse_reached: bool;
 var<workgroup> ask_count: atomic<u32>;
 var<workgroup> ask_base: u32;
 
-@compute @workgroup_size(8, 8)
-fn cs_lights_ask(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    if (li == 0u) {
-        atomicStore(&ask_count, 0u);
-    }
-    workgroupBarrier();
-    reuse_asked = 0u;
-    reuse_reached = false;
-    lights_reuse(id, PHASE_ASK);
+fn finish_ask(id: vec3<u32>, li: u32) {
     // the group's rays one after the other in the list (one add to the
     // frame's count for the group), so that the threads of a group of
     // `cs_sun_more_trace` trace from the same tile
@@ -1961,6 +1998,30 @@ fn cs_lights_ask(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_in
         }
     }
     atomicStore(&sun_asks[MORE_LIST_AT + 7u * room + id.y * u32(params.screen.x) + id.x], (first << 3u) | n);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_lights_ask(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        atomicStore(&ask_count, 0u);
+    }
+    workgroupBarrier();
+    reuse_asked = 0u;
+    reuse_reached = false;
+    lights_reuse(id, PHASE_ASK);
+    finish_ask(id, li);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_lights_ask_sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        atomicStore(&ask_count, 0u);
+    }
+    workgroupBarrier();
+    reuse_asked = 0u;
+    reuse_reached = false;
+    lights_reuse_body(id, PHASE_ASK, false);
+    finish_ask(id, li);
 }
 
 var<workgroup> more_total: u32;
@@ -2018,6 +2079,10 @@ fn sun_more_listed(rays: vec2<u32>, near: ptr<function, f32>, haste: ptr<functio
 }
 
 fn lights_reuse(id: vec3<u32>, phase: u32) {
+    lights_reuse_body(id, phase, true);
+}
+
+fn lights_reuse_body(id: vec3<u32>, phase: u32, with_points: bool) {
     glass_counted(id.xy);
     let pixel = vec2<i32>(id.xy);
     let size = vec2<i32>(params.screen.xy);
@@ -2025,7 +2090,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         return;
     }
     let depth = textureLoad(depth_tex, pixel, 0);
-    let tinted = params.prev_camera.w > 0.5;
+    let tinted = with_points && params.prev_camera.w > 0.5;
     if (depth <= 0.0 && phase == PHASE_ASK) {
         return;
     }
@@ -2040,34 +2105,22 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         return;
     }
     let world = unproject(pixel, depth);
-    let listed = min(u32(params.mode.x), MAX_LIGHTS);
+    let listed = select(0u, min(u32(params.mode.x), MAX_LIGHTS), with_points);
     // (with no light listed, cs_lights did not run: `mid` is not read)
     var own = vec4<u32>(0u);
     var n: vec3<f32>;
-    if (listed > 0u) {
+    if (with_points && listed > 0u) {
         own = textureLoad(mid, pixel, 0);
         n = unpack_normal(unpack2x16snorm(own.w));
     } else {
         n = smooth_normal(pixel, normal_at(pixel, depth));
     }
     let dist = distance(world, params.camera.xyz);
-    var seed = pcg(id.y + pcg(id.x + pcg(u32(params.mode.z) + 0x9e3779b9u)));
 
     var count = 0u;
     var total = 0.0;
     // a frame's share in the history: each light's, by its light here
     var fresh = 0.0;
-    // (the count of the sun's further rays takes nothing from the lamps)
-    var near = lights_near(pixel, world, select(listed, 0u, phase == PHASE_ASK));
-    for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
-        let p = light_target(i, world, n);
-        if (p > 0.0) {
-            count += 1u;
-            total += p;
-            fresh += p * light_fresh(i);
-        }
-    }
-
     // with no light reaching it, nothing to shadow
     var sample = 1.0;
     var tint = vec3<f32>(1.0);
@@ -2077,26 +2130,37 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     // it moved fast (`LAMP_FAST`)
     var lamp_most = HISTORY;
     var lamp_kept = 0.0;
-    if (total > 0.0 && params.mode.w < 0.5) {
-        // a frame with no history: cs_lights traced its share at once
-        if ((own.x & MID_DRAWN) != 0u) {
-            let found = unpack_reset(own.z);
-            sample = found.w;
-            tint = found.xyz;
+    if (with_points) {
+        var seed = pcg(id.y + pcg(id.x + pcg(u32(params.mode.z) + 0x9e3779b9u)));
+        // (the count of the sun's further rays takes nothing from the lamps)
+        var near = lights_near(pixel, world, select(listed, 0u, phase == PHASE_ASK));
+        for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
+            let p = light_target(i, world, n);
+            if (p > 0.0) {
+                count += 1u;
+                total += p;
+                fresh += p * light_fresh(i);
+            }
         }
-    } else if (total > 0.0) {
+        if (total > 0.0 && params.mode.w < 0.5) {
+            // a frame with no history: cs_lights traced its share at once
+            if ((own.x & MID_DRAWN) != 0u) {
+                let found = unpack_reset(own.z);
+                sample = found.w;
+                tint = found.xyz;
+            }
+        } else if (total > 0.0) {
         // the pixel's sample and its neighbours' on the same surface: their
-        // light, its weight here (ReSTIR's p̂ · W) and its visibility
-        var light: array<u32, 5>;
-        var weight: array<f32, 5>;
-        // what arrived of its light's red, green and blue (0 stopped, 1
-        // through no glass)
-        var seen: array<vec3<f32>, 5>;
-        // how far the sample's pixel is (pixels), and the widest penumbra
-        // their rays found (m)
-        var away: array<f32, 5>;
+        // light, its weight here (ReSTIR's p̂ · W) and its visibility. Kept
+        // as plain locals (at most 1 + NEIGHBOURS == 5 slots) instead of
+        // dynamically indexed var arrays, which spill to thread-private memory
+        // on Apple GPUs.
+        const NO_LIGHT: u32 = 0xFFFFFFFFu;
+        var l0 = NO_LIGHT; var l1 = NO_LIGHT; var l2 = NO_LIGHT; var l3 = NO_LIGHT; var l4 = NO_LIGHT;
+        var w0 = 0.0; var w1 = 0.0; var w2 = 0.0; var w3 = 0.0; var w4 = 0.0;
+        var s0 = vec3<f32>(0.0); var s1 = vec3<f32>(0.0); var s2 = vec3<f32>(0.0); var s3 = vec3<f32>(0.0); var s4 = vec3<f32>(0.0);
+        var a1 = 0.0; var a2 = 0.0; var a3 = 0.0; var a4 = 0.0;
         var penumbra = 0.0;
-        var samples = 0u;
         let angle = rand(&seed) * 2.0 * PI;
         // one light: its visibility from here is the share
         let spread = neighbours();
@@ -2128,18 +2192,26 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
                 continue;
             }
             let row = m.x & 0xFFu;
-            light[samples] = row;
             // no sample stands for more than all the light here (one drawn
             // where its light hardly reaches would, where it reaches well)
-            weight[samples] = min(light_target(row, world, n) * bitcast<f32>(m.y), total);
+            let wt = min(light_target(row, world, n) * bitcast<f32>(m.y), total);
             let arrived = (m.x & MID_SEEN) != 0u;
-            seen[samples] = select(vec3<f32>(0.0), unpack4x8unorm(m.z).xyz, arrived);
-            away[samples] = far;
+            let vis = select(vec3<f32>(0.0), unpack4x8unorm(m.z).xyz, arrived);
+            if (k == 0u) {
+                l0 = row; w0 = wt; s0 = vis;
+            } else if (k == 1u) {
+                l1 = row; w1 = wt; s1 = vis; a1 = far;
+            } else if (k == 2u) {
+                l2 = row; w2 = wt; s2 = vis; a2 = far;
+            } else if (k == 3u) {
+                l3 = row; w3 = wt; s3 = vis; a3 = far;
+            } else {
+                l4 = row; w4 = wt; s4 = vis; a4 = far;
+            }
             penumbra = max(penumbra, select(bitcast<f32>(m.z), 0.0, arrived));
             if ((m.x & MID_MOVING) != 0u) {
                 lamp_most = min(lamp_most, f32((m.x >> MID_FRAMES) & 15u));
             }
-            samples += 1u;
         }
 
         // the share: the visibilities weighed by their light here. A
@@ -2148,7 +2220,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         // sharper edge than that, the pixel's own stands for it. (A second
         // ray from here to another of the lights showed no difference, for
         // a fifth of the pass.)
-        let own_light = select(0xFFFFFFFFu, own.x & 0xFFu, (own.x & MID_DRAWN) != 0u);
+        let own_light = select(NO_LIGHT, own.x & 0xFFu, (own.x & MID_DRAWN) != 0u);
         let own_seen = select(vec3<f32>(0.0), unpack4x8unorm(own.z).xyz, (own.x & MID_SEEN) != 0u);
         let pixel_size = pixel_width(pixel, depth);
         let soft = 0.5 * penumbra / max(pixel_size, 1e-6);
@@ -2159,11 +2231,42 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         // turns into its red, green and blue
         var arrived_by = vec3<f32>(0.0);
         var reached_by = vec3<f32>(0.0);
-        for (var k = 0u; k < samples; k++) {
-            let v = select(seen[k], own_seen, light[k] == own_light && away[k] > soft);
-            arrived += weight[k] * dot(v, LUMA);
-            reached += weight[k];
-            let by = weight[k] * light_tint(light[k]);
+        if (l0 != NO_LIGHT) {
+            arrived += w0 * dot(s0, LUMA);
+            reached += w0;
+            let by = w0 * light_tint(l0);
+            arrived_by += by * s0;
+            reached_by += by;
+        }
+        if (l1 != NO_LIGHT) {
+            let v = select(s1, own_seen, l1 == own_light && a1 > soft);
+            arrived += w1 * dot(v, LUMA);
+            reached += w1;
+            let by = w1 * light_tint(l1);
+            arrived_by += by * v;
+            reached_by += by;
+        }
+        if (l2 != NO_LIGHT) {
+            let v = select(s2, own_seen, l2 == own_light && a2 > soft);
+            arrived += w2 * dot(v, LUMA);
+            reached += w2;
+            let by = w2 * light_tint(l2);
+            arrived_by += by * v;
+            reached_by += by;
+        }
+        if (l3 != NO_LIGHT) {
+            let v = select(s3, own_seen, l3 == own_light && a3 > soft);
+            arrived += w3 * dot(v, LUMA);
+            reached += w3;
+            let by = w3 * light_tint(l3);
+            arrived_by += by * v;
+            reached_by += by;
+        }
+        if (l4 != NO_LIGHT) {
+            let v = select(s4, own_seen, l4 == own_light && a4 > soft);
+            arrived += w4 * dot(v, LUMA);
+            reached += w4;
+            let by = w4 * light_tint(l4);
             arrived_by += by * v;
             reached_by += by;
         }
@@ -2173,13 +2276,16 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             let has = reached_by > vec3<f32>(1e-6 * reached);
             tint = select(vec3<f32>(sample), arrived_by / max(reached_by, vec3<f32>(1e-30)), has);
         }
+        }
     }
 
     var share = sample;
     var moment = sample * sample;
     // (a frame with no history counts as one, though it traced more: its
-    // variance then comes from its neighbours, rt_denoise.wgsl)
-    var frames = 1.0;
+    // variance then comes from its neighbours, rt_denoise.wgsl; with no
+    // local lights traced, share is constant 1 so its history is full and
+    // cs_variance_pair skips the 7x7 spatial pass on sharp/sunlit uncovered pixels)
+    var frames = select(HISTORY, 1.0, with_points);
     // the sun's light: this frame's ray, then its history
     let ray = textureLoad(sun_tex, pixel, 0);
     var sun_now = 1.0 - ray.g;
@@ -2208,61 +2314,63 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         note = select(0u, NOTE_SURFACE, back.moving);
         let past = share_history(back);
         let h = past.kept;
-        let longest = select(HISTORY, HISTORY_MOVING, back.moving);
         let sun_longest = select(HISTORY_SUN, HISTORY_MOVING, back.moving);
-        var kept = longest;
-        if (total > 0.0) {
-            kept = min(kept, total / fresh);
-        }
-        if (light_changed(world)) {
-            kept = min(kept, params.changes.z);
-        }
-        if (params.history.x > 0.0) {
-            kept = min(kept, params.history.x);
-        }
-        frames = min(h.a + 1.0, kept);
-        var was_share = h.r;
-        var was_tint = vec3<f32>(0.0);
-        if (tinted) {
-            was_tint = history_at(prev_tint, back).rgb;
-        }
-        if (total > 0.0 && abs(was_share - sample) > 0.002) {
-            // A history this frame's rays disagree with, where something
-            // that moves fast casts a lamp's shadow or just did: rays that all
-            // agree around the pixel (the shadow of an avatar going by on a
-            // still wall, a still floor) bring it and its tint to them at
-            // once, and its length down by as much (2026-11-22, grid report
-            // of beta10: the own avatar's shadow from a street lamp trailed
-            // across a wall); a penumbra's mixed rays, or those of lights
-            // that differ there, leave it be.
-            //
-            // Not where what casts stands still. A ray goes to one lamp of
-            // those that reach the pixel: where one of several is hidden,
-            // the few rays around the pixel all arrive on the frames none
-            // of them aims at that one, which is most frames once it gives
-            // less than a tenth of the light. They do not say its shadow
-            // left. Brought to them, the history started again from full
-            // light on those frames: the shadows of the weaker lamps came
-            // out a quarter too pale, with a grain that crawled over a
-            // still floor (2026-12-03, grid report: noise on the ground
-            // with the local lights' shadows on).
-            let range = lamp_range(pixel, size);
-            lamp_most = min(lamp_most, range.most);
-            if (range.lo.w <= range.hi.w && (lamp_most < LAMP_FAST || past.lamp_moving > 0.5)) {
-                let within = clamp(was_share, range.lo.w, range.hi.w);
-                frames = max(frames * (1.0 - abs(within - was_share)), 1.0);
-                was_share = within;
-                was_tint = clamp(was_tint, range.lo.rgb, range.hi.rgb);
+        if (with_points) {
+            let longest = select(HISTORY, HISTORY_MOVING, back.moving);
+            var kept = longest;
+            if (total > 0.0) {
+                kept = min(kept, total / fresh);
             }
-        }
-        lamp_kept = max(past.lamp_moving - 1.0, 0.0);
-        // (no further behind a shadow that moves than `LAMP_BEHIND` of its
-        // softness: rt_denoise.wgsl pools the rays the frames lack)
-        frames = min(frames, lamp_most);
-        share = mix(was_share, sample, 1.0 / frames);
-        moment = mix(back.moment, moment, 1.0 / frames);
-        if (tinted) {
-            tint = mix(was_tint, tint, 1.0 / frames);
+            if (light_changed(world)) {
+                kept = min(kept, params.changes.z);
+            }
+            if (params.history.x > 0.0) {
+                kept = min(kept, params.history.x);
+            }
+            frames = min(h.a + 1.0, kept);
+            var was_share = h.r;
+            var was_tint = vec3<f32>(0.0);
+            if (tinted) {
+                was_tint = history_at(prev_tint, back).rgb;
+            }
+            if (total > 0.0 && abs(was_share - sample) > 0.002) {
+                // A history this frame's rays disagree with, where something
+                // that moves fast casts a lamp's shadow or just did: rays that all
+                // agree around the pixel (the shadow of an avatar going by on a
+                // still wall, a still floor) bring it and its tint to them at
+                // once, and its length down by as much (2026-11-22, grid report
+                // of beta10: the own avatar's shadow from a street lamp trailed
+                // across a wall); a penumbra's mixed rays, or those of lights
+                // that differ there, leave it be.
+                //
+                // Not where what casts stands still. A ray goes to one lamp of
+                // those that reach the pixel: where one of several is hidden,
+                // the few rays around the pixel all arrive on the frames none
+                // of them aims at that one, which is most frames once it gives
+                // less than a tenth of the light. They do not say its shadow
+                // left. Brought to them, the history started again from full
+                // light on those frames: the shadows of the weaker lamps came
+                // out a quarter too pale, with a grain that crawled over a
+                // still floor (2026-12-03, grid report: noise on the ground
+                // with the local lights' shadows on).
+                let range = lamp_range(pixel, size);
+                lamp_most = min(lamp_most, range.most);
+                if (range.lo.w <= range.hi.w && (lamp_most < LAMP_FAST || past.lamp_moving > 0.5)) {
+                    let within = clamp(was_share, range.lo.w, range.hi.w);
+                    frames = max(frames * (1.0 - abs(within - was_share)), 1.0);
+                    was_share = within;
+                    was_tint = clamp(was_tint, range.lo.rgb, range.hi.rgb);
+                }
+            }
+            lamp_kept = max(past.lamp_moving - 1.0, 0.0);
+            // (no further behind a shadow that moves than `LAMP_BEHIND` of its
+            // softness: rt_denoise.wgsl pools the rays the frames lack)
+            frames = min(frames, lamp_most);
+            share = mix(was_share, sample, 1.0 / frames);
+            moment = mix(back.moment, moment, 1.0 / frames);
+            if (tinted) {
+                tint = mix(was_tint, tint, 1.0 / frames);
+            }
         }
 
         var was = h.g;

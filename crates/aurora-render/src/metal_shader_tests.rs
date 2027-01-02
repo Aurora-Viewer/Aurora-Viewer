@@ -366,8 +366,9 @@ fn modules() -> Vec<Module> {
         }),
         // inline modules
         module("depth pick", &[], |_| crate::pick::SHADER.to_owned()),
-        // the ray tracer's passes: rt_denoise needs no ray query, the others do
+        // Only the traced modules below need ray queries.
         plain!("rt_denoise.wgsl"),
+        plain!("rt_shadows_upsample.wgsl"),
         plain!("rt_noise.wgsl"),
         plain!("rt_lights_debug.wgsl"),
         traced(

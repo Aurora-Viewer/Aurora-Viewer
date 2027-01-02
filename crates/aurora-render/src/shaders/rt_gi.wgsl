@@ -1366,20 +1366,23 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = worth(own.light, own.hit, origin, n) * own.weight * own.rays;
     // the neighbours taken: where their rays start, facing what, how far
     // from the eye, the rays of their pick
-    // (0: not taken); and the one the pick came from, if not the pixel's own
-    var near_at: array<vec3<f32>, NEIGHBOURS>;
-    var near_n: array<vec3<f32>, NEIGHBOURS>;
-    var near_dist: array<f32, NEIGHBOURS>;
-    var near_rays: array<f32, NEIGHBOURS>;
+    // (0: not taken); and the one the pick came from, if not the pixel's own.
+    // Kept as plain locals (NEIGHBOURS == 2) instead of dynamically indexed var
+    // arrays, which spill to thread-private memory on Apple GPUs.
+    var near_at0 = vec3<f32>(0.0);
+    var near_at1 = vec3<f32>(0.0);
+    var near_n0 = vec3<f32>(0.0);
+    var near_n1 = vec3<f32>(0.0);
+    var near_dist0 = 0.0;
+    var near_dist1 = 0.0;
+    var near_rays0 = 0.0;
+    var near_rays1 = 0.0;
     var source = NEIGHBOURS;
     // one in each ring of equal area about the pixel, the rings turned by
     // the golden angle and all of them anew each frame
     let u = chance(id.xy, frame, 21u);
     let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
     let taken = min(u32(params.grid.z + 0.5), NEIGHBOURS);
-    for (var k = 0u; k < NEIGHBOURS; k++) {
-        near_rays[k] = 0.0;
-    }
     for (var k = 0u; k < taken; k++) {
         let radius = NEIGHBOUR_REACH * params.grid.y * sqrt((f32(k) + u.x) / f32(taken));
         let angle = 2.0 * PI * (u.y + f32(k) * 0.61803399);
@@ -1405,10 +1408,17 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         let theirs = unpack_pick(textureLoad(hit_tex, q, 0), textureLoad(pick_tex, q, 0));
         let dist_q = distance(at_q, params.camera.xyz);
         let origin_q = ray_origin(at_q, flat_q, dist_q);
-        near_at[k] = origin_q;
-        near_n[k] = n_q;
-        near_dist[k] = dist_q;
-        near_rays[k] = theirs.rays;
+        if (k == 0u) {
+            near_at0 = origin_q;
+            near_n0 = n_q;
+            near_dist0 = dist_q;
+            near_rays0 = theirs.rays;
+        } else {
+            near_at1 = origin_q;
+            near_n1 = n_q;
+            near_dist1 = dist_q;
+            near_rays1 = theirs.rays;
+        }
         if (theirs.weight <= 0.0) {
             continue;
         }
@@ -1457,21 +1467,24 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         let facing = max(dot(n, normalize(pick.hit - origin)), 0.0);
         var among = own.rays * facing;
         var drawn = facing;
-        for (var k = 0u; k < NEIGHBOURS; k++) {
-            if (near_rays[k] <= 0.0) {
-                continue;
+        if (near_rays0 > 0.0) {
+            let gain = carried(pick.hit, pick.normal, near_at0, near_n0, origin, n);
+            if (gain >= 0.0 && (source == 0u || sees(near_at0, near_dist0, pick.hit))) {
+                let there = max(dot(near_n0, normalize(pick.hit - near_at0)), 0.0) / gain;
+                among += near_rays0 * there;
+                if (source == 0u) {
+                    drawn = there;
+                }
             }
-            let gain = carried(pick.hit, pick.normal, near_at[k], near_n[k], origin, n);
-            if (gain < 0.0) {
-                continue;
-            }
-            if (k != source && !sees(near_at[k], near_dist[k], pick.hit)) {
-                continue;
-            }
-            let there = max(dot(near_n[k], normalize(pick.hit - near_at[k])), 0.0) / gain;
-            among += near_rays[k] * there;
-            if (k == source) {
-                drawn = there;
+        }
+        if (near_rays1 > 0.0) {
+            let gain = carried(pick.hit, pick.normal, near_at1, near_n1, origin, n);
+            if (gain >= 0.0 && (source == 1u || sees(near_at1, near_dist1, pick.hit))) {
+                let there = max(dot(near_n1, normalize(pick.hit - near_at1)), 0.0) / gain;
+                among += near_rays1 * there;
+                if (source == 1u) {
+                    drawn = there;
+                }
             }
         }
         let weight = min(sum * drawn / (among * p), WEIGHT_MAX);

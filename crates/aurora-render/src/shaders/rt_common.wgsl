@@ -856,6 +856,29 @@ fn base_color(record: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     return vec4<f32>(srgb_to_linear(tex.rgb * tint.rgb), tex.a * tint.a);
 }
 
+// Alpha channel of `base_color(record, uv, 0.0)` without `terrain_hit_color`
+// or `srgb_to_linear`, keeping alpha-mask and strand candidate loops lean.
+fn base_alpha(record: u32, uv: vec2<f32>) -> f32 {
+    let flags = record_vec(record, RECORD_FLAGS).x;
+    if ((flags & FLAG_TERRAIN) != 0u) {
+        return 1.0;
+    }
+    let tint_a = record_vecf(record, RECORD_BASE_COLOR).a;
+    return sample_tex_level(record_vec(record, RECORD_TEX).x, diffuse_uv(record, uv), 0.0).a * tint_a;
+}
+
+// Linear base color and alpha of a non-terrain blended glass pane (`GLASS`
+// instances never include terrain).
+fn glass_base_color(record: u32, uv: vec2<f32>) -> vec4<f32> {
+    let flags = record_vec(record, RECORD_FLAGS).x;
+    let tint = record_vecf(record, RECORD_BASE_COLOR);
+    let tex = sample_tex_level(record_vec(record, RECORD_TEX).x, diffuse_uv(record, uv), 0.0);
+    if ((flags & FLAG_PBR) != 0u) {
+        return vec4<f32>(srgb_to_linear(tex.rgb), tex.a) * tint;
+    }
+    return vec4<f32>(srgb_to_linear(tex.rgb * tint.rgb), tex.a * tint.a);
+}
+
 // Whether an alpha-masked face lets a ray through at `uv`: under its
 // cutoff (object.wgsl `mask_color`).
 fn masked_out(record: u32, uv: vec2<f32>) -> bool {
@@ -863,7 +886,7 @@ fn masked_out(record: u32, uv: vec2<f32>) -> bool {
     if ((flags & FLAG_ALPHA_MASK) == 0u) {
         return false;
     }
-    return base_color(record, uv, 0.0).a < record_vecf(record, RECORD_PARAMS).w;
+    return base_alpha(record, uv) < record_vecf(record, RECORD_PARAMS).w;
 }
 
 // The light an emissive face gives off at `uv` (rgb, linear): its emissive
@@ -1014,6 +1037,15 @@ fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
+    if (!curved) {
+        if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u
+            && masked_out(h.record, uv_at(h.record, h.primitive, c.barycentrics)))
+        {
+            return false;
+        }
+        stop_note(select(1u, 2u, c.front_face));
+        return true;
+    }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
     // what the face is to the ray: 0 stops it, 1 lets it by, 2 is a way
     // in and 3 a way out
@@ -1139,6 +1171,16 @@ fn strand_stops(c: RayIntersection, h: Hit, lying: f32) -> bool {
     return base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
 }
 
+// Same rule as `strand_stops` using alpha-only lookup (`base_alpha`) so sun
+// shadow ray queries avoid pulling `terrain_hit_color` into their call graph.
+fn strand_stops_alpha(c: RayIntersection, h: Hit, lying: f32) -> bool {
+    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+    if (off <= 0.0) {
+        return false;
+    }
+    return base_alpha(h.record, uv_at(h.record, h.primitive, c.barycentrics)) >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
+}
+
 // What a pane of glass (a blended face, the `GLASS` instances) that a
 // shadow ray meets lets through of the light: its colour as far as its
 // alpha covers it, times what its alpha leaves, mix(1, rgb, a) * (1 - a),
@@ -1155,9 +1197,16 @@ fn glass_passes(c: RayIntersection, posed: bool, dir: vec3<f32>) -> vec3<f32> {
     return pane_leaves(h.record, s.uv);
 }
 
+// `glass_passes` for a triangle candidate whose face the caller already
+// resolved (`h`, `hit_of`): reads only UVs (`uv_at`), avoiding vertex normal
+// transforms and skinning that glass transmission never uses.
+fn glass_passes_at(c: RayIntersection, h: Hit) -> vec3<f32> {
+    return pane_leaves(h.record, uv_at(h.record, h.primitive, c.barycentrics));
+}
+
 // `glass_passes` for the pane of `record` met at `uv`.
 fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {
-    let b = base_color(record, uv, 0.0);
+    let b = glass_base_color(record, uv);
     if (!glass_casts(record, b.a)) {
         return vec3<f32>(1.0);
     }

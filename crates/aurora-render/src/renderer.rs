@@ -1328,16 +1328,6 @@ impl BlendMotionReader {
         self == BlendMotionReader::FrameGen
     }
 
-    /// The cards' and the blended faces' passes are drawn once the traced
-    /// reflections have read the normals: frame interpolation reads them
-    /// at the frame's end only, and the reflections of the opaque surface
-    /// behind a blended face or a card then find that surface's own
-    /// normal, as with the interpolation off. Under TAA and FSR the passes
-    /// keep their place, before the scene.
-    fn after_reflections(self) -> bool {
-        self == BlendMotionReader::FrameGen
-    }
-
     /// The pass draws over a depth of the reader's own, a copy of the
     /// prepass (`Backend::fg_depth`): frame generation's, where the
     /// targets have no occlusion depth to draw over (`Targets::ao_depth`,
@@ -1345,6 +1335,28 @@ impl BlendMotionReader {
     /// and TAA only).
     fn own_depth(self, occlusion_depth: bool) -> bool {
         self == BlendMotionReader::FrameGen && !occlusion_depth
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlendMotionPass {
+    BeforeScene,
+    AfterSceneA,
+    AfterReflections,
+}
+
+fn blend_motion_pass(reader: Option<BlendMotionReader>, writes_receiver_depth: bool) -> BlendMotionPass {
+    // Frame interpolation alone can wait until the traced reflections
+    // have read the opaque surface's own normal behind the cards and glass.
+    if reader == Some(BlendMotionReader::FrameGen) {
+        BlendMotionPass::AfterReflections
+    } else if writes_receiver_depth {
+        // A faint pane contributes motion but does not own the traced mask.
+        // Keep the receiver's depth until water_caustics has checked it in
+        // scene A. TAA and FSR still write normals before traced reflections.
+        BlendMotionPass::AfterSceneA
+    } else {
+        BlendMotionPass::BeforeScene
     }
 }
 
@@ -3601,6 +3613,9 @@ struct FrameGroups {
     mask: wgpu::BindGroup,
     /// Prepass and scene pass A: no scene copy / depth reads.
     a: wgpu::BindGroup,
+    /// Scene A with the traced receivers at binding 29, including blended
+    /// texels below the solid threshold. Never bound while drawing that depth.
+    rt_receivers: Option<wgpu::BindGroup>,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
     /// `b` with `Targets::water_copy` as the scene: the water drawn over
@@ -6845,7 +6860,7 @@ const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
-fn extra<T>(
+pub(super) fn extra<T>(
     oom: &mut crate::gpu_alloc::Refusals,
     device: &wgpu::Device,
     lost: bool,
@@ -12856,6 +12871,26 @@ impl Backend {
         // shadows read (a dummy without either, cleared to 0, the far end:
         // object.wgsl `texel_lies` then finds no surface behind a texel)
         let occlusion = t.solid_depth.as_ref().map_or(&dummies.depth, |(_, view)| view);
+        let scene_a = |label: &str, depth: &wgpu::TextureView, receivers: &wgpu::TextureView| {
+            mk(
+                label,
+                frame_buffer,
+                ao,
+                water,
+                mirror,
+                &dummies.black,
+                depth,
+                receivers,
+                contact,
+                glass,
+                il,
+                open,
+                false,
+                true,
+                soft,
+                &dummies.black,
+            )
+        };
         FrameGroups {
             mask: mk(
                 "frame mask",
@@ -12875,60 +12910,14 @@ impl Backend {
                 None,
                 &dummies.black,
             ),
-            a: mk(
-                "frame a",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
-            blend: mk(
-                "frame blend",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                occlusion,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
-            solid: mk(
-                "frame solid",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &t.depth_ss,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
+            a: scene_a("frame a", &dummies.depth, &dummies.depth),
+            rt_receivers: t
+                .ao_depth
+                .as_ref()
+                .filter(|_| t.rt.is_some())
+                .map(|(_, view)| scene_a("frame traced receivers", &dummies.depth, view)),
+            blend: scene_a("frame blend", &dummies.depth, occlusion),
+            solid: scene_a("frame solid", &t.depth_ss, &dummies.depth),
             b: mk(
                 "frame b",
                 frame_buffer,
@@ -19065,7 +19054,6 @@ impl Backend {
         let place = compared(f.sum, f.strobe).or(through_lens(f.lens));
         self.anim_now = of_the_first(place, &mut self.compared_anim, clocks);
         self.shadow_path = crate::shadow_cull::current_path();
-        let (cascades, splits) = self.cascade_matrices(f);
         let unjittered_vp = f.proj * f.view;
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
@@ -19509,6 +19497,25 @@ impl Backend {
         } else if !self.compared {
             self.lamp_casters.clear();
         }
+        let rt_still = still;
+        let shelter = self.rain_shelter(f);
+        static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
+        // A still receiver (water, hair, etc.) can still see a moving caster.
+        // Skip the sun tiles only when nothing will sample them this frame.
+        let draw_sun_cascades = sun_shadows
+            && (!self.rt_now
+                || rt_still
+                || shelter
+                || mirror.is_some()
+                || cascades_asked
+                || f.debug.shadows
+                || self.fog_volume_now
+                || !lists.blend.is_empty()
+                || !lists.blend_under_water.is_empty()
+                || (!lists.water.is_empty() && !f.hide_water)
+                || (f.rain_look.deep_snow && snow_about && !f.cutout));
+        let (cascades, splits) = self.cascade_matrices(f);
         let sky_air = crate::rt_hit_light::sky_air(&f.sky);
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits, &sky_air);
         main.cam_up[3] = camera_water_level;
@@ -19719,8 +19726,6 @@ impl Backend {
         // the view shown instead of the image (debug_view in common.wgsl):
         // the cascade each pixel reads and its shadow (AURORA_DEBUG_SHADOWS
         // too), or the ambient occlusion
-        static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
         main.light_sets.mode[2] = match (cascades_asked || f.debug.shadows, f.debug.ambient_occlusion) {
             (true, _) => 1,
             (false, true) => 2,
@@ -19762,9 +19767,17 @@ impl Backend {
         self.blend_ao_depth = blend_ao == BlendAo::New;
         // The RT mask replaces the contact mask. A solid texel of a blended
         // face can receive it even when screen-space contact shadows are off.
+        // At Low RT quality, skip the separate translucent-layer receiver &
+        // direct-light trace passes (`TRACED_BLEND_DEPTH` / `rt_layer_direct`)
+        // while keeping `ao_depth` & smooth normals matched for solid blended
+        // faces (`rt_blend_receiver`).
         let rt_blend_receiver = self.rt_now && self.blend_ao_depth && (!self.contact_now || contact_blend);
+        let rt_low = crate::rt_shadows::is_low_quality(self.settings.rt_tuning);
+        let rt_layer_direct = rt_blend_receiver && !rt_low;
         if rt_blend_receiver {
             main.contact[1] = 1.0;
+        }
+        if rt_layer_direct {
             main.light_sets.mode[3] |= 0x400;
         }
         // AURORA_LEGACY_GLARE=0: the blended legacy faces without the glare
@@ -19948,7 +19961,6 @@ impl Backend {
         // is traced once in full (clouds.rs `StillSpec`), with no history.
         // Until the noise is made the sky shader keeps the Legacy layer.
         // (nor in a plain frame of a sum, whose sky is not looked at)
-        let rt_still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
         let still = rt_still.then(|| {
             let photo = self.gtao.photo.unwrap_or((self.config.width, self.config.height));
             crate::clouds::StillSpec {
@@ -20435,8 +20447,12 @@ impl Backend {
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
             spot_shadow_views(f, self.shadow_count as usize, shelter_map, |light| self.projector_cast(light)).map(|v| v.map(|(_, m)| m));
+        let any_spots = spot_vp.iter().any(Option::is_some);
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
             let Some(m) = m else { continue };
+            if i < CASCADES && !draw_sun_cascades {
+                continue;
+            }
             let u = ShadowU {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
@@ -20602,6 +20618,21 @@ impl Backend {
         // what the traced reflections read after the scene copy
         let rt_clip_from_world = fu.proj * fu.view;
         let fu_camera = fu.camera_pos;
+        // Prepass smooth normals match `rt_mask_depth` unless a diagnostic override
+        // puts blended depths into `rt_mask_depth` (or normals) without the other.
+        let rt_normals_match_mask = rt_blend_receiver || (!contact_blend && !self.blend_ao_depth);
+        let rt_shadows_has_normals = rt_normals_match_mask
+            && motion_view(
+                self.motion_now,
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            )
+            .is_some();
+        if let Some(t) = &mut self.targets.rt {
+            let half = self.rt_now && !rt_still && self.rt.as_ref().is_some_and(|rt| rt.wants_half_sun(t, self.settings.rt_tuning));
+            t.set_half_sun(half, &self.device, &mut self.oom, self.lost.get());
+        }
         if let (true, Some(rt), Some(t)) = (self.rt_now, &mut self.rt, &self.targets.rt) {
             rt.write(
                 &self.queue,
@@ -20610,8 +20641,9 @@ impl Backend {
                 fu.camera_pos,
                 f.sun_dir,
                 traced_light_up(f.sun_dir),
+                rt_shadows_has_normals,
                 self.contact_now,
-                self.settings.rt_tuning.sun_softness,
+                self.settings.rt_tuning,
             );
             rt.write_texture_clock(&self.queue, [self.anim_now[2], self.anim_now[3]]);
         }
@@ -20678,7 +20710,7 @@ impl Backend {
         let mut receivers = None;
         let caster_planes = if f.projector_shadows_only {
             [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
-        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        } else if draw_sun_cascades && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -20717,7 +20749,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if draw_sun_cascades && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -20738,7 +20770,7 @@ impl Backend {
         let mut shadow_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_alpha_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_terrain_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
-        if f.shadows {
+        if draw_sun_cascades {
             for (ci, m) in cascades.iter().enumerate() {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
@@ -20866,7 +20898,7 @@ impl Backend {
             let probe = capture.filter(|c| !c.sky_only);
             let mut flags = 0;
             for (on, bit) in [
-                (g.shadows && f.shadows, frame_flags::SHADOWS),
+                (g.shadows && (draw_sun_cascades || (f.shadows && any_spots)), frame_flags::SHADOWS),
                 (g.reflections || do_water_air, frame_flags::REFLECTIONS),
                 (do_water_refl, frame_flags::WATER),
                 (do_water_air, frame_flags::WATER_AIR),
@@ -21186,7 +21218,7 @@ impl Backend {
             first
         };
         if let Some(o) = &mut self.shadow_occlusion {
-            let cascades_drawn = gpu.as_ref().is_some_and(|g| g.shadows && f.shadows) && shadow_depth_only;
+            let cascades_drawn = draw_sun_cascades && shadow_depth_only && gpu.as_ref().is_some_and(|g| g.shadows);
             if cascades_drawn && occlusion_on && o.wanted(&self.cull.last) {
                 o.prepare(
                     &self.device,
@@ -21543,11 +21575,10 @@ impl Backend {
         };
         // ---- shadows
         mark(&mut encoder, MARK_SHADOW_BEGIN);
-        if !f.shadows {
+        if !draw_sun_cascades {
             mark(&mut encoder, MARK_SHADOW_C0_END);
             mark(&mut encoder, MARK_SHADOW_C1_END);
         }
-        let shelter = self.rain_shelter(f);
         let shelter_only = !f.shadows && shelter;
         // shadows off: the shelter map alone, kept while it still holds this
         // square (snapped to the metre) and what stands in it, not every
@@ -21567,7 +21598,9 @@ impl Backend {
         let shelter_drawn_now = shelter && (f.shadows || shelter_only);
         // MARK_SHELTER_BEGIN / END written (once, in the Spots step)
         let mut shelter_marked = false;
-        if f.shadows || shelter_only {
+        // Projectors can still need their own tiles when the sun tiles are unused.
+        let spots_only = shelter_only || (!draw_sun_cascades && f.shadows && any_spots);
+        if draw_sun_cascades || spots_only {
             // What the atlas passes draw, in order: each cascade in its
             // tile, then the projectors' maps. One pass, unless the
             // cascades are merged: the pass then ends after the opaque
@@ -21591,9 +21624,9 @@ impl Backend {
             ];
             let size = self.shadow_size;
             let half = size / 2;
-            // (shadows off: the rain's shelter map alone)
+            // Only the shelter or the projectors need the atlas.
             const SHELTER_ONLY: &[&[Step]] = &[&[Spots]];
-            let passes = if shelter_only {
+            let passes = if spots_only {
                 SHELTER_ONLY
             } else if merges.is_some() {
                 MERGED
@@ -21652,7 +21685,7 @@ impl Backend {
             // are not behind them (shadow_occlusion.rs): the passes below add
             // those in place of the whole bins.
             use crate::shadow_occlusion::List;
-            let occluded = self.shadow_occlusion.as_ref().filter(|o| f.shadows && o.on());
+            let occluded = self.shadow_occlusion.as_ref().filter(|o| draw_sun_cascades && o.on());
             if let Some(o) = occluded {
                 let casters = cull.casters(&scene.faces, &scene.objects);
                 o.encode_first(&self.device, &mut encoder, casters);
@@ -22535,7 +22568,12 @@ impl Backend {
         // (with those under the water, drawn before it: unclipped here, a
         // face in both lists writes the same depth twice)
         let n_blend = rg.blend.1 + rg.blend_under.1;
-        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
+        // Skip the occlusion-depth blended prepasses when neither AO, contact,
+        // RT, nor soft shadows run this frame (`fsr_blend_normal` still populates
+        // `ao_depth` and `normals` directly for FSR/TAA/MetalFX/DLSS motion).
+        let ao_depth_needed = self.targets.gtao_shown || self.targets.ao.is_some() || self.contact_now || self.rt_now || self.soft_now;
+        let blend_in_ao_depth =
+            self.blend_ao_depth && ao_depth_needed && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
         // Ray Reconstruction's motion, the prepass's, before the passes
         // below draw the blended faces into it (`RrInputs`), with no
         // motion of their own where the impostor cards are nearer (they
@@ -22837,22 +22875,25 @@ impl Backend {
         // masks. Using the opaque-only prepass projects the box's shadow
         // onto a head in front of it. In the AO diagnostic modes the
         // contact pass can still have drawn its own solid depth.
+        // Pair each possible foreground depth with the scene group that
+        // exposes it to water_caustics. Without blended receivers the
+        // prepass already belongs to the opaque surface being shaded.
         let rt_blend_depth = if rt_blend_receiver {
-            self.targets.ao_depth.as_ref()
+            self.targets.ao_depth.as_ref().zip(self.groups.rt_receivers.as_ref())
         } else if contact_blend {
-            self.targets.solid_depth.as_ref()
+            self.targets.solid_depth.as_ref().map(|depth| (depth, &self.groups.blend))
         } else {
             None
         };
-        let rt_mask_depth = rt_blend_depth
-            .filter(|_| n_blend > 0)
-            .map_or(&self.targets.depth_ss, |(_, view)| view);
+        let (rt_mask_depth, scene_a) = rt_blend_depth
+            .filter(|_| self.rt_now && n_blend > 0)
+            .map_or((&self.targets.depth_ss, &self.groups.a), |((_, view), group)| (view, group));
         let layer = self
             .targets
             .rt
             .as_ref()
             .map(|t| &t.layer)
-            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
+            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_layer_direct || rt_gi_now));
         if let Some(g) = layer {
             let mut draw_layer = |label, color, depth, pipes, range, under| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -22898,7 +22939,7 @@ impl Backend {
             // (the rigged ones come first)
             let rigged = (lists.blend_depth as u32).min(rg.blend.1);
             if let Some(pipes) = &self.pipelines.pre_far_layer
-                && rt_blend_receiver
+                && rt_layer_direct
                 && rigged + rg.blend_under.1 > 0
                 && !crate::rt_shadows::ab_strands_off()
             {
@@ -22917,7 +22958,14 @@ impl Backend {
                 (true, Some(c)) => &c.result,
                 _ => &self.dummies.black,
             };
-            rt.encode(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, faces);
+            // moved surfaces keep their history through the prepass's motion
+            let rt_motion_drawn = motion_view(
+                self.motion_now,
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            );
+            let rt_shadows_normals = rt_motion_drawn.filter(|_| rt_normals_match_mask);
             // A photo (a tile of one, a 360° face, an offline film's frame)
             // has no frame before it: its passes run their rounds over its
             // view (rt_shadows.rs `STILL_ROUNDS`). The small frame that
@@ -22937,13 +22985,6 @@ impl Backend {
             if !rt_still && !rt_gi_now {
                 rt.release_screen();
             }
-            // moved surfaces keep their history through the prepass's motion
-            let rt_motion_drawn = motion_view(
-                self.motion_now,
-                &self.targets,
-                self.taa.as_ref(),
-                self.prepass_motion.as_ref().map(|(_, v)| v),
-            );
             // (the sun's soft shadow too, whether the lights are traced or not)
             let light = crate::rt_shadows::TraceLight {
                 light_sets: traced_light_sets,
@@ -22972,8 +23013,33 @@ impl Backend {
                 } else {
                     crate::rt_shadows::Round::Live
                 };
-                if n > 0 {
-                    rt.retrace(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, round);
+                if round.first() {
+                    rt.encode(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        t,
+                        rt_mask_depth,
+                        contact,
+                        rt_shadows_normals,
+                        &self.dummies.black,
+                        &scene,
+                        faces,
+                        round,
+                    );
+                } else {
+                    rt.retrace(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        t,
+                        rt_mask_depth,
+                        contact,
+                        rt_shadows_normals,
+                        &self.dummies.black,
+                        &scene,
+                        round,
+                    );
                 }
                 rt.encode_lights(
                     &self.device,
@@ -22984,7 +23050,7 @@ impl Backend {
                     &f.lights[..f.lights.len().min(MAX_LIGHTS)],
                     &self.lamp_casters,
                     rt_mask_depth,
-                    layer.is_some() && rt_blend_receiver,
+                    layer.is_some() && rt_layer_direct,
                     if self.targets.ao.is_some() && !self.targets.gtao_shown {
                         self.settings.ssao
                     } else {
@@ -23107,7 +23173,7 @@ impl Backend {
         // for TAA and FSR (a tile refreshed in this frame is the one scene
         // pass A draws, and a texel it cleared keeps the motion of what
         // shows through), and after the traced reflections for frame
-        // interpolation alone (`BlendMotionReader::after_reflections`). The
+        // interpolation alone (`blend_motion_pass`). The
         // copy of the prepass above is made here in every case: without
         // MSAA, scene pass A draws into that depth
         let draw_blend_motion = |encoder: &mut wgpu::CommandEncoder| {
@@ -23157,7 +23223,7 @@ impl Backend {
             // and moving hair or glass smeared in the frames it made. Nothing
             // else reads that depth then, and the pass is drawn after the
             // traced reflections, which find the opaque surface's own normal
-            // and motion (`after_reflections`); the motion blur reads the
+            // and motion (`blend_motion_pass`); the motion blur reads the
             // motion as it does under TAA.
             // The normal goes with the motion: the upscalers and the frame
             // interpolation take a pixel for drawn by it (dlss_motion.wgsl
@@ -23177,7 +23243,7 @@ impl Backend {
                 draw_under(&mut pass, pipe, rg.blend_under);
             }
         };
-        let blend_motion_late = blend_motion.is_some_and(BlendMotionReader::after_reflections);
+        let motion_pass = blend_motion_pass(blend_motion, motion_depth == Some(rt_mask_depth));
         self.water_effects.encode(&mut encoder);
         // ---- the water reflection's gate (water_gate.rs): shut, then
         // opened by the first fragment of the main view's water that the
@@ -23489,7 +23555,7 @@ impl Backend {
         mark(&mut encoder, MARK_REFL_END);
         // the cards' and the blended faces' depth and motion, for TAA and
         // FSR (`draw_blend_motion`, above)
-        if !blend_motion_late {
+        if motion_pass == BlendMotionPass::BeforeScene {
             draw_blend_motion(&mut encoder);
         }
 
@@ -24009,7 +24075,7 @@ impl Backend {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            bind_mesh(&mut pass, &self.groups.a);
+            bind_mesh(&mut pass, scene_a);
             if !f.cutout && !f.hide_sky {
                 pass.set_pipeline(folded.map_or(&self.pipelines.sky, |s| &s.sky));
                 pass.draw(0..3, 0..1);
@@ -24019,14 +24085,14 @@ impl Backend {
                 {
                     clouds.draw(&mut pass, scene_samples, scene_gbuf, scene_albedo);
                     // (the composite has its own group 0)
-                    pass.set_bind_group(0, &self.groups.a, &[]);
+                    pass.set_bind_group(0, scene_a, &[]);
                 }
                 // the weather's fog over the sky and the clouds: dst * T + L
                 if self.fog_terms.is_some()
                     && let Some(fog) = &self.fog
                 {
                     fog.draw_sky(&mut pass, scene_samples, scene_gbuf, scene_albedo);
-                    pass.set_bind_group(0, &self.groups.a, &[]);
+                    pass.set_bind_group(0, scene_a, &[]);
                 }
             }
             pass_mark(&mut pass, MARK_SKY_END);
@@ -24064,7 +24130,7 @@ impl Backend {
             // the faces with water or snow on them, by what knows both until
             // their own set is made: the others never wait for it
             if weather_apart {
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, scene_a);
                 let generic = [&p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s];
                 let pipes = folded_weather.as_ref().map_or(generic, |s| s.solid.each_ref());
                 for (b, pipe) in pipes.into_iter().enumerate() {
@@ -24144,6 +24210,9 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_SNOW_END);
+        if motion_pass == BlendMotionPass::AfterSceneA {
+            draw_blend_motion(&mut encoder);
+        }
         // Ray Reconstruction's depth: the surface scene pass A drew into the
         // G-buffer, the impostor cards included, before the blended passes
         // write theirs; then the blended faces opaque to the eye over it,
@@ -24398,7 +24467,7 @@ impl Backend {
 
         // (the cards' and the blended faces' depth and motion for frame
         // interpolation alone: the reflections have read the normals)
-        if blend_motion_late {
+        if motion_pass == BlendMotionPass::AfterReflections {
             draw_blend_motion(&mut encoder);
         }
         mark(&mut encoder, MARK_COPY_END);
@@ -30043,10 +30112,21 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn frame_interpolation_alone_draws_its_motion_after_the_traced_reflections() {
-        assert!(BlendMotionReader::FrameGen.after_reflections());
-        // TAA and FSR: the order `main` has
-        assert!(!BlendMotionReader::Taa.after_reflections());
-        assert!(!BlendMotionReader::Fsr.after_reflections());
+        for shared in [false, true] {
+            assert_eq!(
+                blend_motion_pass(Some(BlendMotionReader::FrameGen), shared),
+                BlendMotionPass::AfterReflections
+            );
+        }
+    }
+
+    #[test]
+    fn motion_preserves_traced_receiver_depth_until_scene_a_has_shaded_caustics() {
+        // Upscaler cards can still write depth with blended face motion off.
+        for reader in [Some(BlendMotionReader::Taa), Some(BlendMotionReader::Fsr), None] {
+            assert_eq!(blend_motion_pass(reader, true), BlendMotionPass::AfterSceneA);
+            assert_eq!(blend_motion_pass(reader, false), BlendMotionPass::BeforeScene);
+        }
     }
 
     #[test]
