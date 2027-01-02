@@ -143,6 +143,27 @@ pub(super) fn subject_short_name(world: &World, names: &HashMap<Uuid, String>, i
         .map(|n| n.display(&avatars.options))
         .unwrap_or_else(|| subject_name(world, names, id))
 }
+impl State {
+    /// Show `id`, with the save name last used for them, so that Save does not
+    /// offer one person's pose under another's name (#7656). Firestorm keeps
+    /// it beside each avatar of its list (COL_SAVE,
+    /// setPoseSaveFileTextBoxToUiSelectedAvatarSaveFileName,
+    /// indra/newview/fsfloaterposer.cpp), but leaves the previous person's in
+    /// the box for someone not saved yet: here they start with the name of a
+    /// new pose.
+    fn show_subject(&mut self, id: Uuid) {
+        let before = std::mem::replace(&mut self.subject, id);
+        // the first person shown takes the name the window opened with
+        if before == id || before.is_nil() {
+            return;
+        }
+        let name = self
+            .names
+            .remove(&id)
+            .unwrap_or_else(|| aurora_i18n::tr!("poser-new-name").to_string());
+        self.names.insert(before, std::mem::replace(&mut self.name, name));
+    }
+}
 impl Editor {
     pub(in crate::ik_edit) fn editor_frame(&self, world: &World) -> Option<Frame> {
         let id = if self.poser.active && !self.poser.subject.is_nil() {
@@ -167,7 +188,7 @@ impl Editor {
         }
         self.poser.sessions.retain(|id, _| allowed(world, *id));
         if !allowed(world, self.poser.subject) {
-            self.poser.subject = world.agent_id;
+            self.poser.show_subject(world.agent_id);
             self.selected = None;
             // a click beside on them must not leave you with none
             self.poser.unselected = false;
@@ -216,7 +237,7 @@ impl Editor {
         }
         // a Ctrl + click in the world names it as the menu does
         self.request_subject_name(world, id);
-        self.poser.subject = id;
+        self.poser.show_subject(id);
         self.selected = None;
         self.poser.unselected = false;
         self.poser.together.clear();
@@ -453,7 +474,7 @@ impl Editor {
     /// The joints a move of `bone` bends: its chain, and the chains of the
     /// joints selected with it. None with "Move this joint only", nor for a
     /// joint that moves directly.
-    fn move_bends(&self, rig: &Rig, bone: usize) -> Vec<usize> {
+    pub(super) fn move_bends(&self, rig: &Rig, bone: usize) -> Vec<usize> {
         if self.poser.move_joint_only {
             return Vec::new();
         }

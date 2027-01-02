@@ -783,7 +783,7 @@ impl Editor {
             ui.label(
                 egui::RichText::new(aurora_i18n::text(match self.poser.transform.min(2) {
                     0 => "poser-hint-rotation",
-                    1 if self.poser.move_joint_only => "poser-hint-position-only",
+                    1 if self.move_bends(rig, bone).is_empty() => "poser-hint-position-only",
                     1 => "poser-hint-position",
                     _ => "poser-hint-scale",
                 }))
@@ -864,7 +864,7 @@ impl Editor {
                     ui.label(
                         egui::RichText::new(aurora_i18n::text(match self.poser.transform.min(2) {
                             0 => "poser-ball-rotation",
-                            1 if self.poser.move_joint_only => "poser-ball-position-only",
+                            1 if self.move_bends(rig, bone).is_empty() => "poser-ball-position-only",
                             1 => "poser-ball-position",
                             _ => "poser-ball-scale",
                         }))

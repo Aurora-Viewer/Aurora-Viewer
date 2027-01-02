@@ -191,7 +191,11 @@ pub(super) struct State {
     /// AURORA_DEMO_POSER=compact-hidden: the armature counts as hidden until
     /// an eye is clicked, the saved setting untouched in the same way.
     demo_hidden: bool,
+    /// The save name of the person shown.
     name: String,
+    /// The save names of the people posed who are not shown
+    /// (`State::show_subject`).
+    names: HashMap<Uuid, String>,
     priority: i32,
     pub(super) group: usize,
     filter: String,
@@ -738,7 +742,12 @@ impl Editor {
             match loaded {
                 storage::Loaded::Pose(document, mode) => {
                     if document.apply(&world.avatar_lib.rig, session, mode, model) {
-                        self.poser.name = document.name;
+                        // it may end after another person was chosen
+                        if subject == self.poser.subject {
+                            self.poser.name = document.name;
+                        } else {
+                            self.poser.names.insert(subject, document.name);
+                        }
                         self.poser.priority = document.priority;
                         replaced = true;
                     }
