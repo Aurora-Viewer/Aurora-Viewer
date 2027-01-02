@@ -1077,21 +1077,25 @@ impl Scene {
                 }
             }
         }
-        // Upload active-avatar soft-tissue blocks into the dedicated physics side-buffer.
+        // Upload active-avatar Channel-0 body and Channel-1 unquantized collider/plane blocks into binding 11.
         let st_gpu_on = self.soft_tissue.tier == super::soft_tissue::SoftTissueTier::ModalRom && self.soft_tissue.active();
         let mut phys_blocks = Vec::new();
+        let mut phys_extra_blocks = Vec::new();
         if st_gpu_on {
             for (id, &slot) in &self.palette_slots {
                 if !self.soft_tissue_states.contains_key(id) {
                     continue;
                 }
-                let block = self.soft_tissue_gpu_block(id);
+                let (block, extra) = self.soft_tissue_gpu_blocks(id);
                 if block[0][3][3] == aurora_render::AVATAR_SNOW_MARK {
                     phys_blocks.push((slot, block));
+                    if let Some(ext) = extra {
+                        phys_extra_blocks.push((slot, ext));
+                    }
                 }
             }
         }
-        renderer.set_physics_body(self.palettes.len() / PALETTE_JOINTS, &phys_blocks);
+        renderer.set_physics_soft_tissue(self.palettes.len() / PALETTE_JOINTS, &phys_blocks, &phys_extra_blocks);
         renderer.set_palette_updates(&self.palettes, &posed, &self.palette_fresh, PALETTE_JOINTS, moved);
         renderer.set_rt_avatar_palettes(
             self.palette_slots.get(&world.agent_id).map(|s| *s * PALETTE_JOINTS as u32),

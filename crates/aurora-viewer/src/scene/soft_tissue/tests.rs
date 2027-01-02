@@ -695,6 +695,96 @@
     }
 
     #[test]
+    fn stage_1b3_channel1_extra_packs_up_to_16_capsules_and_8_planes() {
+        let (lib, phys, soft) = rigs();
+        let params = female_params();
+        let mut settings = active_settings();
+        settings.tier = SoftTissueTier::ModalRom;
+        settings.collisions_enabled = true;
+        settings.other_avatar_collisions = true;
+        settings.world_collisions = true;
+        settings.gpu_indentation = 1.0;
+
+        let pal = base_palette(&lib, Quat::IDENTITY);
+        let t0 = Instant::now();
+        let mut state = SoftTissueState::new(t0);
+        let root = (Vec3::new(0.0, 0.0, 1.5), Quat::IDENTITY);
+        state.update(&phys, &soft, &params, &settings, t0, root, &pal);
+        let mut deformed = pal.clone();
+        state.apply_to_palette(&lib.rig, &phys, &soft, &params, &settings, &mut deformed);
+
+        let pec_c = state.zone_centers_skel[0];
+        let pec_r = state.zone_radii_skel[0];
+        for c in &mut state.colliders.upper {
+            *c = None;
+        }
+        for c in &mut state.colliders.fingers {
+            *c = None;
+        }
+        for c in &mut state.colliders.thighs {
+            *c = None;
+        }
+        for c in &mut state.colliders.calves {
+            *c = None;
+        }
+        state.colliders.torso = None;
+        state.extra_valid_mask = 0;
+        state.face_valid_mask = 0;
+
+        for i in 0..12 {
+            let gap = match i {
+                0..=9 => -0.005 + (i as f32) * 0.003,
+                10 => 0.070,
+                _ => 0.082,
+            };
+            let cx = pec_c.x + pec_r + 0.025 + gap;
+            state.external_capsules.push(LimbCapsule {
+                a: Vec3::new(cx, pec_c.y, pec_c.z),
+                b: Vec3::new(cx, pec_c.y + 0.04, pec_c.z),
+                radius_a: 0.025,
+                radius_b: 0.025,
+                vel_a: Vec3::ZERO,
+                vel_b: Vec3::ZERO,
+                soft_limb: i % 2 == 1,
+            });
+        }
+        let normals = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::new(0.7071, 0.7071, 0.0).normalize(),
+        ];
+        for (idx, n) in normals.into_iter().enumerate() {
+            let z = idx % 4;
+            let zc = state.zone_centers_skel[z];
+            let zr = state.zone_radii_skel[z];
+            state.world_planes.push(ContactPlane {
+                point: zc - n * (zr * 0.85),
+                normal: n,
+                velocity: Vec3::ZERO,
+                zone: z as u8,
+            });
+        }
+
+        let (_, extra) = state.gpu_blocks(&phys, &soft, &params, &settings);
+        let ext = extra.expect("Channel-1 extra block must be present");
+        let cap_n = ext[0][0][0].round() as usize;
+        let pln_n = ext[0][0][1].round() as usize;
+        let soft_mask = ext[0][0][3].round() as u32;
+        assert!(cap_n > 8 && cap_n <= 16, "Channel 1 must exceed old 8-capsule cap: got {cap_n}");
+        assert_eq!(pln_n, 6, "Channel 1 must pack all 6 distinct planes beyond old 4-plane cap");
+        assert!(soft_mask != 0, "soft_pair_mask must flag soft-limb capsules");
+        assert_eq!(ext[1][0][0], 1.0, "closest contacting capsule must have full 1.0 fade weight");
+        let last_fade = ext[1][(cap_n - 1) / 4][(cap_n - 1) % 4];
+        assert!(
+            last_fade > 0.0 && last_fade < 1.0,
+            "outer-fringe capsule (~7.5 cm gap) should have smooth partial fade weight, got {last_fade}"
+        );
+    }
+
+    #[test]
     fn gpu_block_packs_modal_rom_and_closest_colliders() {
         let (lib, phys, soft) = rigs();
         let params = female_params();
@@ -1200,10 +1290,12 @@
         state.extra_gpu[1].pa_skel.z = flat_z + 0.03;
         state.extra_gpu[1].pb_skel.z = flat_z + 0.03;
 
-        let block = state.gpu_block(&phys, &soft, &params, &settings);
+        let (block, extra) = state.gpu_blocks(&phys, &soft, &params, &settings);
+        let ext = extra.expect("Channel-1 extra block must be present when seat plane is active");
         let plane_count = block[0][1][1].round() as u32;
-        let zmask = block[3][1][3].round() as u32;
+        let zmask = ext[10][1][3].round() as u32;
         assert_eq!(plane_count, 1, "coplanar seat hits should merge into 1 GPU plane");
+        assert_eq!(ext[0][0][1].round() as u32, 1);
         assert_eq!(zmask & ((1 << 2) | (1 << 4) | (1 << 5)), (1 << 2) | (1 << 4) | (1 << 5));
     }
 
@@ -1323,23 +1415,31 @@
             "deep plane press on thigh must drive strong flank squish"
         );
 
-        let block = state.gpu_block(&phys, &soft, &params, &settings);
+        let (block, extra) = state.gpu_blocks(&phys, &soft, &params, &settings);
+        let ext = extra.expect("Channel-1 extra block must be emitted for active contacts");
         let plane_count = block[0][1][1].round() as u32;
         assert_eq!(
             plane_count, 4,
-            "all 4 distinct world/ground planes must pack into matrices +3 and +19"
+            "all 4 distinct world/ground planes must pack into Channel-1 matrices +10..+11"
         );
         assert!(
-            block[19][1][3] > 0.0 && block[19][3][3] > 0.0,
-            "Matrix +19 must store planes 2 and 3"
+            ext[11][1][3] > 0.0 && ext[11][3][3] > 0.0,
+            "Channel-1 matrix +11 must store planes 2 and 3"
         );
 
-        let cap_count = block[0][1][0].round() as usize;
-        let has_arms_only_torso = (0..cap_count).any(|k| block[4 + k / 2][(k % 2) * 2][3] < 0.0);
+        let cap_count = ext[0][0][0].round() as usize;
+        let torso_mask = ext[0][0][2].round() as u32;
         assert!(
-            has_arms_only_torso,
-            "own-torso collider near upper arm must pack with negative ra flag"
+            torso_mask != 0,
+            "own-torso collider near upper arm must set torso_only_mask in Channel-1 header"
         );
+        for k in 0..cap_count {
+            let m = ext[2 + k / 2];
+            let c0 = (k % 2) * 2;
+            assert!(m[c0][3] > 0.0 && m[c0 + 1][3] > 0.0, "Channel-1 capsule radii must be positive unquantized floats");
+        }
+        assert_eq!(block[3], [[0.0; 4]; 4], "Channel-0 matrix +3 should be freed");
+        assert_eq!(block[19], [[0.0; 4]; 4], "Channel-0 matrix +19 should be freed");
     }
 
     #[test]

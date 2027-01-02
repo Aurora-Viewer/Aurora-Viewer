@@ -188,6 +188,35 @@ impl TailRig {
     pub fn node_count(&self) -> usize {
         (self.joints.len() + 1).min(MAX_TAIL_NODES)
     }
+
+    /// Emit world-space 3D preview rings along `mTail1`..`mTail6` and the virtual tip
+    /// from the live posed/solved skeleton palette.
+    pub fn preview_rings(
+        &self,
+        palette: &[[[f32; 4]; 4]],
+        root: (Vec3, Quat),
+        radius_scale: f32,
+    ) -> Vec<super::soft_tissue::WorldRing> {
+        let Some((nodes_skel, _, _)) = sample_animated_chain(self, palette) else {
+            return Vec::new();
+        };
+        let n_nodes = self.node_count();
+        let scale = radius_scale.clamp(0.40, 2.20);
+        let mut out = Vec::with_capacity(n_nodes);
+        for i in 0..n_nodes {
+            let c_skel = nodes_skel[i];
+            let r = self.base_radii[i] * scale;
+            if c_skel.is_finite() && r.is_finite() && r > 0.004 {
+                out.push(super::soft_tissue::WorldRing {
+                    center: root.0 + root.1 * c_skel,
+                    end: None,
+                    radius: r,
+                    is_core: false,
+                });
+            }
+        }
+        out
+    }
 }
 
 /// Per-avatar persistent Bento tail physics state.
@@ -802,6 +831,24 @@ mod tests {
                 solved_nodes[i]
             );
         }
+    }
+
+    #[test]
+    fn tail_preview_rings_taper_and_scale_with_radius_setting() {
+        let lib = AvatarLibrary::load();
+        let tail_rig = TailRig::new(&lib.rig).unwrap();
+        let pal: Vec<[[f32; 4]; 4]> = lib
+            .rig
+            .world_with(&lib.rig.local_rot, Vec3::ZERO, &lib.rig.local_pos, &lib.rig.scale)
+            .into_iter()
+            .map(|m| m.to_cols_array_2d())
+            .collect();
+        let root = (Vec3::new(10.0, 20.0, 30.0), Quat::IDENTITY);
+        let base_rings = tail_rig.preview_rings(&pal, root, 1.0);
+        assert_eq!(base_rings.len(), 7);
+        assert!(base_rings[0].radius > base_rings[6].radius, "tail rings must taper from base to tip");
+        let wide_rings = tail_rig.preview_rings(&pal, root, 1.5);
+        assert!((wide_rings[0].radius - base_rings[0].radius * 1.5).abs() < 1e-5);
     }
 
     #[test]

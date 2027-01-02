@@ -142,6 +142,7 @@ impl SoftTissueState {
             RingPreviewTarget::Lips => push_face(&mut out, &[2]),
             RingPreviewTarget::Nose => push_face(&mut out, &[3]),
             RingPreviewTarget::Ears => push_face(&mut out, &[4, 5]),
+            RingPreviewTarget::Tail => {}
             RingPreviewTarget::Groin => {
                 let g = if self.groin_gpu.active {
                     self.groin_gpu
@@ -610,6 +611,7 @@ pub enum RingPreviewTarget {
     AllClearance,
     AntiClipCore,
     Groin,
+    Tail,
 }
 
 /// A world-space 3D boundary ring rendered client-side in the UI accent color.

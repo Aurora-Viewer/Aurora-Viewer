@@ -9708,9 +9708,6 @@ impl Scene {
         target: soft_tissue::RingPreviewTarget,
         now: Instant,
     ) -> Vec<soft_tissue::WorldRing> {
-        let Some(state) = self.soft_tissue_states.get(&world.agent_id) else {
-            return Vec::new();
-        };
         let Some(idx) = world.objects.index_of_uuid(&world.agent_id) else {
             return Vec::new();
         };
@@ -9723,7 +9720,24 @@ impl Scene {
             .copied()
             .unwrap_or_else(|| anchors::skeleton_model(world, &self.meshes, idx, obj_pos, obj_rot, 1.0));
         let (_, skel_rot, root_pos) = skel_model.to_scale_rotation_translation();
-        state.preview_rings((root_pos, skel_rot.normalize()), target, &self.soft_tissue)
+        let root = (root_pos, skel_rot.normalize());
+        if target == soft_tissue::RingPreviewTarget::Tail {
+            let Some(tail_rig) = self.tail_rig.as_ref() else {
+                return Vec::new();
+            };
+            let Some(&slot) = self.palette_slots.get(&world.agent_id) else {
+                return Vec::new();
+            };
+            let start = (slot as usize) * anim::PALETTE_JOINTS;
+            let Some(pal_slice) = self.palettes.get(start..start + anim::PALETTE_JOINTS) else {
+                return Vec::new();
+            };
+            return tail_rig.preview_rings(pal_slice, root, self.soft_tissue.tail.radius_scale);
+        }
+        let Some(state) = self.soft_tissue_states.get(&world.agent_id) else {
+            return Vec::new();
+        };
+        state.preview_rings(root, target, &self.soft_tissue)
     }
 
     pub fn soft_tissue_tap(&mut self, world: &World, ray: Option<(Vec3, Vec3)>, depth: Option<Vec3>, now: Instant) -> bool {
@@ -9771,10 +9785,16 @@ impl Scene {
         false
     }
 
-    pub(super) fn soft_tissue_gpu_block(&self, id: &Uuid) -> [[[f32; 4]; 4]; anim::AVATAR_SOFT_TISSUE_ENTRIES] {
+    pub(super) fn soft_tissue_gpu_blocks(
+        &self,
+        id: &Uuid,
+    ) -> (
+        [[[f32; 4]; 4]; anim::AVATAR_SOFT_TISSUE_ENTRIES],
+        Option<[[[f32; 4]; 4]; aurora_render::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]>,
+    ) {
         let zero = [[[0.0; 4]; 4]; anim::AVATAR_SOFT_TISSUE_ENTRIES];
         if self.soft_tissue.tier != soft_tissue::SoftTissueTier::ModalRom || !self.soft_tissue.active() {
-            return zero;
+            return (zero, None);
         }
         let (Some(state), Some(soft_rig), Some(phys_rig), Some(skel)) = (
             self.soft_tissue_states.get(id),
@@ -9782,7 +9802,7 @@ impl Scene {
             self.physics_rig.as_deref(),
             self.skeletons.get(id),
         ) else {
-            return zero;
+            return (zero, None);
         };
         let own = state.is_own();
         let fallback;
@@ -9792,10 +9812,10 @@ impl Scene {
                 fallback = body_physics::Params::fallback(skel.male);
                 &fallback
             }
-            None => return zero,
+            None => return (zero, None),
         };
         let effective = self.soft_tissue.for_avatar(own);
-        state.gpu_block(phys_rig, soft_rig, params, &effective)
+        state.gpu_blocks(phys_rig, soft_rig, params, &effective)
     }
 
     /// Collision volume offsets of an avatar's body physics at its last pose

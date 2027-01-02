@@ -120,6 +120,23 @@ impl SoftTissueState {
         params: &Params,
         settings: &SoftTissueSettings,
     ) -> [[[f32; 4]; 4]; aurora_render::AVATAR_SOFT_TISSUE_ENTRIES as usize] {
+        self.gpu_blocks(physics_rig, soft_rig, params, settings).0
+    }
+
+    /// Pack Channel 0 (BODY, 33 matrices) and optional Channel 1 (EXTRA, 14 matrices:
+    /// up to 16 unquantized tapered capsules with outer-fringe fades and up to 8 merged world planes).
+    pub fn gpu_blocks(
+        &self,
+        physics_rig: &PhysicsRig,
+        soft_rig: &SoftTissueRig,
+        params: &Params,
+        settings: &SoftTissueSettings,
+    ) -> (
+        [[[f32; 4]; 4]; aurora_render::AVATAR_SOFT_TISSUE_ENTRIES as usize],
+        Option<[[[f32; 4]; 4]; aurora_render::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]>,
+    ) {
+        let mut extra_out: Option<[[[f32; 4]; 4]; aurora_render::AVATAR_PHYSICS_EXTRA_ENTRIES as usize]> = None;
+        let out: [[[f32; 4]; 4]; aurora_render::AVATAR_SOFT_TISSUE_ENTRIES as usize] = (|| {
         let mut out = [[[0.0_f32; 4]; 4]; aurora_render::AVATAR_SOFT_TISSUE_ENTRIES as usize];
         let groin_active = self.own && self.groin_gpu.active;
         if settings.tier != SoftTissueTier::ModalRom
@@ -134,7 +151,7 @@ impl SoftTissueState {
         }
 
         // Gather closest active capsules (own limbs + nearby avatars) ranked by clearance to any active zone.
-        let mut ranked_caps: Vec<(f32, LimbCapsule)> = Vec::with_capacity(32);
+        let mut ranked_caps: Vec<(f32, LimbCapsule, bool, bool)> = Vec::with_capacity(32);
         if settings.collisions_enabled && settings.gpu_indentation > 1e-4 {
             let mut consider = |cap: LimbCapsule, skip_ez: Option<usize>, soft_limb: bool| {
                 let mut best_gap = f32::INFINITY;
@@ -222,16 +239,13 @@ impl SoftTissueState {
                     let cap_r = cap.radius_a + (cap.radius_b - cap.radius_a) * tc;
                     best_gap = best_gap.min(pf.distance(pt) - (cap_r + fg.contact_r));
                 }
-                if best_gap < 0.09 {
-                    let packed = if soft_limb {
-                        LimbCapsule {
-                            radius_b: -cap.radius_b.abs(),
-                            ..cap
-                        }
-                    } else {
-                        cap
+                if best_gap < 0.095 {
+                    let clean = LimbCapsule {
+                        radius_a: cap.radius_a.abs(),
+                        radius_b: cap.radius_b.abs(),
+                        ..cap
                     };
-                    ranked_caps.push((best_gap, packed));
+                    ranked_caps.push((best_gap, clean, false, soft_limb));
                 }
             };
             let ez_active = |ez: usize| (self.extra_valid_mask & (1u32 << ez)) != 0;
@@ -272,13 +286,16 @@ impl SoftTissueState {
                     let cap_r = torso.radius_a + (torso.radius_b - torso.radius_a) * t;
                     best_arm_gap = best_arm_gap.min(c.distance(closest) - (cap_r + eg.radius));
                 }
-                if best_arm_gap < 0.06 {
+                if best_arm_gap < 0.065 {
                     ranked_caps.push((
                         best_arm_gap,
                         LimbCapsule {
-                            radius_a: -torso.radius_a.abs(),
+                            radius_a: torso.radius_a.abs(),
+                            radius_b: torso.radius_b.abs(),
                             ..torso
                         },
+                        true,
+                        false,
                     ));
                 }
             }
@@ -288,7 +305,7 @@ impl SoftTissueState {
                 let b_hit = b.0 < 0.0;
                 b_hit.cmp(&a_hit).then_with(|| a.0.total_cmp(&b.0))
             });
-            ranked_caps.truncate(8);
+            ranked_caps.truncate(16);
         }
 
         // Gather up to 2 closest world contact planes (walls, beds, furniture, terrain),
@@ -339,7 +356,7 @@ impl SoftTissueState {
             cand_planes.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         // Merge coplanar planes (e.g. ground/chair hitting Butt + Thighs + Calves + Flanks) up to 4 planes.
-        let mut ranked_planes: Vec<(Vec3, Vec3, f32, u32)> = Vec::with_capacity(4);
+        let mut ranked_planes: Vec<(Vec3, Vec3, f32, u32)> = Vec::with_capacity(8);
         for (_, plane, disk_r, bit) in cand_planes {
             if let Some(slot) = ranked_planes
                 .iter_mut()
@@ -350,7 +367,7 @@ impl SoftTissueState {
                 slot.1 = (slot.1 + plane.normal).normalize_or(slot.1);
                 slot.2 = (slot.2.max(disk_r) + sep * 0.58).min(0.85);
                 slot.3 |= bit;
-            } else if ranked_planes.len() < 4 {
+            } else if ranked_planes.len() < 8 {
                 ranked_planes.push((plane.point, plane.normal, disk_r, bit));
             }
         }
@@ -375,7 +392,7 @@ impl SoftTissueState {
                     slot.1 = (slot.1 + plane.normal).normalize_or(slot.1);
                     slot.2 = (slot.2.max(disk_r) + sep * 0.58).min(0.85);
                     slot.3 |= bit;
-                } else if ranked_planes.len() < 4 {
+                } else if ranked_planes.len() < 8 {
                     ranked_planes.push((plane.point, plane.normal, disk_r, bit));
                 }
             }
@@ -421,20 +438,48 @@ impl SoftTissueState {
         // Matrix +2: modal coordinates (droop, lag, bulge, sway).
         out[2] = modal.modes;
 
-        // Matrices +3 (planes 0..1) and +19 (planes 2..3): Up to 4 merged world/ground planes
-        for (p_idx, (pt, norm, disk_r, zmask)) in ranked_planes.iter().enumerate() {
-            let m_idx = if p_idx < 2 { 3 } else { 19 };
-            let col = (p_idx & 1) * 2;
-            out[m_idx][col] = [pt.x, pt.y, pt.z, *disk_r];
-            out[m_idx][col + 1] = [norm.x, norm.y, norm.z, *zmask as f32];
-        }
-
-        // Matrices +4..+7: Up to 8 tapered capsules (2 capsules per matrix)
-        for (k, (_, cap)) in ranked_caps.iter().enumerate() {
-            let m_idx = 4 + k / 2;
-            let col = (k % 2) * 2;
-            out[m_idx][col] = [cap.a.x, cap.a.y, cap.a.z, cap.radius_a];
-            out[m_idx][col + 1] = [cap.b.x, cap.b.y, cap.b.z, cap.radius_b];
+        // Channel 1 (`PHYSICS_CHANNEL_EXTRA`): up to 16 unquantized capsules + fringe fades + 8 world planes.
+        // Matrices +3, +4..+7, and +19 in Channel 0 stay clean zeroes for future body expansion.
+        if cap_count > 0 || plane_count > 0 {
+            let mut ext = [[[0.0f32; 4]; 4]; aurora_render::AVATAR_PHYSICS_EXTRA_ENTRIES as usize];
+            let mut torso_mask = 0u32;
+            let mut soft_mask = 0u32;
+            for (k, &(gap, ref cap, is_torso, is_soft)) in ranked_caps.iter().enumerate() {
+                if is_torso {
+                    torso_mask |= 1u32 << k;
+                }
+                if is_soft {
+                    soft_mask |= 1u32 << k;
+                }
+                let (fade_in, fade_out) = if is_torso { (0.038f32, 0.065f32) } else { (0.055f32, 0.095f32) };
+                let fade = if gap <= fade_in {
+                    1.0
+                } else if gap >= fade_out {
+                    0.0
+                } else {
+                    let t = ((gap - fade_in) / (fade_out - fade_in)).clamp(0.0, 1.0);
+                    1.0 - t * t * (3.0 - 2.0 * t)
+                };
+                ext[1][k / 4][k % 4] = fade;
+                let m_idx = 2 + k / 2;
+                let col = (k % 2) * 2;
+                ext[m_idx][col] = [cap.a.x, cap.a.y, cap.a.z, cap.radius_a];
+                ext[m_idx][col + 1] = [cap.b.x, cap.b.y, cap.b.z, cap.radius_b];
+            }
+            for (p_idx, (pt, norm, disk_r, zmask)) in ranked_planes.iter().enumerate() {
+                let m_idx = 10 + p_idx / 2;
+                let col = (p_idx % 2) * 2;
+                ext[m_idx][col] = [pt.x, pt.y, pt.z, *disk_r];
+                ext[m_idx][col + 1] = [norm.x, norm.y, norm.z, *zmask as f32];
+            }
+            ext[0][0] = [
+                cap_count as f32,
+                plane_count as f32,
+                torso_mask as f32,
+                soft_mask as f32,
+            ];
+            ext[0][1] = [aurora_render::AVATAR_SNOW_MARK, 0.0, 0.0, 0.0];
+            extra_out = Some(ext);
         }
 
         // Matrix +8: Up to 2 active traveling impact/tap surface waves (2 columns per wave)
@@ -654,6 +699,8 @@ impl SoftTissueState {
         ];
 
         out
+        })();
+        (out, extra_out)
     }
 }
 

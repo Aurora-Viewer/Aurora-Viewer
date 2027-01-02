@@ -250,7 +250,7 @@ pub fn show(
                         changed |= c;
                         edited_tuning |= e;
                     });
-                    changed |= show_tail_card(ui, p, s, &defaults, false);
+                    changed |= show_tail_card(ui, p, s, &defaults, &mut preview, false);
                 } else {
                     ui.add_enabled_ui(s.active(), |ui| {
                         let (c, e) = match active_tab {
@@ -264,7 +264,7 @@ pub fn show(
                         edited_tuning |= e;
                     });
                     if active_tab == 1 {
-                        changed |= show_tail_card(ui, p, s, &defaults, true);
+                        changed |= show_tail_card(ui, p, s, &defaults, &mut preview, true);
                     }
                 }
             });
@@ -879,6 +879,7 @@ fn show_tail_card(
     p: &Palette,
     s: &mut SoftTissueSettings,
     d: &SoftTissueSettings,
+    preview: &mut RingPreviewPick,
     advanced: bool,
 ) -> bool {
     let mut changed = false;
@@ -979,7 +980,7 @@ fn show_tail_card(
                         "",
                     );
                 }
-                changed |= slider_row(
+                changed |= slider_row_preview(
                     ui,
                     p,
                     "st_tail_rad",
@@ -991,6 +992,8 @@ fn show_tail_card(
                     0.05,
                     2,
                     "",
+                    preview,
+                    RingPreviewTarget::Tail,
                 );
                 if advanced {
                     changed |= slider_row(
@@ -2026,6 +2029,21 @@ fn show_tab_fit(
             "",
             preview,
             RingPreviewTarget::Groin,
+        );
+        changed |= slider_row_preview(
+            ui,
+            p,
+            "st_fit_tail_rad",
+            tr!("soft-tissue-tail-radius"),
+            tr!("soft-tissue-tip-tail-radius"),
+            &mut s.tail.radius_scale,
+            d.tail.radius_scale,
+            0.40..=2.20,
+            0.05,
+            2,
+            "",
+            preview,
+            RingPreviewTarget::Tail,
         );
     });
 
