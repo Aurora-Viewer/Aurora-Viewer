@@ -6039,6 +6039,209 @@ fn rotation_x_typed_at_y_90_stays_in_its_field() {
     }
 }
 
+/// #6641: Tab selects the whole number of the next field. An object update
+/// that then makes it longer, before the first key or with it, leaves no
+/// digit of it behind the ones typed, as LLLineEditor::setText keeps the
+/// whole text selected. Nothing typed still sends nothing.
+#[test]
+fn an_update_before_the_first_key_leaves_no_digit_behind_the_typed_ones() {
+    let number = |v: f32| {
+        let decimals = if v == 33.5001 || v == 31.1235 { 4 } else { 3 };
+        aurora_i18n::number(f64::from(v), decimals)
+    };
+    for legacy in [false, true] {
+        for (start, moved, typed) in [(33.5, 33.5001, "25"), (33.5, 31.1235, "25.75"), (9.5, 10.5, "8"), (10.5, 9.5, "8")] {
+            for (with_the_key, typed) in [(false, typed), (true, typed), (false, "")] {
+                let case = format!("legacy={legacy} {start} -> {moved}, typed {typed:?}, with the key: {with_the_key}");
+                let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, start), glam::Vec3::ZERO);
+                let (_, texts) = inspector.show(vec![]);
+                let y = fields_showing(&texts, &number(22.5));
+                assert_eq!(y.len(), 1, "{case}: {texts:?}");
+                press(&mut inspector, y[0].center());
+                key(&mut inspector, egui::Key::Tab);
+                inspector.show(vec![]);
+                inspector.tool.out.clear();
+                let idx = inspector.tool.sel_prims(&inspector.world)[0];
+                inspector.world.objects.get_mut(idx).unwrap().position.z = moved;
+                if !with_the_key {
+                    inspector.show(vec![]);
+                    assert!(shows(&mut inspector, &number(moved)), "{case}: the update is not shown");
+                }
+                for c in typed.chars() {
+                    inspector.show(vec![text_event(&c.to_string())]);
+                }
+                key(&mut inspector, egui::Key::Enter);
+                for _ in 0..3 {
+                    inspector.show(vec![]);
+                }
+                let want = typed.parse().unwrap_or(moved);
+                assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, want), "{case}");
+                assert_eq!(inspector.tool.out.is_empty(), typed.is_empty(), "{case}: {:?}", inspector.tool.out);
+            }
+        }
+    }
+}
+
+/// Only a whole selection is stretched: a caret placed by hand stays where
+/// it is when the number under it changes.
+#[test]
+fn an_update_keeps_a_caret_placed_in_a_number_field() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, &aurora_i18n::number(33.5, 3));
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        key(&mut inspector, egui::Key::Home);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position.z = 35.5001;
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("1")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector).z, 135.5001, "legacy={legacy}");
+    }
+}
+
+/// Shift+Tab draws the field entered with the decimals of Shift's finer step
+/// and keeps that text once Shift is released: still all selected, it leaves
+/// no digit behind either.
+#[test]
+fn an_update_after_shift_tab_leaves_no_digit_behind_the_typed_ones() {
+    let shift_tab = |pressed| egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 9.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, &aurora_i18n::number(33.5, 3));
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![shift_tab(true)]);
+        inspector.show(vec![shift_tab(false)]);
+        inspector.show(vec![]);
+        assert!(shows(&mut inspector, &aurora_i18n::number(9.5, 5)), "legacy={legacy}");
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position.y = 10.12345;
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("8")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 8.0, 33.5), "legacy={legacy}");
+    }
+}
+
+/// A triple click selects the whole number and keeps it while the button is
+/// held and the pointer slides a little.
+#[test]
+fn a_triple_click_held_and_slid_keeps_the_whole_number_selected() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, &aurora_i18n::number(33.5, 3));
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        let at = z[0].center();
+        press(&mut inspector, at);
+        press(&mut inspector, at);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        inspector.show(vec![button(at, true)]);
+        let slid = at - vec2(8.0, 0.0);
+        for _ in 0..3 {
+            inspector.show(vec![egui::Event::PointerMoved(slid)]);
+        }
+        inspector.show(vec![button(slid, false)]);
+        for c in ["2", "5"] {
+            inspector.show(vec![text_event(c)]);
+        }
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector).z, 25.0, "legacy={legacy}");
+    }
+}
+
+/// #6659: the angles typed on a linked part stay in their fields when its
+/// root is turned, through the simulator's answer, whose w is rebuilt from
+/// the x, y and z sent, relative to the root. In the world and on a worn
+/// object, whose fields count from its attachment point.
+#[test]
+fn rotation_typed_on_a_part_of_a_turned_linkset_stays_in_its_fields() {
+    let turn = |x, y, z| crate::build::geom::rotation_from_typed_degrees(glam::Vec3::new(x, y, z));
+    let number = |v: f64| aurora_i18n::number(v, 1);
+    for (legacy, worn) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        inspector.settings.edit_linked = true;
+        let part = inspector.tool.sel_prims(&inspector.world)[0];
+        let region = inspector.world.objects.get(part).unwrap().key.region;
+        let root = inspector
+            .world
+            .objects
+            .iter()
+            .find(|(idx, o)| *idx != part && !o.is_avatar() && o.parent_id == 0 && o.key.region == region)
+            .expect("a second prim in the part's region")
+            .0;
+        inspector.world.objects.get_mut(root).unwrap().rotation = turn(0.0, 270.0, 0.0);
+        if worn {
+            let me = inspector.world.objects.index_of_uuid(&inspector.world.agent_id).unwrap();
+            let me = inspector.world.objects.get(me).unwrap().key;
+            assert_eq!(me.region, region);
+            let object = inspector.world.objects.get_mut(root).unwrap();
+            object.parent_id = me.local_id;
+            object.state = 0x10; // the chest
+        }
+        let root_id = inspector.world.objects.get(root).unwrap().key.local_id;
+        let object = inspector.world.objects.get_mut(part).unwrap();
+        object.parent_id = root_id;
+        object.position = glam::Vec3::new(0.5, 0.0, 0.0);
+        object.rotation = turn(0.0, 270.0, 0.0).inverse() * turn(5.0, 15.0, 25.0);
+        assert_eq!(crate::build::root_of(&inspector.world, part), root);
+        let space = crate::build::select_type(&inspector.world, part);
+        assert_eq!(space == crate::build::SelectType::Attachment, worn);
+        inspector.show(vec![]);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, &number(5.0));
+        assert_eq!(x.len(), 1, "legacy={legacy} worn={worn}: {texts:?}");
+        press(&mut inspector, x[0].center());
+        for (typed, end) in [("20", egui::Key::Tab), ("90", egui::Key::Tab), ("30", egui::Key::Enter)] {
+            inspector.show(vec![text_event(typed)]);
+            key(&mut inspector, end);
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        let object = inspector.world.objects.get_mut(part).unwrap();
+        let q = object.rotation;
+        let want = turn(0.0, 270.0, 0.0).inverse() * turn(20.0, 90.0, 30.0);
+        assert!(q.dot(want).abs() > 1.0 - 1e-6, "legacy={legacy} worn={worn}: {q} {want}");
+        let sent = if q.w < 0.0 { -q } else { q };
+        let w = (1.0 - sent.xyz().length_squared()).max(0.0).sqrt();
+        object.rotation = glam::Quat::from_xyzw(sent.x, sent.y, sent.z, w);
+        inspector.show(vec![]);
+        let (_, texts) = inspector.show(vec![]);
+        for shown in [20.0, 90.0, 30.0] {
+            assert_eq!(
+                fields_showing(&texts, &number(shown)).len(),
+                1,
+                "legacy={legacy} worn={worn} {shown}: {texts:?}"
+            );
+        }
+    }
+}
+
 /// A face whose Blinn-Phong material is not loaded yet, in both styles: its
 /// controls are greyed and a line says why; both end when it is there. The
 /// panel asks the region for it, also on a face showing its PBR material.
