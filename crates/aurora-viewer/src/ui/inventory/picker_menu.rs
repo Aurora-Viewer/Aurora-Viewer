@@ -207,6 +207,7 @@ pub(super) fn lend(ctx: &egui::Context, st: &mut InventoryUi, prefs: &InventoryP
     state.cut = st.cut;
     state.pending = st.pending;
     state.merchant = st.merchant;
+    state.imports_busy = st.imports_busy;
     host.clipboard = (st.clipboard.clone(), st.cut);
     host.appearance_busy = appearance_busy;
     // The app's answer to the menu goes to the main window, which may be

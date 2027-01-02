@@ -33,6 +33,10 @@ pub(super) struct Cancellation(Arc<AtomicBool>);
 
 impl Cancellation {
     pub fn select(&self, kind: Kind, title: impl Into<String>, _label: impl Into<String>, extensions: &[&str]) -> Vec<PathBuf> {
+        // no system dialog opens from a test: it picks nothing
+        if cfg!(test) {
+            return Vec::new();
+        }
         let request = Request {
             kind,
             title: title.into(),

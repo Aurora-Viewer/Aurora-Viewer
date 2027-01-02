@@ -94,11 +94,17 @@ impl Quick {
 }
 
 impl Imports {
+    /// Whether a file chooser may open now: nothing is read, sent, asked or
+    /// waiting for a confirmation.
+    pub fn can_pick(&self) -> bool {
+        !self.busy() && self.pending_files.is_none() && !self.confirm && self.quick.is_none()
+    }
+
     /// The toolbar's typed import buttons: the file chooser at once. The
     /// quick types go up without the list; the others, and a pick while
     /// another import is under way, open their window.
     pub fn import_type(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options, choice: Choice) {
-        let free = !self.busy() && self.pending_files.is_none() && !self.confirm && self.quick.is_none();
+        let free = self.can_pick();
         if !free || !QUICK.contains(&choice) {
             self.open_type_window(ctx, choice);
         }
