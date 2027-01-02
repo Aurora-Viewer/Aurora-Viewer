@@ -1774,7 +1774,12 @@ mod tests {
                 .find(|(_, f)| f.name.as_deref() == Some(name))
                 .unwrap_or_else(|| panic!("no `{name}` in the far terrain's module"))
         };
-        let n = copies(&far, named("far_lit").1, named("weather_fog").0, &mut std::collections::HashMap::new());
+        let n = copies(
+            &far,
+            named("far_lit").1,
+            named("weather_fog").0,
+            &mut std::collections::HashMap::new(),
+        );
         assert_eq!(n, 1, "`far_lit` holds `weather_fog` {n} times");
     }
 
