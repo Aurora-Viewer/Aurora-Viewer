@@ -979,6 +979,8 @@ pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mu
             node.set_max_numeric_value(f64::from(scale.top));
             node.set_numeric_value_step(0.01);
         });
+        // the number has the same name as its handle
+        ui.ctx().accesskit_node_builder(number.id, |node| node.set_label(label));
         let mut response = track | number;
         if refused {
             // egui has marked the request it took, which is put back above
@@ -1827,10 +1829,11 @@ mod tests {
             draw_gain(ui, &mut gain);
         });
         let nodes = platform.accesskit_update.expect("a tree").nodes;
-        let (number, _) = nodes
+        let (number, node) = nodes
             .iter()
             .find(|(_, node)| node.role() == egui::accesskit::Role::SpinButton)
             .expect("the number");
+        assert_eq!(node.label(), Some("gain"));
         let set = |value| (Action::SetValue, Some(ActionData::NumericValue(value)));
         for target in [handle.accesskit_id(), *number] {
             for (gray, (action, data)) in [
