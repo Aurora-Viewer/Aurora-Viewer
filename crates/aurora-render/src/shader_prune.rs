@@ -1765,6 +1765,17 @@ mod tests {
             let n = copies(&module, named(caller).1, named(callee).0, &mut std::collections::HashMap::new());
             assert_eq!(n, 1, "`{caller}` holds `{callee}` {n} times");
         }
+        // the far terrain is a module of its own
+        let far = crate::far_terrain::shader_source(wgpu::Features::empty(), crate::shader_paths::ShaderPaths::ALL);
+        let far = parsed(&far);
+        let named = |name: &str| {
+            far.functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no `{name}` in the far terrain's module"))
+        };
+        let n = copies(&far, named("far_lit").1, named("weather_fog").0, &mut std::collections::HashMap::new());
+        assert_eq!(n, 1, "`far_lit` holds `weather_fog` {n} times");
     }
 
     /// Each set of paths the settings can ask for, in the scene's module
