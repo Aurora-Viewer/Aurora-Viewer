@@ -105,6 +105,19 @@ For example:
 cargo run -q -p aurora-i18n --example catalog_delta -- previous-en.ftl crates/aurora-i18n/locales/en.ftl crates/aurora-i18n/locales/zh-Hans.ftl
 ```
 
+To write the worklists of all community catalogues of a folder at once, use
+`scripts/review-catalogs.ps1` (`pwsh` on Linux and macOS):
+
+```powershell
+./scripts/review-catalogs.ps1 -PreviousEnglish .scratch/previous-en.ftl -CatalogDirectory crates/aurora-i18n/locales -ReportDirectory .scratch/reports
+```
+
+It builds `catalog_delta` once and writes one `<language>.txt` per
+catalogue, skipping the English catalogues, `fr` and `ja`.
+`-CurrentEnglish` compares with a saved English file instead of the one in
+the checkout. The same `-PreviousEnglish` serves every catalogue of the
+folder, so a rewording made before it is not listed.
+
 Translate missing messages, review changed English against the existing
 translation, and remove obsolete keys. The output contains English source
 for review. Apply the reviewed translations to the original locale file

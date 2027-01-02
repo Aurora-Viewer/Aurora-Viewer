@@ -5,8 +5,13 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+/// Reads a catalogue with LF line ends: the parser splits multiline text
+/// differently at CRLF, so a CRLF checkout compared with an LF file would list
+/// unchanged messages as changed.
 fn read(path: &Path) -> io::Result<String> {
-    std::fs::read_to_string(path).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    std::fs::read_to_string(path)
+        .map(|source| source.replace("\r\n", "\n"))
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
 fn messages<'a>(source: &'a str, path: &Path) -> io::Result<BTreeMap<&'a str, ast::Message<&'a str>>> {
