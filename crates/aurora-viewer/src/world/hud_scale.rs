@@ -315,6 +315,11 @@ impl HudScales {
     }
 
     pub fn prepare_clamp(&mut self, viewport: [f32; 2]) {
+        // Ignore degenerate viewports (0x0 windows floored to 1x1 by HudView):
+        // rewriting viewport here would clamp resized HUDs inward for good.
+        if viewport[0] <= 1.0 || viewport[1] <= 1.0 {
+            return;
+        }
         if self.viewport != Some(viewport) {
             self.viewport = Some(viewport);
             for s in self.local.values_mut() {
