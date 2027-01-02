@@ -280,6 +280,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PORTAL_CLIP=0` | Disable avatar portal clipping for before/after comparison |
 | `AURORA_DEMO_TOD=0..5` | Time of day (5: the legacy midday) |
 | `AURORA_DEMO_SUN=<azimuth>,<elevation>` | Sun direction for the lighting and the shadows, in degrees |
+| `AURORA_DEMO_SUN_TURN=<degrees per second>` | That sun turned about the vertical at this rate, as under a day cycle |
 | `AURORA_DEMO_ALTITUDE=<m>` | Puts the whole demo location at this altitude |
 | `AURORA_FPS_LIMIT=<n>` | Frames-per-second cap for tests (0: uncapped; 10–500) |
 | `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
@@ -340,6 +341,12 @@ the lighting and the shadows (azimuth 0 east, 90 north), the sky keeping
 its own sun. The demo camera looks east, so `0,12` puts a low sun in front
 of it, which the times of day never do: the shadows come towards the
 camera (the contact shadows of issue 988, see `AURORA_DEMO_FEET`).
+
+`AURORA_DEMO_SUN_TURN=<degrees per second>` turns that sun about the
+vertical from the first frame on (invalid or 0: it stands). A four-hour
+day turns the sun by 0.025 degree a second: with `AURORA_PROFILE=1` the
+worst frames show what the sun's kept cascades draw again as it turns
+(`AURORA_KEPT_SUN`).
 
 The demo shows no sample offer or dialog by default. The fountain menu,
 gift and teleport offer are restricted to `AURORA_DEMO_NOTIF=1`.

@@ -11231,6 +11231,30 @@ pub fn sun_override() -> Option<Vec3> {
     })
 }
 
+/// [`sun_override`], turned by `AURORA_DEMO_SUN_TURN=<degrees per second>`
+/// about the vertical since the first frame: what the shadows do under a
+/// day cycle (a four-hour day turns the sun by 0.025 degree a second).
+pub fn sun_now() -> Option<Vec3> {
+    static TURN: std::sync::OnceLock<(Option<f32>, std::time::Instant)> = std::sync::OnceLock::new();
+    let (rate, start) = *TURN.get_or_init(|| {
+        let rate = std::env::var("AURORA_DEMO_SUN_TURN").ok().and_then(|v| parse_sun_turn(&v));
+        (rate, std::time::Instant::now())
+    });
+    let sun = sun_override()?;
+    Some(rate.map_or(sun, |rate| sun_turned(sun, rate, start.elapsed().as_secs_f64())))
+}
+
+fn parse_sun_turn(v: &str) -> Option<f32> {
+    v.trim().parse::<f32>().ok().filter(|rate| rate.is_finite() && *rate != 0.0)
+}
+
+/// `sun` after `seconds` at `rate` degrees a second about the vertical.
+fn sun_turned(sun: Vec3, rate: f32, seconds: f64) -> Vec3 {
+    let angle = (f64::from(rate) * seconds).to_radians();
+    let (sin, cos) = (angle.sin() as f32, angle.cos() as f32);
+    Vec3::new(sun.x * cos - sun.y * sin, sun.x * sin + sun.y * cos, sun.z)
+}
+
 fn parse_sun(v: &str) -> Option<Vec3> {
     let mut it = v.split(',').map(|s| s.trim().parse::<f32>().ok());
     let (azimuth, elevation) = (it.next()??.to_radians(), it.next()??.to_radians());
@@ -11502,6 +11526,17 @@ mod sun_tests {
         assert!((parse_sun("200,35").expect("two angles").length() - 1.0).abs() < 1e-6);
         assert_eq!(parse_sun("10"), None);
         assert_eq!(parse_sun("east,10"), None);
+        // a quarter turn about the vertical: what was east is north, as high
+        let low = parse_sun("0,30").expect("two angles");
+        let turned = sun_turned(low, 9.0, 10.0);
+        assert!((turned - parse_sun("90,30").expect("two angles")).length() < 1e-6);
+        // a four-hour day, a frame later: the turn the shadows follow
+        let next = sun_turned(low, 0.025, 1.0 / 60.0);
+        // (by the sine: an angle this small is lost in a cosine in f32)
+        assert!((next.cross(low).length() - 0.025f32.to_radians() / 60.0 * 30f32.to_radians().cos()).abs() < 1e-7);
+        assert_eq!(parse_sun_turn("0.025"), Some(0.025));
+        assert_eq!(parse_sun_turn("0"), None);
+        assert_eq!(parse_sun_turn("fast"), None);
     }
 
     #[test]

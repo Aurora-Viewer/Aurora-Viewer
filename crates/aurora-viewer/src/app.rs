@@ -15879,7 +15879,7 @@ impl App {
                 64.0,
             );
         }
-        if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
+        if let Some(sun) = self.demo.then(crate::demo::sun_now).flatten() {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
