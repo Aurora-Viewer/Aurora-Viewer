@@ -1175,10 +1175,17 @@ impl App {
         {
             self.apply_script_action(action);
         }
-        if self
+        let write_failed = self
             .script_editors
-            .show_history(ctx, p, &self.settings.script_editor, self.demo && history_demo())
-        {
+            .show_history(ctx, p, &self.settings.script_editor, self.demo && history_demo());
+        if self.script_editors.take_history_key_notice() {
+            // No system wallet: say so once per session, with the
+            // reason, instead of the generic warning at every save.
+            self.world.system_notice(
+                aurora_i18n::tr!("script-history-no-wallet"),
+                crate::world::notice_topics::Topic::Warning,
+            );
+        } else if write_failed {
             self.world.system_notice(
                 aurora_i18n::tr!("script-history-write-failed"),
                 crate::world::notice_topics::Topic::Warning,
@@ -1779,6 +1786,8 @@ mod tests {
         add(item(93, Uuid::nil(), other, other, full, full, false));
         add(item(94, lib_folder, me, me, full, 0, false));
         add(item(95, Uuid::nil(), me, me, perm::COPY | perm::TRANSFER, 0, false));
+        add(item(96, Uuid::nil(), me, me, perm::MODIFY | perm::TRANSFER, 0, false));
+        add(item(97, Uuid::nil(), me, me, perm::COPY | perm::MODIFY, 0, false));
         let build = crate::build::BuildTool::default();
         let owned = |id: u128| {
             App::script_info_in(
@@ -1796,6 +1805,8 @@ mod tests {
         assert_eq!(owned(93), Some(false), "someone else's, even if editable through everyone");
         assert_eq!(owned(94), Some(false), "Library item");
         assert_eq!(owned(95), Some(false), "no modify");
+        assert_eq!(owned(96), Some(false), "no copy");
+        assert_eq!(owned(97), Some(true), "no transfer: local sealed recording needs no transfer right");
     }
 
     /// The same derivation for a script inside a prim, through
@@ -1837,6 +1848,8 @@ mod tests {
             task_item(202, me, me, true, full),
             task_item(203, other, me, false, full),
             task_item(204, me, me, false, perm::COPY | perm::TRANSFER),
+            task_item(205, me, other, false, full),
+            task_item(206, me, me, false, perm::MODIFY | perm::TRANSFER),
         ];
         build.contents.objects.insert(object_id, contents);
         let owned = |id: u128| {
@@ -1854,6 +1867,24 @@ mod tests {
         assert_eq!(owned(202), Some(false), "group-owned");
         assert_eq!(owned(203), Some(false), "created by someone else");
         assert_eq!(owned(204), Some(false), "no modify");
+        assert_eq!(owned(205), Some(false), "someone else's prim script, created by me");
+        assert_eq!(owned(206), Some(false), "no copy");
+        // A prim that may not be modified records nothing, even for
+        // one's own script inside it.
+        world.objects.get_mut_untracked(root).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
+        assert_eq!(
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: object_id,
+                    item: Uuid::from_u128(201),
+                },
+            )
+            .map(|info| info.history_owned),
+            Some(false),
+            "the prim may not be modified"
+        );
     }
 
     #[test]

@@ -468,6 +468,13 @@ simulator's physics.
   world to rez, while documents and media use their native editors and players.
 - **Notecards in Markdown**: read them formatted, or edit the source beside a
   live preview, with LSL colouring for the code you share.
+- **Script revisions**: every save of a script you personally own and created
+  is sealed on this computer, grid by grid (Preferences › Build › Scripts ›
+  Revisions, on by default). Open Revisions in the script editor to see what
+  you opened the script with, compare any version with the current text, and
+  restore one. They stay when the script is deleted or sold, or recording is
+  turned off; Clear this grid's revisions removes them, and the oldest go
+  once the account's history passes 128 MB.
 - **An inventory that grows with you**: the familiar tree at its usual size;
   widen it and it becomes an explorer with a folder column, details and
   filter chips, with columns you resize and choose. Coloured icons by item
