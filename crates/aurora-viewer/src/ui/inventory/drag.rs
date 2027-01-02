@@ -217,16 +217,25 @@ fn may_pick_up(ctx: &egui::Context, r: &egui::Response) -> bool {
     r.sense.senses_drag() && !super::aurora::marquee::active(ctx) && ctx.dragged_id().is_none_or(|dragged| dragged == r.id)
 }
 
+/// Remember this primary press so a later frame that batches motion past the
+/// drag threshold with the release still starts the drag: the release is held
+/// back one pass while the source sees the button down ([`PressLatch`]).
+pub(super) fn arm_press(ui: &egui::Ui) {
+    if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    if let Some(origin) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten()) {
+        latch(ui.ctx()).lock().inventory_press = Some(origin);
+    }
+}
+
 pub(super) fn source(ui: &egui::Ui, r: &egui::Response, id: Uuid, folder: bool, st: &mut InventoryUi) {
     record_row(ui.ctx(), st.ui_id, id, r.rect);
     if !may_pick_up(ui.ctx(), r) {
         return;
     }
-    if ui.ctx().viewport_id() == egui::ViewportId::ROOT
-        && r.is_pointer_button_down_on()
-        && let Some(origin) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
-    {
-        latch(ui.ctx()).lock().inventory_press = Some(origin);
+    if r.is_pointer_button_down_on() {
+        arm_press(ui);
     }
     let right = if begins(ui, r) {
         false

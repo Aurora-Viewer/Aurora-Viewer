@@ -20,10 +20,14 @@
 //! LLViewerTextEditor::handleDragAndDrop (Firestorm, LGPL 2.1).
 //! Each attachment occupies one character, so selection, undo and deletion
 //! use egui's editor while the icon and name reserve their actual width.
+//! Selected text and attachments can also be dragged to another place in
+//! the same editable note (LLTextEditor / LLViewerTextEditor).
 
+use super::super::scripts::{align_to_character, editing};
 use super::*;
 use aurora_net::inventory::notecard::Notecard;
-use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
+use egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob, TextFormat};
+use std::ops::Range;
 
 /// The native key handler must leave Ctrl+S to the focused document editor.
 pub fn save_focused(ctx: &egui::Context) -> bool {
@@ -46,6 +50,8 @@ pub(super) struct EditorResult {
     galley: Option<std::sync::Arc<egui::Galley>>,
     #[cfg(test)]
     text_clip_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    galley_pos: Option<egui::Pos2>,
 }
 
 #[derive(Clone)]
@@ -115,6 +121,93 @@ pub(super) fn clipboard(ctx: &egui::Context, id: egui::Id, source: &mut Notecard
     });
 }
 
+/// A move stays inside the editor that started it. Markers keep their
+/// existing records; only the order of characters changes.
+#[derive(Clone)]
+struct NoteMove {
+    widget: egui::Id,
+    text: String,
+    range: Range<usize>,
+    /// When set, the dialog's object-rez payload is used so a drop in the
+    /// world still works; a drop back in the note clears it and moves.
+    external: Option<char>,
+    started: bool,
+    frame: u64,
+}
+
+#[derive(Clone)]
+struct LocalNoteDrag(egui::Id);
+
+impl NoteMove {
+    fn carried(&self, ctx: &egui::Context, id: egui::Id) -> bool {
+        if let Some(marker) = self.external {
+            egui::DragAndDrop::payload::<super::NotecardDrag>(ctx).is_some_and(|cargo| cargo.marker == marker)
+        } else {
+            egui::DragAndDrop::payload::<LocalNoteDrag>(ctx).is_some_and(|cargo| cargo.0 == id)
+        }
+    }
+
+    fn begin(&mut self, ui: &egui::Ui, id: egui::Id, response: &egui::Response, result: &mut EditorResult) {
+        if self.widget == response.id && !self.started && super::drag::begins(ui, response) {
+            self.started = true;
+            if let Some(marker) = self.external {
+                result.drag = Some(marker);
+            } else {
+                egui::DragAndDrop::set_payload(ui.ctx(), LocalNoteDrag(id));
+            }
+        }
+    }
+}
+
+fn selected_range(ctx: &egui::Context, id: egui::Id, text: &str) -> Range<usize> {
+    let [start, end] = editing::cursor(ctx, id).sorted_cursors();
+    if start.index == end.index {
+        return start.index.0..end.index.0;
+    }
+    align_to_character(text, start.index, true).0..align_to_character(text, end.index, false).0
+}
+
+/// Hit the selected glyph span itself, not the blank area before or after a
+/// wrapped row. A press outside it still starts ordinary text selection.
+fn selection_contains(galley: &egui::Galley, selection: &Range<usize>, pos: egui::Vec2) -> bool {
+    let mut start = 0;
+    for row in &galley.rows {
+        let end = start + row.row.char_count_excluding_newline().0;
+        let from = selection.start.max(start);
+        let to = selection.end.min(end);
+        if from < to && (row.min_y()..=row.max_y()).contains(&pos.y) {
+            let left = row.pos.x + row.row.x_offset(CharIndex(from - start));
+            let right = row.pos.x + row.row.x_offset(CharIndex(to - start));
+            if (left..right).contains(&pos.x) {
+                return true;
+            }
+        }
+        start += row.char_count_including_newline().0;
+    }
+    false
+}
+
+/// Rotate the affected span in character coordinates. No attachment is
+/// created or removed, and a drop inside the dragged range is a no-op.
+fn move_span(text: &str, range: Range<usize>, target: usize) -> Option<(Range<usize>, String, Range<usize>)> {
+    let mut chars: Vec<char> = text.chars().collect();
+    if range.is_empty() || range.end > chars.len() || target > chars.len() || (range.start..=range.end).contains(&target) {
+        return None;
+    }
+    let len = range.len();
+    let (affected, selection) = if target < range.start {
+        let affected = target..range.end;
+        chars[affected.clone()].rotate_right(len);
+        (affected, target..target + len)
+    } else {
+        let affected = range.start..target;
+        chars[affected.clone()].rotate_left(len);
+        (affected, target - len..target)
+    };
+    let replacement = chars[affected.clone()].iter().collect();
+    Some((affected, replacement, selection))
+}
+
 pub(super) fn editor(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -138,6 +231,34 @@ pub(super) fn editor(
         None
     };
     let editable = editable && markdown.is_none();
+    let move_enabled = editable && source.is_some();
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let move_key = id.with("notecard_move");
+    let (pressed, down, released, cancelled, unmodified) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            !i.focused || i.key_pressed(egui::Key::Escape),
+            i.modifiers == egui::Modifiers::NONE,
+        )
+    });
+    // Capture before TextEdit runs: a press on a selection must not lose it.
+    let previous_selection = if move_enabled && pressed && ui.memory(|m| m.has_focus(id)) {
+        selected_range(ui.ctx(), id, text)
+    } else {
+        0..0
+    };
+    let mut moving = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<Option<NoteMove>>(move_key).flatten())
+        .filter(|drag| !pressed && drag.frame + 1 >= frame);
+    if moving.as_ref().is_some_and(|drag| {
+        !move_enabled || cancelled || (!down && !released) || drag.text != *text || (drag.started && !drag.carried(ui.ctx(), id))
+    }) && moving.take().is_some_and(|drag| drag.started && drag.carried(ui.ctx(), id))
+    {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+    }
     // Reserve a layer behind the immutable editor's transparent frame and text.
     // Native selection and cursor painting remain above the code surfaces.
     let code_background = markdown
@@ -309,8 +430,42 @@ pub(super) fn editor(
         galley: Some(output.galley.clone()),
         #[cfg(test)]
         text_clip_rect: Some(output.text_clip_rect),
+        #[cfg(test)]
+        galley_pos: Some(output.galley_pos),
         ..Default::default()
     };
+    // A second or third press already expands the selection to a word or
+    // line inside TextEdit; that must not become a pending move, or the
+    // release path collapses the multi-click selection to a caret.
+    let multi_click_press = pressed && !previous_selection.is_empty() && {
+        let current = selected_range(ui.ctx(), id, text);
+        !current.is_empty() && current != previous_selection
+    };
+    if move_enabled
+        && !cancelled
+        && unmodified
+        && pressed
+        && !multi_click_press
+        && !previous_selection.is_empty()
+        && !result.changed
+        && output.response.is_pointer_button_down_on()
+        && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        && output.text_clip_rect.contains(pos)
+        && selection_contains(&output.galley, &previous_selection, pos - output.galley_pos)
+    {
+        moving = Some(NoteMove {
+            widget: output.response.id,
+            text: text.clone(),
+            range: previous_selection.clone(),
+            external: None,
+            started: false,
+            frame,
+        });
+        super::drag::arm_press(ui);
+    }
+    if let Some(drag) = &mut moving {
+        drag.begin(ui, id, &output.response, &mut result);
+    }
     if output.response.has_focus() {
         let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
         ui.ctx().data_mut(|data| data.insert_temp(id.with("document_save_frame"), frame));
@@ -372,9 +527,31 @@ pub(super) fn editor(
                 id.with(("attachment", index)),
                 egui::Sense::click_and_drag(),
             );
-            // handleHover begins a drag past the threshold. Only an object
-            // has somewhere to go here: the world (dropObject).
-            if super::drag::begins(ui, &response) && attachment.item.asset_type == 6 {
+            // Editable notes move a marker (or the selection that holds it)
+            // inside the text; an object may also leave for the world
+            // (dropObject). Read-only notes keep the object-rez path only.
+            if move_enabled {
+                if !cancelled && pressed && response.is_pointer_button_down_on() {
+                    let range = if previous_selection.contains(&index) && unmodified {
+                        previous_selection.clone()
+                    } else {
+                        index..index + 1
+                    };
+                    let external = (range.len() == 1 && attachment.item.asset_type == 6).then_some(marker);
+                    moving = Some(NoteMove {
+                        widget: response.id,
+                        text: text.clone(),
+                        range,
+                        external,
+                        started: false,
+                        frame,
+                    });
+                    super::drag::arm_press(ui);
+                }
+                if let Some(drag) = &mut moving {
+                    drag.begin(ui, id, &response, &mut result);
+                }
+            } else if super::drag::begins(ui, &response) && attachment.item.asset_type == 6 {
                 result.drag = Some(marker);
             }
             // LLViewerTextEditor::handleMouseUp opens items on a single
@@ -401,6 +578,68 @@ pub(super) fn editor(
                 }
             });
         }
+        if let Some(mut drag) = moving.take() {
+            if drag.text == *text && !cancelled {
+                let destination = ui.input(|i| i.pointer.interact_pos()).filter(|pos| {
+                    output.response.rect.intersect(ui.clip_rect()).contains(*pos)
+                        && ui.rect_contains_pointer(output.response.rect.intersect(ui.clip_rect()))
+                });
+                if drag.started {
+                    if released && drag.carried(ui.ctx(), id) {
+                        if let Some(pos) = destination {
+                            // Consume even a no-op: a marker dropped back into
+                            // its note must not reach the world handler.
+                            egui::DragAndDrop::clear_payload(ui.ctx());
+                            let cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
+                            let target = align_to_character(text, cursor.index, false).0;
+                            editing::select(ui.ctx(), id, drag.range.clone(), true);
+                            if let Some((affected, replacement, selected)) = move_span(text, drag.range.clone(), target) {
+                                editing::replace_text_and_select(
+                                    ui.ctx(),
+                                    id,
+                                    text,
+                                    affected,
+                                    &replacement,
+                                    CCursorRange::two(CCursor::new(selected.start), CCursor::new(selected.end)),
+                                );
+                                result.changed = true;
+                                ui.ctx().request_repaint();
+                            }
+                        } else if drag.external.is_none() {
+                            // Text and non-object markers have nowhere else to go.
+                            egui::DragAndDrop::clear_payload(ui.ctx());
+                        }
+                    } else if down {
+                        editing::select(ui.ctx(), id, drag.range.clone(), true);
+                        if let Some(pos) = destination {
+                            let mut at = output.galley.cursor_from_pos(pos - output.galley_pos);
+                            at.index = align_to_character(text, at.index, false);
+                            let caret = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
+                            painter.vline(caret.left(), caret.y_range(), egui::Stroke::new(1.5, p.ink));
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                        }
+                    }
+                } else if drag.widget == output.response.id {
+                    if down && !released {
+                        editing::select(ui.ctx(), id, drag.range.clone(), true);
+                    } else if released
+                        && !output.response.double_clicked()
+                        && !output.response.triple_clicked()
+                        && let Some(pos) = destination
+                    {
+                        let cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
+                        let at = align_to_character(text, cursor.index, false).0;
+                        editing::select(ui.ctx(), id, at..at, true);
+                    }
+                }
+                if down && !released {
+                    drag.frame = frame;
+                    ui.ctx().data_mut(|d| d.insert_temp(move_key, Some(drag)));
+                }
+            } else if drag.started && drag.carried(ui.ctx(), id) {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+            }
+        }
         if editable
             && output
                 .response
@@ -411,7 +650,7 @@ pub(super) fn editor(
             let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(output.galley_pos);
             // never between the parts of an emoji
             let mut cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
-            cursor.index = super::super::scripts::align_to_character(text, cursor.index, false);
+            cursor.index = align_to_character(text, cursor.index, false);
             result.drop = Some((cursor.index.0, payload.0));
             let mut state = output.state;
             state.cursor.set_char_range(Some(CCursorRange::one(cursor + 1)));
@@ -608,6 +847,209 @@ mod tests {
                 modifiers: Default::default(),
             },
         ]
+    }
+
+    #[test]
+    fn moving_a_span_preserves_unicode_and_marker_order() {
+        let text = "前🦊\u{100000}後";
+        let (range, replacement, selected) = move_span(text, 1..3, 0).expect("move left");
+        assert_eq!((range, replacement.as_str(), selected), (0..3, "🦊\u{100000}前", 0..2));
+        let (range, replacement, selected) = move_span(text, 1..3, 4).expect("move right");
+        assert_eq!((range, replacement.as_str(), selected), (1..4, "後🦊\u{100000}", 2..4));
+        for target in 1..=3 {
+            assert!(move_span(text, 1..3, target).is_none());
+        }
+    }
+
+    #[test]
+    fn dragging_attachments_within_the_note_moves_the_original_marker() {
+        for marker in ['\u{100000}', '\u{100001}', '\u{100002}'] {
+            let ctx = egui::Context::default();
+            let (mut source, _) = fixture();
+            let mut text = format!("before\n{marker}\nafter");
+            let original = text.clone();
+            let item = source.attachment(marker).expect("attachment").item.id;
+            let id = egui::Id::unique("note");
+            for _ in 0..5 {
+                frame(&ctx, &mut source, &mut text, true, vec![]);
+            }
+            let from = ctx
+                .data_mut(|d| d.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+                .expect("attachment")
+                .center();
+            let to = ctx
+                .data_mut(|d| d.get_temp::<egui::Rect>(id.with("demo_rect")))
+                .expect("editor")
+                .center();
+            frame(&ctx, &mut source, &mut text, true, click(from, egui::PointerButton::Primary, true));
+            let held = frame(&ctx, &mut source, &mut text, true, vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(text, original, "a drag is not an edit until dropped");
+            if marker == '\u{100002}' {
+                assert_eq!(held.drag, Some(marker));
+                // The owning dialog installs this payload for object rezzing.
+                egui::DragAndDrop::set_payload(
+                    &ctx,
+                    super::super::NotecardDrag {
+                        editor: Uuid::nil(),
+                        notecard: Uuid::nil(),
+                        marker,
+                    },
+                );
+            }
+            let dropped = frame(&ctx, &mut source, &mut text, true, click(to, egui::PointerButton::Primary, false));
+            assert!(dropped.changed && dropped.open.is_none());
+            assert!(!egui::DragAndDrop::has_any_payload(&ctx));
+            assert_eq!(text, format!("before\n\nafter{marker}"));
+            let saved = Notecard::decode(&source.encode(&text).expect("encode")).expect("decode");
+            let saved_marker = saved.text.chars().last().expect("last character");
+            assert_eq!(saved.attachment(saved_marker).expect("saved item").item.id, item);
+            editing::undo(&ctx, id, &mut text, false);
+            assert_eq!(text, original);
+            editing::undo(&ctx, id, &mut text, true);
+            assert_eq!(text, format!("before\n\nafter{marker}"));
+        }
+    }
+
+    #[test]
+    fn dragging_selected_text_and_an_attachment_is_one_edit() {
+        let ctx = egui::Context::default();
+        let (mut source, _) = fixture();
+        let mut text = "a🦊\u{100000}b\nend".to_owned();
+        let original = text.clone();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        editing::select(&ctx, id, 0..4, true);
+        let shown = frame(&ctx, &mut source, &mut text, true, vec![]);
+        let galley = shown.galley.expect("galley");
+        let origin = shown.galley_pos.expect("galley origin");
+        let start = galley.pos_from_cursor(CCursor::new(0));
+        let next = galley.pos_from_cursor(CCursor::new(1));
+        let from = origin + egui::vec2((start.left() + next.left()) * 0.5, start.center().y);
+        let to = ctx
+            .data_mut(|d| d.get_temp::<egui::Rect>(id.with("demo_rect")))
+            .expect("editor")
+            .center();
+        frame(&ctx, &mut source, &mut text, true, click(from, egui::PointerButton::Primary, true));
+        frame(&ctx, &mut source, &mut text, true, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(text, original);
+        let dropped = frame(&ctx, &mut source, &mut text, true, click(to, egui::PointerButton::Primary, false));
+        assert!(dropped.changed);
+        assert_eq!(text, "\nenda🦊\u{100000}b");
+        assert_eq!(selected_range(&ctx, id, &text), 4..8);
+        editing::undo(&ctx, id, &mut text, false);
+        assert_eq!(text, original);
+    }
+
+    #[test]
+    fn dragging_selected_text_still_moves_when_motion_and_release_share_a_frame() {
+        let ctx = egui::Context::default();
+        let (mut source, _) = fixture();
+        let mut text = "a🦊\u{100000}b\nend".to_owned();
+        let original = text.clone();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        editing::select(&ctx, id, 0..4, true);
+        let shown = frame(&ctx, &mut source, &mut text, true, vec![]);
+        let galley = shown.galley.expect("galley");
+        let origin = shown.galley_pos.expect("galley origin");
+        let start = galley.pos_from_cursor(CCursor::new(0));
+        let next = galley.pos_from_cursor(CCursor::new(1));
+        let from = origin + egui::vec2((start.left() + next.left()) * 0.5, start.center().y);
+        let to = ctx
+            .data_mut(|d| d.get_temp::<egui::Rect>(id.with("demo_rect")))
+            .expect("editor")
+            .center();
+        frame(&ctx, &mut source, &mut text, true, click(from, egui::PointerButton::Primary, true));
+        // One frame carries both the threshold crossing and the release; the
+        // press deferral gives the move one pass with the button still down.
+        frame(
+            &ctx,
+            &mut source,
+            &mut text,
+            true,
+            vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        let dropped = frame(&ctx, &mut source, &mut text, true, vec![]);
+        assert!(dropped.changed, "batched motion and release must still move the span");
+        assert_eq!(text, "\nenda🦊\u{100000}b");
+        assert_eq!(selected_range(&ctx, id, &text), 4..8);
+        assert_ne!(text, original);
+    }
+
+    #[test]
+    fn a_triple_click_keeps_the_line_selection() {
+        let ctx = egui::Context::default();
+        let (mut source, _) = fixture();
+        let mut text = "alpha beta\ngamma".to_owned();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        let shown = frame(&ctx, &mut source, &mut text, true, vec![]);
+        let galley = shown.galley.expect("galley");
+        let origin = shown.galley_pos.expect("galley origin");
+        let word = galley.pos_from_cursor(CCursor::new(1));
+        let at = origin + word.center().to_vec2();
+        for _ in 0..3 {
+            frame(&ctx, &mut source, &mut text, true, click(at, egui::PointerButton::Primary, true));
+            frame(&ctx, &mut source, &mut text, true, click(at, egui::PointerButton::Primary, false));
+        }
+        assert_eq!(selected_range(&ctx, id, &text), 0..10, "triple click selects the line");
+        assert_eq!(text, "alpha beta\ngamma");
+    }
+
+    #[test]
+    fn readonly_and_cancelled_attachment_drags_do_not_edit_the_note() {
+        for editable in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut source, _) = fixture();
+            let mut text = "before\u{100000}\nafter".to_owned();
+            let original = text.clone();
+            let id = egui::Id::unique("note");
+            for _ in 0..5 {
+                frame(&ctx, &mut source, &mut text, editable, vec![]);
+            }
+            let from = ctx
+                .data_mut(|d| d.get_temp::<egui::Rect>(id.with(("demo_attachment", '\u{100000}'))))
+                .expect("attachment")
+                .center();
+            let to = ctx
+                .data_mut(|d| d.get_temp::<egui::Rect>(id.with("demo_rect")))
+                .expect("editor")
+                .center();
+            frame(
+                &ctx,
+                &mut source,
+                &mut text,
+                editable,
+                click(from, egui::PointerButton::Primary, true),
+            );
+            frame(&ctx, &mut source, &mut text, editable, vec![egui::Event::PointerMoved(to)]);
+            if editable {
+                frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Escape, false)]);
+            }
+            let dropped = frame(
+                &ctx,
+                &mut source,
+                &mut text,
+                editable,
+                click(to, egui::PointerButton::Primary, false),
+            );
+            assert!(!dropped.changed);
+            assert_eq!(text, original);
+        }
     }
 
     #[test]
