@@ -346,8 +346,8 @@ simulator's physics.
   whole-pose actions. Save poses to a library, export them as BVH or import
   them as an animation, with Ctrl+Z / Ctrl+Y as you go. The pose is seen by
   you only. Someone you ask can answer "Yes, always" and is not asked again at
-  your next meetings; they see who can pose them, and take it back at any time
-  ([details](POSER.md)).
+  your next meetings; they see who can pose them, and take it back whenever you
+  are both there ([details](POSER.md)).
 - **An IK workbench**: pose your own skeleton bone by bone, with IK chains,
   limb holds and animation layers, as a base for the animation creator
   ([details](IK_EDIT.md)).

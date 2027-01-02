@@ -242,7 +242,7 @@ impl Given {
         }
     }
 
-    /// We are in another region, or on our way: nothing of the last one holds.
+    /// We are in another region: nothing of the last one holds.
     fn enter(&mut self, world: &World) {
         self.region = world.main_region;
         self.here.clear();
@@ -257,9 +257,11 @@ impl Given {
         in_region(world, id) || self.unseen.contains_key(&id)
     }
 
-    /// Each frame: what holds in one region ends with it, ours or theirs.
+    /// Each frame: what holds in one region ends with it, ours or theirs. A
+    /// teleport alone ends nothing: inside the region, or failed, it leaves the
+    /// poser where they are, with our consent.
     pub fn sync(&mut self, world: &World, now: Instant) {
-        if self.region != world.main_region || world.teleporting {
+        if self.region != world.main_region {
             self.enter(world);
         }
         self.unseen

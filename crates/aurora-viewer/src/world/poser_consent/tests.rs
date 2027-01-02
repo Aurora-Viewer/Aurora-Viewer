@@ -956,12 +956,13 @@ mod given {
         assert!(only(&given, &world, now).since.is_none() && given.saved.people().is_empty());
         given.sync(&world, Instant::now());
         assert!(!given.is_empty());
-        world.teleporting = true;
+        // we go to another region, and come back
+        world.main_region = Some(2);
         given.sync(&world, Instant::now());
         assert!(given.is_empty());
-        // they leave
-        world.teleporting = false;
+        world.main_region = Some(1);
         given.sync(&world, Instant::now());
+        // they leave
         accept(&mut given, &world, peer, "Oui", now);
         let index = world.objects.index_of_uuid(&peer).unwrap();
         world.objects.remove_idx(index);
@@ -1016,14 +1017,38 @@ mod given {
         assert!(given.is_empty() && given.saved.people().is_empty());
     }
     #[test]
+    fn a_teleport_inside_the_region_or_one_that_fails_takes_nobody_off_the_list() {
+        // the poser did not move: their bridge holds our consent all along
+        let (mut world, peer, mut given) = fixture();
+        let now = Instant::now();
+        accept(&mut given, &world, peer, "Oui", now);
+        world.teleporting = true;
+        given.sync(&world, now);
+        assert_eq!(only(&given, &world, now).standing, Standing::Here);
+        world.teleporting = false;
+        given.sync(&world, now);
+        let row = only(&given, &world, now);
+        assert!(row.since.is_none() && row.standing == Standing::Here);
+        assert!(given.stop(&world, peer, now).is_some());
+        // a request on our screen meanwhile is still answered for what it is
+        let (mut world, peer, mut given) = fixture();
+        given.heard(&world, &dialog(peer, &ASK), now);
+        world.teleporting = true;
+        given.sync(&world, now);
+        world.teleporting = false;
+        given.sent(&press("Oui"), now);
+        given.heard(&world, &dialog(peer, &["Arrêter"]), now);
+        assert!(given.saved.people().is_empty() && only(&given, &world, now).since.is_none());
+    }
+    #[test]
     fn a_saved_permission_waits_for_the_next_meeting_to_be_stopped() {
         let (mut world, peer, mut given) = fixture();
         let now = Instant::now();
         accept(&mut given, &world, peer, "Oui, toujours", now);
         // another region: the button of before is dropped, nearby chat is left
-        world.teleporting = true;
+        world.main_region = Some(2);
         given.sync(&world, Instant::now());
-        world.teleporting = false;
+        world.main_region = Some(1);
         given.sync(&world, Instant::now());
         assert_eq!(only(&given, &world, now).standing, Standing::Near);
         let index = world.objects.index_of_uuid(&peer).unwrap();
