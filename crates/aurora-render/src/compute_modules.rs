@@ -997,6 +997,7 @@ mod tests {
             1,
             "a binary search: `mid` is strictly between the two, and one of them takes it",
         ),
+        ("shaders/rt_pose_guard.wgsl", "while (hi - lo > 1u)", 1, "the same binary search"),
         (
             "shaders/rt_lights.wgsl",
             "for (var i = next_light(&walk); i < MAX_LIGHTS; i = next_light(&walk))",

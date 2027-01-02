@@ -7,7 +7,7 @@ use crate::types::{BlendMaterial, DrawRecord, RiggedCoverage, SkinVertex, Vertex
 use crate::upload::{StagedMesh, UploadQueue};
 use crate::writes::GpuWrites;
 use in_place::{INDEX_BLOCK, InPlace, VERTEX_BLOCK};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 #[cfg_attr(target_os = "macos", allow(dead_code, reason = "Metal gives a buffer all its memory at once"))]
@@ -446,6 +446,37 @@ pub struct GeometryArena {
     /// The ranges, where the memory comes in place: those above stay empty,
     /// and nothing of what makes the buffers larger is used.
     in_place: Option<InPlace<crate::geometry_memory::Blocks>>,
+    /// Each mesh's vertices and its number, by its first vertex, where the
+    /// device traces ([`Self::traced`]; None elsewhere, which has no
+    /// reader for it): a face names where its vertices start and not how
+    /// many they are, and the ray tracer poses each of a rigged face's
+    /// once, and builds its level over the mesh's own indices
+    /// ([`Self::mesh_of`]).
+    spans: Option<HashMap<u32, Mesh>>,
+    /// The last number given, and the first vertices of the meshes
+    /// reserved or freed since they were last taken
+    /// ([`Self::take_reserved`]): None once they are more than
+    /// [`RESERVED_NOTED`].
+    numbered: u32,
+    reserved: Option<Vec<u32>>,
+}
+
+/// The meshes reserved or freed between two frames that are noted one by
+/// one ([`GeometryArena::take_reserved`]): a frame with more is told so.
+const RESERVED_NOTED: usize = 256;
+
+/// A mesh as the ray tracer's pose pass knows it
+/// ([`GeometryArena::mesh_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mesh {
+    pub vertices: u32,
+    /// Another for each mesh reserved, and never 0: a mesh that takes the
+    /// place of one freed, with other indices at the same place, is told
+    /// from it.
+    pub number: u32,
+    /// Its indices in the arena's.
+    pub first_index: u32,
+    pub indices: u32,
 }
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
@@ -509,6 +540,7 @@ impl GeometryArena {
         max_buffer_size: u64,
         in_place: Option<InPlace<crate::geometry_memory::Blocks>>,
     ) -> Self {
+        let traced = vertex_buffer.usage().contains(wgpu::BufferUsages::BLAS_INPUT);
         Self {
             skin_slots: Default::default(),
             vertex_buffer,
@@ -527,6 +559,33 @@ impl GeometryArena {
             ahead_refused: false,
             grown: 0,
             in_place,
+            spans: traced.then(HashMap::new),
+            numbered: 0,
+            reserved: Some(Vec::new()),
+        }
+    }
+
+    /// The mesh whose first vertex is `first`: None where the device does
+    /// not trace, and for what is no mesh's first vertex.
+    pub(crate) fn mesh_of(&self, first: u32) -> Option<Mesh> {
+        self.spans.as_ref()?.get(&first).copied()
+    }
+
+    /// The first vertices of the meshes reserved or freed since this was
+    /// last called, into `out`: at those alone may [`Self::mesh_of`] say
+    /// something else than it did. False, and none, when they were too
+    /// many to note: it may then say something else anywhere.
+    pub(crate) fn take_reserved(&mut self, out: &mut Vec<u32>) -> bool {
+        out.clear();
+        match &mut self.reserved {
+            Some(noted) => {
+                out.append(noted);
+                true
+            }
+            None => {
+                self.reserved = Some(Vec::new());
+                false
+            }
         }
     }
 
@@ -981,9 +1040,33 @@ impl GeometryArena {
         skinned: bool,
         icount: u32,
     ) -> Option<MeshAlloc> {
-        if let Some(in_place) = &mut self.in_place {
-            return in_place.reserve(vcount, skinned, icount, self.retryable);
+        let m = match &mut self.in_place {
+            Some(in_place) => in_place.reserve(vcount, skinned, icount, self.retryable),
+            None => self.reserve_grown(device, writes, uploads, vcount, icount),
+        }?;
+        if let Some(spans) = &mut self.spans {
+            self.numbered = self.numbered.wrapping_add(1).max(1);
+            let mesh = Mesh {
+                vertices: m.vertex_count,
+                number: self.numbered,
+                first_index: m.index_offset,
+                indices: m.index_count,
+            };
+            spans.insert(m.vertex_offset, mesh);
+            self.note(m.vertex_offset);
         }
+        Some(m)
+    }
+
+    /// [`Self::reserve`] where the arena grows by copies.
+    fn reserve_grown(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        uploads: &mut UploadQueue,
+        vcount: u32,
+        icount: u32,
+    ) -> Option<MeshAlloc> {
         let ialloc = (icount + 1) & !1;
         let voff = match self.vertices.alloc(vcount) {
             Some(o) => o,
@@ -1068,8 +1151,20 @@ impl GeometryArena {
         Some(m)
     }
 
+    /// Notes a mesh reserved or freed ([`Self::take_reserved`]).
+    fn note(&mut self, first: u32) {
+        match &mut self.reserved {
+            Some(noted) if noted.len() < RESERVED_NOTED => noted.push(first),
+            noted => *noted = None,
+        }
+    }
+
     pub fn free(&mut self, m: MeshAlloc) {
         self.skin_slots.forget(m);
+        if let Some(spans) = &mut self.spans {
+            spans.remove(&m.vertex_offset);
+            self.note(m.vertex_offset);
+        }
         if let Some(in_place) = &mut self.in_place {
             return in_place.free(m);
         }
@@ -2115,6 +2210,116 @@ mod tests {
         meshes.frame(arena);
         meshes.check(arena);
         meshes
+    }
+
+    /// The ray tracer poses each vertex of an avatar's face once
+    /// (rt_shadows.rs `Posed::vertices`): where the device traces, the
+    /// arena says how many vertices the mesh at a first vertex has, for as
+    /// long as it holds it, and gives each mesh a number of its own, so
+    /// that one in the place of another is told from it. Nowhere else: no
+    /// other reader.
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_traced_arena_says_how_many_vertices_a_mesh_has() {
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+        let traced = adapter.features().contains(crate::rt_shadows::FEATURES);
+        eprintln!("the arena's meshes, on {} (traced: {traced})", adapter.get_info().name);
+        for features in [wgpu::Features::empty(), crate::rt_shadows::FEATURES] {
+            if !adapter.features().contains(features) {
+                continue;
+            }
+            let descriptor = if features.is_empty() {
+                wgpu::DeviceDescriptor::default()
+            } else {
+                wgpu::DeviceDescriptor {
+                    required_features: features,
+                    required_limits: wgpu::Limits::default().using_minimum_supported_acceleration_structure_values(),
+                    // SAFETY: a device that only makes buffers with the
+                    // ray tracer's usages; it lives only for this test.
+                    experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                    ..Default::default()
+                }
+            };
+            let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("GPU device");
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut arena = GeometryArena::new(&device, device.limits().max_buffer_size);
+            let mut uploads = UploadQueue::new(&device, false);
+            let mut writes = GpuWrites::default();
+            let vertex: Vertex = bytemuck::Zeroable::zeroed();
+            let mut mesh = |arena: &mut GeometryArena, vertices: usize, indices: usize| {
+                arena
+                    .alloc(
+                        &device,
+                        &mut writes,
+                        &mut uploads,
+                        &vec![vertex; vertices],
+                        None,
+                        &vec![0u16; indices],
+                    )
+                    .expect("room for a small mesh")
+            };
+            let (a, b) = (mesh(&mut arena, 5, 12), mesh(&mut arena, 300, 900));
+            let traced = !features.is_empty();
+            let vertices = |arena: &GeometryArena, first: u32| arena.mesh_of(first).map(|mesh| mesh.vertices);
+            let known = |count: u32| traced.then_some(count);
+            assert_eq!(vertices(&arena, a.vertex_offset), known(5));
+            assert_eq!(vertices(&arena, b.vertex_offset), known(300));
+            // (no mesh begins inside another)
+            assert_eq!(vertices(&arena, b.vertex_offset + 1), None);
+            let first = arena.mesh_of(a.vertex_offset);
+            let mut reserved = vec![7];
+            assert!(arena.take_reserved(&mut reserved));
+            assert_eq!(
+                reserved,
+                if traced {
+                    vec![a.vertex_offset, b.vertex_offset]
+                } else {
+                    Vec::new()
+                }
+            );
+            arena.free(a);
+            assert_eq!(arena.mesh_of(a.vertex_offset), None);
+            assert_eq!(vertices(&arena, b.vertex_offset), known(300));
+            // the range given again is the new mesh's, with another number
+            let c = mesh(&mut arena, 5, 12);
+            assert_eq!(vertices(&arena, c.vertex_offset), known(5));
+            if traced {
+                assert_eq!(
+                    (c.vertex_offset, c.index_offset),
+                    (a.vertex_offset, a.index_offset),
+                    "the place of the mesh freed"
+                );
+                assert_ne!(arena.mesh_of(c.vertex_offset), first);
+                let mesh = arena.mesh_of(c.vertex_offset).expect("the new mesh");
+                assert_ne!(mesh.number, 0);
+                assert_eq!((mesh.first_index, mesh.indices), (c.index_offset, 12));
+            }
+            // and its place is said twice: freed, then reserved
+            assert!(arena.take_reserved(&mut reserved));
+            assert_eq!(
+                reserved,
+                if traced {
+                    vec![a.vertex_offset, c.vertex_offset]
+                } else {
+                    Vec::new()
+                }
+            );
+            assert!(arena.take_reserved(&mut reserved) && reserved.is_empty());
+            // more than are noted: any mesh may be another, said once
+            let many: Vec<_> = (0..=RESERVED_NOTED).map(|_| mesh(&mut arena, 3, 3)).collect();
+            assert_eq!(arena.take_reserved(&mut reserved), !traced);
+            assert!(reserved.is_empty());
+            assert!(arena.take_reserved(&mut reserved) && reserved.is_empty());
+            many.into_iter().for_each(|m| arena.free(m));
+            writes.replay(&mut crate::writes::QueueSink(&queue));
+            queue.submit([]);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            assert!(pollster::block_on(scope.pop()).is_none());
+        }
     }
 
     /// The budget must cover the rounded allocation and the old buffers
