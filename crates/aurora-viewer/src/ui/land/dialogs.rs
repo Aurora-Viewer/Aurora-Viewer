@@ -856,6 +856,65 @@ pub(crate) fn pick_row(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, 
     r
 }
 
+/// The rating a found experience is listed under
+/// (the bounds of LLPanelExperiencePicker::getMaturityString, Second Life
+/// viewer, indra/newview/llpanelexperiencepicker.cpp).
+fn experience_rating(maturity: u8) -> u8 {
+    match maturity {
+        0..=13 => 13,
+        14..=21 => 21,
+        _ => 42,
+    }
+}
+
+/// A result of the experience pickers, here and in Region / Estate: its
+/// rating's badge where the Second Life viewer's first column has the icon
+/// (LLPanelExperiencePicker::filterContent), then its name.
+pub(crate) fn experience_row(ui: &mut egui::Ui, p: &Palette, e: &FoundExperience, selected: bool) -> egui::Response {
+    let name = if e.name.is_empty() {
+        aurora_i18n::tr!("ui-land-picker-experience-untitled")
+    } else {
+        &e.name
+    };
+    let r = pick_row(ui, p, "", name, selected);
+    let badge = egui::Rect::from_center_size(r.rect.left_center() + Vec2::new(14.0, 0.0), Vec2::splat(14.0));
+    super::super::widgets::maturity_badge_at(ui, p, experience_rating(e.maturity), badge, r.id.with("rating"));
+    r
+}
+
+/// A button of the experience pickers.
+pub(crate) enum ExperienceButton {
+    Profile,
+    Cancel,
+    Select,
+}
+
+/// The buttons that end the experience pickers, the same here and in
+/// Region / Estate; `chosen`: a result the list shows is selected
+/// (LLPanelExperiencePicker::onList). Returns the one clicked.
+pub(crate) fn experience_buttons(ui: &mut egui::Ui, p: &Palette, chosen: bool) -> Option<ExperienceButton> {
+    use super::super::widgets::{ActionKind, DialogButton, dialog_buttons};
+    let button = |label, kind, enabled| DialogButton {
+        icon: "",
+        label,
+        kind,
+        enabled,
+    };
+    // "OK" in the reference viewers; "Select" says what it does, like the
+    // resident picker's
+    let buttons = [
+        button(aurora_i18n::tr!("common-view-profile"), ActionKind::Flat, chosen),
+        button(aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
+        button(aurora_i18n::tr!("ui-avatar-picker-select"), ActionKind::Primary, chosen),
+    ];
+    ui.add_space(14.0);
+    dialog_buttons(ui, p, &buttons, 28.0).map(|i| match i {
+        0 => ExperienceButton::Profile,
+        1 => ExperienceButton::Cancel,
+        _ => ExperienceButton::Select,
+    })
+}
+
 /// LLPanelExperiencePicker: search by name, filter, choose.
 fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut ExperiencePicker, close: &mut bool) {
     let list: Vec<Uuid> = world.land.sel.as_ref().map_or(Vec::new(), |sel| {
@@ -898,6 +957,9 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
     });
     ui.add_space(4.0);
     let results = world.land.experience_search.clone();
+    // the buttons act on a result the list still shows: the rating or a new
+    // search can hide the selected one (filterContent selects again)
+    let mut chosen = false;
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("land_xp_picker")
         .max_height(220.0)
@@ -919,15 +981,11 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
                     dim(ui, p, aurora_i18n::tr!("common-no-results"));
                 }
                 for e in shown {
-                    let label = if e.name.is_empty() {
-                        aurora_i18n::tr!("ui-land-picker-experience-untitled").to_owned()
-                    } else {
-                        e.name.clone()
-                    };
-                    let r = pick_row(ui, p, "flask-filled", &label, f.selected == Some(e.id));
+                    let r = experience_row(ui, p, e, f.selected == Some(e.id));
                     if r.clicked() {
                         f.selected = Some(e.id);
                     }
+                    chosen |= f.selected == Some(e.id);
                     if r.double_clicked() {
                         world.land.add_experience(f.kind, e.id);
                         *close = true;
@@ -935,17 +993,16 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
                 }
             }
         });
-    if let Some(answer) = buttons(
-        ui,
-        p,
-        aurora_i18n::tr!("common-choose"),
-        aurora_i18n::tr!("common-cancel"),
-        f.selected.is_some(),
-    ) {
-        if answer && let Some(id) = f.selected {
+    match (experience_buttons(ui, p, chosen), f.selected) {
+        // LLPanelExperiencePicker::onBtnProfile: the picker stays open and
+        // nothing is added
+        (Some(ExperienceButton::Profile), Some(id)) => world.experiences.open_profile(id),
+        (Some(ExperienceButton::Select), Some(id)) => {
             world.land.add_experience(f.kind, id);
+            *close = true;
         }
-        *close = true;
+        (Some(ExperienceButton::Cancel), _) => *close = true,
+        _ => {}
     }
 }
 

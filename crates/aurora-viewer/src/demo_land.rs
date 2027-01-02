@@ -21,10 +21,12 @@
 use super::{DEMO_AGENT, DEMO_GROUP1, DEMO_LOUP, DEMO_NOVA, DEMO_TESS, TEX_GRADIENT};
 use crate::world::land::powers;
 use aurora_llsd::Llsd;
+use aurora_net::experience::{ExperienceDetails, ExperiencePermission, ExperiencePermissionChange};
 use aurora_net::land::{AL_ACCESS, AL_ALLOW_EXPERIENCE, AL_BAN, AccessEntry, FoundAvatar, LandCommand, LandEvent, ObjectOwner};
-use aurora_net::{NetEvent, ParcelInfo, ParcelMedia, parcel_flags as pf};
+use aurora_net::{NetCommand, NetEvent, ParcelInfo, ParcelMedia, parcel_flags as pf};
 use glam::Vec3;
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use uuid::Uuid;
@@ -34,7 +36,8 @@ pub(super) const PARCEL_UUID: Uuid = Uuid::from_u128(0x1214_B5B2_7C42_D6C4_8741_
 const XP_AURORA: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0001);
 const XP_SITTER: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0002);
 const XP_INTERACT: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0003);
-const XP_BEACH: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0004);
+/// The result `experience-picker` selects.
+pub const XP_BEACH: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0004);
 const XP_CLUB: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0005);
 const XP_GRID: Uuid = Uuid::from_u128(0xE7E0_0000_0000_0000_0000_0000_0000_0006);
 /// Placeholder parcel music (also `AURORA_DEMO_MUSIC=1`).
@@ -498,6 +501,52 @@ fn found_experiences() -> Vec<aurora_net::land::FoundExperience> {
     ]
 }
 
+/// The above and Region / Estate's: what a search looks through.
+fn all_experiences() -> impl Iterator<Item = aurora_net::land::FoundExperience> {
+    found_experiences().into_iter().chain(super::region::found_experiences())
+}
+
+/// The agent's answers to those experiences during the run.
+static XP_PERMISSIONS: Mutex<BTreeMap<Uuid, ExperiencePermission>> = Mutex::new(BTreeMap::new());
+
+/// The profile of an experience the pickers find ("View profile"): its
+/// details, then the agent's permission. `None` for any other experience.
+pub fn experience_reply(cmd: &NetCommand) -> Option<Vec<NetEvent>> {
+    match cmd {
+        NetCommand::ExperienceInfo(ids) => {
+            let details: Vec<_> = all_experiences()
+                .filter(|e| ids.contains(&e.id))
+                .map(|e| ExperienceDetails {
+                    id: e.id,
+                    name: e.name,
+                    properties: e.properties,
+                    maturity: e.maturity,
+                    owner: e.owner,
+                    slurl: "secondlife://Aurora%20D%C3%A9mo/64/200/24".into(),
+                    ..Default::default()
+                })
+                .collect();
+            (!details.is_empty()).then(|| vec![NetEvent::ExperienceInfo(details)])
+        }
+        NetCommand::ExperiencePermission { experience, change } if all_experiences().any(|e| e.id == *experience) => {
+            let mut stored = XP_PERMISSIONS.lock();
+            let permission = match change {
+                ExperiencePermissionChange::Query => stored.get(experience).copied().unwrap_or(ExperiencePermission::Unset),
+                ExperiencePermissionChange::Allow => ExperiencePermission::Allowed,
+                ExperiencePermissionChange::Block => ExperiencePermission::Blocked,
+                ExperiencePermissionChange::Forget => ExperiencePermission::Unset,
+            };
+            stored.insert(*experience, permission);
+            Some(vec![NetEvent::ExperiencePermission {
+                experience: *experience,
+                change: *change,
+                result: Ok(permission),
+            }])
+        }
+        _ => None,
+    }
+}
+
 /// A new owner and group for the parcel (deed, release, reclaim), off sale.
 fn change_owner(owner: Uuid, group: Uuid, group_owned: bool) -> Vec<NetEvent> {
     let mut g = PARCEL.lock();
@@ -722,9 +771,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
         }
         LandCommand::ExperienceSearch { query, .. } => {
             let q = query.to_lowercase();
-            let results = found_experiences()
-                .into_iter()
-                .chain(super::region::found_experiences())
+            let results = all_experiences()
                 .filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q))
                 .collect();
             vec![ev(LandEvent::ExperienceSearch {
@@ -928,6 +975,33 @@ mod tests {
     use super::*;
     use crate::world::land::{AgentRights, modifiable_by_agent};
     use aurora_net::GroupMembership;
+
+    /// "View profile" of the pickers opens a profile that loads, for every
+    /// experience a search finds, and for no other.
+    #[test]
+    fn the_found_experiences_have_a_profile() {
+        for e in all_experiences() {
+            let answer = experience_reply(&NetCommand::ExperienceInfo(vec![e.id])).unwrap_or_default();
+            let [NetEvent::ExperienceInfo(details)] = &answer[..] else {
+                panic!("no profile for {}", e.name)
+            };
+            assert_eq!((details[0].id, &details[0].name, details[0].owner), (e.id, &e.name, e.owner));
+        }
+        assert!(experience_reply(&NetCommand::ExperienceInfo(vec![Uuid::from_u128(5)])).is_none());
+        let ask = |change| {
+            let cmd = NetCommand::ExperiencePermission {
+                experience: XP_CLUB,
+                change,
+            };
+            match experience_reply(&cmd).unwrap_or_default().pop() {
+                Some(NetEvent::ExperiencePermission { result: Ok(p), .. }) => Some(p),
+                _ => None,
+            }
+        };
+        assert_eq!(ask(ExperiencePermissionChange::Query), Some(ExperiencePermission::Unset));
+        assert_eq!(ask(ExperiencePermissionChange::Block), Some(ExperiencePermission::Blocked));
+        assert_eq!(ask(ExperiencePermissionChange::Query), Some(ExperiencePermission::Blocked));
+    }
 
     #[test]
     fn roles_and_the_classic_window() {

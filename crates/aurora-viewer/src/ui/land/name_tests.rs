@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/llfloaterland.cpp, llinventory/llparcel.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelexperiencepicker.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel-name commits through the actual Aurora and classic windows, and
 //! what drawing a pane must never send.
 
@@ -902,4 +916,89 @@ fn a_friend_is_suggested_by_a_name_not_shown() {
     harness.land.allow_query = "vesp".into();
     harness.frame(vec![]);
     assert_eq!((harness.drawn("Quill Account"), harness.drawn("Vesper")), (1, 0));
+}
+
+/// LLPanelExperiencePicker::onList and onBtnProfile, in the Aurora and the
+/// Legacy window: "View profile" waits for a result, opens its profile,
+/// leaves the picker open and adds nothing.
+#[test]
+fn the_experience_picker_shows_a_result_s_profile() {
+    let view = aurora_i18n::tr!("common-view-profile");
+    let id = Uuid::from_u128(0x77);
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        experiences::open_picker(&mut harness.land, &mut harness.world, aurora_net::land::AL_ALLOW_EXPERIENCE);
+        let found = aurora_net::land::FoundExperience {
+            id,
+            name: "Lantern hunt".into(),
+            owner: Uuid::nil(),
+            maturity: 13,
+            properties: 0,
+        };
+        harness.world.land.experience_search = Some(("hunt".into(), Some(Some(vec![found]))));
+        for _ in 0..3 {
+            harness.frame(vec![]);
+        }
+
+        harness.click(view);
+        assert_eq!(harness.world.experiences.profile, None, "no result selected (classic: {classic})");
+
+        harness.click("Lantern hunt");
+        harness.click(view);
+        assert_eq!(harness.world.experiences.profile, Some(id), "classic: {classic}");
+        assert!(harness.land.dialog.is_some(), "the picker stays open");
+        let sel = harness.world.land.sel.as_ref().expect("selection");
+        assert!(sel.allowed_experiences.is_empty(), "nothing is added");
+        assert!(harness.lists_sent().is_empty(), "nothing is sent");
+
+        // a rating that hides the selected result leaves the buttons
+        // nothing to act on
+        harness.world.experiences.profile = None;
+        let rate = |harness: &mut Harness, maturity: u8, rating: u8| {
+            if let Some((_, Some(Some(found)))) = harness.world.land.experience_search.as_mut() {
+                found[0].maturity = maturity;
+            }
+            match harness.land.dialog.as_mut() {
+                Some(Dialog::ExperiencePicker(f)) => f.maturity = rating,
+                _ => panic!("the picker is open"),
+            }
+        };
+        rate(&mut harness, 42, 13);
+        harness.click(view);
+        harness.click(aurora_i18n::tr!("ui-avatar-picker-select"));
+        assert_eq!(harness.world.experiences.profile, None, "classic: {classic}");
+        assert!(harness.land.dialog.is_some(), "nothing is chosen (classic: {classic})");
+        rate(&mut harness, 42, 42);
+
+        harness.click(aurora_i18n::tr!("ui-avatar-picker-select"));
+        assert!(harness.land.dialog.is_none());
+        let sel = harness.world.land.sel.as_ref().expect("selection");
+        assert_eq!(sel.allowed_experiences, [id]);
+    }
+}
+
+/// LLPanelExperiencePicker::filterContent: each result carries its rating,
+/// in the Aurora and the Legacy window.
+#[test]
+fn the_experience_picker_shows_the_ratings() {
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        experiences::open_picker(&mut harness.land, &mut harness.world, aurora_net::land::AL_ALLOW_EXPERIENCE);
+        for _ in 0..3 {
+            harness.frame(vec![]);
+        }
+        let before = ["G", "M", "A"].map(|letter| harness.drawn(letter));
+        let found = [(1, 13), (2, 21), (3, 42), (4, 42)].map(|(id, maturity)| aurora_net::land::FoundExperience {
+            id: Uuid::from_u128(id),
+            name: format!("Experience {id}"),
+            owner: Uuid::nil(),
+            maturity,
+            properties: 0,
+        });
+        harness.world.land.experience_search = Some(("experience".into(), Some(Some(found.to_vec()))));
+        harness.frame(vec![]);
+        let after = ["G", "M", "A"].map(|letter| harness.drawn(letter));
+        let badges: Vec<usize> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        assert_eq!(badges, [1, 1, 2], "classic: {classic}");
+    }
 }

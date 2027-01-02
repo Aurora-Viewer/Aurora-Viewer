@@ -61,7 +61,7 @@ mod sound;
 
 use aurora::Page;
 pub(crate) use aurora::band_image;
-pub(crate) use dialogs::{pick_row, settings_flags};
+pub(crate) use dialogs::{ExperienceButton, experience_buttons, experience_row, pick_row, settings_flags};
 pub(crate) use environment::day_hours;
 pub(crate) use overview::day;
 
@@ -762,6 +762,7 @@ impl LandUi {
             } else {
                 let mut picker = dialogs::ExperiencePicker::new(aurora_net::land::AL_ALLOW_EXPERIENCE, 42);
                 picker.search_now = true;
+                picker.selected = Some(crate::demo::land::XP_BEACH);
                 Dialog::ExperiencePicker(picker)
             });
             return;

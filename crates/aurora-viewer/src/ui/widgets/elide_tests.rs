@@ -298,3 +298,38 @@ fn a_cut_right_to_left_name_shows_whole_on_hover() {
         texts.iter().map(|t| (&t.source, t.cut)).collect::<Vec<_>>()
     );
 }
+
+/// The buttons of a dialog are alike while they fit, and keep their own
+/// widths once a long translation would push them out of it.
+#[test]
+fn the_buttons_of_a_dialog_stay_in_it() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+    let p = theme.palette();
+    let inside = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 40.0));
+    let faces = |first: &str| {
+        let mut row = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+                let buttons = [first, "Cancel", "Select"].map(|label| super::DialogButton {
+                    icon: "",
+                    label,
+                    kind: super::ActionKind::Flat,
+                    enabled: true,
+                });
+                super::dialog_buttons(&mut ui, &p, &buttons, 28.0);
+                row = vec![ui.min_rect()];
+            });
+            output.textures_delta.clear();
+        }
+        row[0]
+    };
+    let short = faces("View profile");
+    assert!(inside.x_range().contains(short.left()) && short.right() <= inside.right());
+    let long = faces("A long name of the profile button");
+    assert!(long.left() >= inside.left(), "{long:?}");
+    assert!(long.right() <= inside.right(), "{long:?}");
+}

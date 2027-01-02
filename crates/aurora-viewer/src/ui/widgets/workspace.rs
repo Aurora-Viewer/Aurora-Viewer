@@ -730,6 +730,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "media_settings" => "device-tv-filled",
         "bulk_perms" => "lock-filled",
         "region_restarting" => "alert-triangle-filled",
+        "region_experience_picker" => "flask-filled",
         "asset_imports_v3" | "asset_imports_v4" | "asset_imports_v5" | "asset_imports_v6" | "import_launcher" => "file-upload-filled",
         "import_textures" => "photo-filled",
         "import_sounds" => "file-music-filled",
