@@ -4281,6 +4281,9 @@ impl App {
                             c.items.push(offer.clone());
                         }
                         crate::world::inventory::demo::keep_live_listing(&self.world.inventory, c);
+                        if crate::ui::command_search::demo::asked().is_some() {
+                            crate::ui::command_search::demo::keep(&self.world, c);
+                        }
                     }
                 }
                 if let Some(e) = self.world.apply(ev) {
@@ -23681,12 +23684,16 @@ impl App {
                     // the palette draws controls of Preferences: what
                     // `draw_options` does around its window for the settings
                     // another place holds too
-                    let (bar, action) = command_search::edit_as_preferences(&mut self.settings, &mut self.world.rlva, |settings| {
-                        let state = &mut self.options_ui;
-                        let preferences = ui::command_search::Preferences { settings, state };
-                        self.command_search
-                            .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences))
-                    });
+                    let held = command_search::PaletteEdit::begin(&mut self.settings);
+                    let preferences = ui::command_search::Preferences {
+                        settings: &mut self.settings,
+                        state: &mut self.options_ui,
+                    };
+                    let world = Some(&self.world);
+                    let (bar, action) = self
+                        .command_search
+                        .show_in(world, &ctx, &p, &mut self.panels, &status, sources, Some(preferences));
+                    held.end(&mut self.settings, &mut self.world.rlva);
                     if self.settings.time_of_day != time_of_day {
                         self.panels.time_of_day = self.settings.time_of_day;
                     }
@@ -28809,6 +28816,7 @@ impl ApplicationHandler for App {
                 self.panels.perf = false;
                 self.panels.inventory = false;
             }
+            self.demo_command_search_world();
             if let Ok(view) = std::env::var("AURORA_DEMO_APPEARANCE") {
                 crate::world::appearance::seed_demo(&mut self.world.inventory, self.world.agent_id);
                 // showcase: the gallery's showcase with folders, pictures and favorites

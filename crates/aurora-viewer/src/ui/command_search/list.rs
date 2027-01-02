@@ -3,10 +3,13 @@
 //! at the end of its row, drawn by its page (`options::palette_rows`).
 
 use super::calc;
-use super::entries::{self, Entry, Saved};
+use super::entries::{self, Entry, Run, Saved};
 use super::help::{self, Help};
+use super::items::{self, Acts, Wardrobe};
+use super::kinds::{self, Counts, Kind, Lead};
+use super::names::{self, Names};
 use super::order::Order;
-use super::rank::{Query, Text};
+use super::rank::{Fit, Query, Text};
 use super::timer::{self, Timers};
 use super::usage::{self, Usage};
 use super::{Action, Sources};
@@ -16,10 +19,12 @@ use crate::ui::bars::{BarAction, StatusInfo};
 use crate::ui::options::cx::{Press, SettingRow, Slot};
 use crate::ui::options::{self, OptionsUi, Page, PaletteRow};
 use crate::ui::{Panels, menu, widgets};
+use crate::world::World;
 use aurora_i18n::tr;
 use egui::{Id, Rect, Sense, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// The least height of a row, a name over where it lives.
 const ROW_H: f32 = 40.0;
@@ -61,6 +66,9 @@ const OFTEN: usize = 5;
 /// while the palette is open, in seconds.
 const REFRESH: f64 = 0.25;
 
+/// The heading of a kind.
+const HEAD_H: f32 = 26.0;
+
 /// The settings and the state of their window, for the rows that change
 /// them.
 pub(crate) struct Preferences<'a> {
@@ -74,8 +82,11 @@ pub(super) struct Frame<'a, 'b> {
     pub panels: &'a mut Panels,
     pub status: &'a StatusInfo<'b>,
     pub sources: Sources<'a>,
+    /// The inventory is read from it; without it the palette has no tabs.
+    pub world: Option<&'a World>,
     pub preferences: Option<Preferences<'a>>,
     pub saved: &'a mut Saved,
+    pub names: &'a mut Names,
     pub usage: &'a mut Usage,
     pub timers: &'a Timers,
     pub bar: &'a mut BarAction,
@@ -93,7 +104,24 @@ impl Frame<'_, '_> {
 enum Hit {
     Entry(usize),
     Setting(usize),
+    /// An item of the inventory.
+    Item(Uuid),
+    /// A tab, by the word that opens it.
+    Tab(Kind),
 }
+
+/// What is asked of a row.
+#[derive(Clone, Debug, PartialEq)]
+enum How {
+    /// Enter or a click; `fresh`: not Enter held down.
+    Enter { fresh: bool },
+    /// Where it is: a setting on its page, an item in Inventory.
+    Go,
+    /// An entry of its small menu.
+    Do(Action),
+}
+
+type Chosen = Option<(Option<RowKey>, How)>;
 
 /// What a row is: where it lives, its name and its key, and how many rows
 /// before it had the same ones.
@@ -164,6 +192,12 @@ struct Keys {
     fresh: bool,
     /// Ctrl+Enter: the setting on its page.
     go: bool,
+    /// Tab: the next tab, or the one before.
+    tab: Option<bool>,
+    /// Backspace in the empty field of a tab.
+    back: bool,
+    /// Another key.
+    other: bool,
 }
 
 /// A word of the help just went into the field.
@@ -174,14 +208,32 @@ struct Tried {
     high: Option<f32>,
 }
 
+/// What the saved place the help proposes depends on. Not the time: uses fade
+/// all alike, which changes none of their order.
+#[derive(PartialEq)]
+struct Told {
+    /// `List::revision`
+    entries: u64,
+    index: Option<*const [PaletteRow]>,
+    /// `None`: what is used is not told of.
+    usage: Option<u64>,
+    /// The items used, the most used first.
+    items: Vec<(Uuid, String)>,
+}
+
 #[derive(Default)]
 pub(super) struct List {
     query: String,
     /// The help, shown in place of the rows and the menus.
     help: Option<Help>,
-    /// The saved place it proposes, and the `refreshed` it was looked for at.
+    /// The saved place it proposes, what it was looked for in, and the
+    /// `refreshed` that was last compared at.
     place_to_try: Option<String>,
+    told: Option<Told>,
     place_read: Option<f64>,
+    /// The names ranked for it so far.
+    #[cfg(test)]
+    names_ranked: std::cell::Cell<usize>,
     tried: Option<Tried>,
     field: Option<Id>,
     commands: Vec<Entry>,
@@ -191,6 +243,25 @@ pub(super) struct List {
     /// after them: the result of what reads as math, a timer.
     answers: Vec<Entry>,
     refreshed: f64,
+    /// One of the lists changed since the rows were made of them.
+    moved: bool,
+    /// Another number after each change of the entries.
+    revision: u64,
+    /// The tab open; `None`: all kinds.
+    tab: Option<Kind>,
+    /// How many of each kind fit, and the rows of settings among them.
+    counts: Counts,
+    fitting: Vec<Hit>,
+    /// The headings of the kinds, each before a row.
+    heads: Vec<(usize, Kind)>,
+    /// The inventory is still searched for what is typed: the rows are those
+    /// of before, and Enter waits.
+    waiting: bool,
+    enter_waits: Option<How>,
+    /// Which search of the inventory the rows are made of.
+    searched: Option<names::Asked>,
+    /// The inventory is hidden (RLVa `@showinv`).
+    hidden: bool,
     index: Option<Arc<[PaletteRow]>>,
     hits: Vec<Hit>,
     /// What each of them is, so that a list that changes under the same
@@ -217,9 +288,11 @@ pub(super) struct List {
     known: HashMap<Id, Known>,
     /// Enter on a row whose control is not drawn yet.
     pressed: Option<RowKey>,
-    /// The row that asks whether to go ahead (`SettingRow::asks`, `Entry::asks`),
-    /// and since when: the lit one, until something else is done.
+    /// The row that asks for a second Enter (`SettingRow::asks`, `Entry::asks`,
+    /// `Acts::again`), and since when: the lit one, until something else is done.
     asked: Option<(RowKey, f64)>,
+    /// What goes when the question of an item is answered (`Acts::goes`).
+    asked_of: Option<Uuid>,
     /// A button that opens something was pressed on this frame.
     leaves: bool,
     /// The part of a control to click on the next frame; after the click,
@@ -291,9 +364,31 @@ impl List {
         let index = self.index.as_deref().unwrap_or_default();
         let settings = self.hits.iter().filter_map(|hit| match hit {
             Hit::Setting(i) => index.get(*i),
-            Hit::Entry(_) => None,
+            _ => None,
         });
         settings.map(|setting| setting.row.key.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_waiting(&self) -> bool {
+        // (nothing is listed under the empty field, nor behind the help)
+        let listing = self.tab.is_some() || !Query::new(&self.query).is_empty();
+        self.help.is_none() && (self.waiting || listing && !self.ranked)
+    }
+
+    #[cfg(test)]
+    pub(super) fn tab(&self) -> Option<Kind> {
+        self.tab
+    }
+
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    #[cfg(test)]
+    pub(super) fn heads(&self) -> &[(usize, Kind)] {
+        &self.heads
     }
 
     #[cfg(test)]
@@ -306,7 +401,7 @@ impl List {
     pub(super) fn listed(&self) -> Vec<(Vec<String>, String)> {
         let entries = self.hits.iter().filter_map(|hit| match hit {
             Hit::Entry(i) => self.entry(*i),
-            Hit::Setting(_) => None,
+            _ => None,
         });
         entries
             .map(|e| (e.place.split(" › ").map(str::to_owned).collect(), e.name.clone()))
@@ -316,11 +411,11 @@ impl List {
     /// The names of the rows, in their order.
     #[cfg(test)]
     pub(super) fn names(&self) -> Vec<String> {
-        let name = |hit: &Hit| match hit {
-            Hit::Entry(i) => self.entry(*i).map(|e| e.name.clone()).unwrap_or_default(),
-            Hit::Setting(i) => self.index.as_ref().map(|index| index[*i].row.label.clone()).unwrap_or_default(),
-        };
-        self.hits.iter().map(name).collect()
+        self.hits
+            .iter()
+            .zip(&self.rows)
+            .map(|(hit, row)| self.name(hit, row).to_owned())
+            .collect()
     }
 
     /// The keys of the rows with how well each fits, in their order, without
@@ -337,6 +432,7 @@ impl List {
                 .index
                 .as_ref()
                 .map(|index| (index[*i].row.key.clone(), query.fit(&index[*i].text))),
+            Hit::Item(_) | Hit::Tab(_) => None,
         };
         let rows = self.hits.iter().filter_map(row);
         rows.filter_map(|(key, fit)| Some((key, fit?.tier))).collect()
@@ -374,8 +470,24 @@ impl List {
                 .filter(|e| !e.hides() && !e.leaves())
                 .map(|e| (entries::called(&e.name).to_owned(), false)),
             Hit::Setting(i) => self.index.as_ref().map(|index| (index[*i].row.label.clone(), index[*i].row.series)),
+            Hit::Item(_) | Hit::Tab(_) => None,
         };
         self.hits.iter().filter_map(row).collect()
+    }
+
+    /// The settings listed that only their help or their choices found.
+    #[cfg(test)]
+    pub(super) fn described(&self) -> Vec<String> {
+        let query = Query::new(&self.query);
+        let index = self.index.as_deref().unwrap_or_default();
+        let rows = self.hits.iter().filter_map(|hit| match hit {
+            Hit::Setting(i) => index.get(*i),
+            _ => None,
+        });
+        let more = |fit: Fit| fit.tier == super::rank::Tier::More;
+        rows.filter(|r| query.fit(&r.text).is_some_and(more))
+            .map(|r| r.row.label.clone())
+            .collect()
     }
 
     /// The rows whose control was drawn since the opening.
@@ -396,9 +508,61 @@ impl List {
         self.saved.get(i).or_else(|| self.answers.get(i.checked_sub(self.saved.len())?))
     }
 
+    /// What answers the query, over all kinds only: a tab lists its own.
+    fn own_answers(&self, timers: &Timers) -> Vec<Entry> {
+        if self.tab.is_some() {
+            return Vec::new();
+        }
+        answers(&self.query, timers)
+    }
+
     /// Whether the entry `i` is one of the answers.
     fn is_answer(&self, i: usize) -> bool {
         i >= self.commands.len() + self.saved.len()
+    }
+
+    /// The tabs a restriction leaves.
+    fn offered(world: &World) -> Vec<Kind> {
+        let hidden = world.rlva.has("showinv");
+        let kinds = Kind::ALL.into_iter();
+        kinds.filter(|kind| !hidden || *kind != Kind::Inventory).collect()
+    }
+
+    /// The tabs shown besides All: those that found something and the open
+    /// one; every one while nothing is searched.
+    fn shown_tabs(&self, world: &World, searches: bool) -> Vec<Kind> {
+        let shown = |kind: &Kind| !searches || self.counts[kind.index()] > 0 || self.tab == Some(*kind);
+        Self::offered(world).into_iter().filter(shown).collect()
+    }
+
+    /// The tabs to list while the word of one is typed.
+    fn led(&self, world: Option<&World>) -> Option<Vec<Kind>> {
+        match kinds::lead(&self.query, &Self::offered(world?))? {
+            Lead::Lists(kinds) => Some(kinds),
+            Lead::Opens(..) => None,
+        }
+    }
+
+    /// Opens `tab`, `None` being All; the word of one is not searched there.
+    fn open_tab(&mut self, ctx: &egui::Context, tab: Option<Kind>) {
+        if kinds::lead(&self.query, &[]).is_some() {
+            self.query.clear();
+        }
+        self.tab = tab;
+        self.start_over();
+        // (no wait with the rows of the last tab)
+        self.moved = true;
+        ctx.request_repaint();
+    }
+
+    /// Another query or another tab: nothing of the last list is lit.
+    fn start_over(&mut self) {
+        self.ranked = false;
+        self.selected = None;
+        self.pressed = None;
+        self.asked = None;
+        self.enter_waits = None;
+        self.scroll = true;
     }
 
     /// A list or a colour picker of one of the rows is open.
@@ -458,6 +622,7 @@ impl List {
     pub(super) fn window_left(&mut self, ctx: &egui::Context) {
         self.asked = None;
         self.pressed = None;
+        self.enter_waits = None;
         if self.inside {
             self.close_controls(ctx);
         }
@@ -504,8 +669,26 @@ impl List {
         if let Some(part) = clicked {
             click(ui.ctx(), part);
         }
-        let mut keys = self.keys(ui);
-        self.field(ui, f.p, menus);
+        let world = f.world;
+        // (a small menu takes the keys while it is open, and the help knows no
+        // tabs)
+        let tabs = world.is_some() && self.help.is_none();
+        let mut keys = if child { Keys::default() } else { self.keys(ui, tabs) };
+        if let Some(world) = world {
+            if self.tab.is_some_and(|tab| keys.back || !Self::offered(world).contains(&tab)) {
+                self.open_tab(ui.ctx(), None);
+            }
+            if let Some(back) = keys.tab {
+                let searches = !Query::new(&self.query).is_empty() && self.led(Some(world)).is_none();
+                let shown = self.shown_tabs(world, searches);
+                self.open_tab(ui.ctx(), kinds::next(self.tab, &shown, back));
+            }
+        }
+        if keys.other {
+            self.asked = None;
+            self.enter_waits = None;
+        }
+        self.field(ui, f.p, world, menus);
         // what is only read is drawn out of sight, in a place of its own
         // that is there on every frame: the ids after it stay the same
         let mut aside = ui.new_child(egui::UiBuilder::new().id_salt("command_search_aside").invisible());
@@ -518,37 +701,58 @@ impl List {
         let tried = self.just_tried(ui, &mut keys);
         let top = ui.cursor().top();
         let typed = !Query::new(&self.query).is_empty();
-        if !typed && !*menus {
+        let listing = typed || self.tab.is_some();
+        let led = self.led(world);
+        if let Some(world) = world.filter(|world| !world.rlva.has("showinv")) {
+            f.names.follow(ui.ctx(), &world.inventory, ui.input(|i| i.time));
+        }
+        self.look(ui.ctx(), f, listing && led.is_none());
+        if !listing && !*menus {
             self.leave_empty();
             self.keep_focus(ui, child);
             return;
         }
         self.count_down(ui, f.timers);
-        if !self.ranked {
-            self.rank(&mut aside, f, typed);
-            self.rows = self.row_keys();
+        // (the inventory is waited for, so that the list does not move under
+        // the keyboard)
+        if !self.ranked && (!self.waiting || self.moved) {
+            self.rank(&mut aside, f, listing, led.as_deref());
+            self.rows = self.row_keys(world);
         }
         if timer::lists(&self.query) && !self.answers.is_empty() {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(REFRESH));
         }
-        let into_menus = self.choose(keys, typed);
+        let into_menus = self.choose(keys, typed, listing);
         // (Enter held down does not answer the question it brought)
         let held = !keys.fresh && self.selected.as_ref().is_some_and(|row| self.question(row, keys.go).is_some());
-        let mut act = (keys.enter && !held).then(|| (self.selected.clone(), keys.go));
+        let enter = (keys.enter && !held).then_some(if keys.go { How::Go } else { How::Enter { fresh: keys.fresh } });
+        let mut act = match (enter.or_else(|| self.enter_waits.take()), self.waiting) {
+            (Some(how), true) => {
+                self.enter_waits = Some(how);
+                None
+            }
+            (how, _) => how.map(|how| (self.selected.clone(), how)),
+        };
+        if let Some(world) = world.filter(|_| listing) {
+            self.tabs(ui, f.p, world, typed && led.is_none());
+        }
         ui.add_space(4.0);
         self.row_h = row_height(ui);
-        let room = room.min(MOST_ROWS * self.row_h);
+        // (the tabs take theirs from it)
+        let room = (room - (ui.cursor().top() - top)).max(3.0 * self.row_h).min(MOST_ROWS * self.row_h);
         crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(room)
             .min_scrolled_height(room)
             .show(ui, |ui| {
-                if !typed && !self.hits.is_empty() {
+                if !listing && !self.hits.is_empty() {
                     menu::heading(ui, f.p, tr!("command-search-often-used"));
                 }
                 if let Some(chosen) = self.rows(ui, f, clicked, child, started) {
+                    // (a click takes the place of an Enter that waits)
+                    self.enter_waits = None;
                     act = Some(chosen);
                 }
-                if !typed {
+                if !listing {
                     if !self.hits.is_empty() {
                         menu::separator(ui, f.p);
                     }
@@ -557,9 +761,8 @@ impl List {
                     if into_menus && let Some(first) = parts_after(ui, before).first() {
                         ui.memory_mut(|m| m.request_focus(first.0));
                     }
-                } else if self.hits.is_empty() {
-                    let text = tr!("ui-bars-menu-no-match", query = self.query.trim().to_string());
-                    menu::info(ui, f.p, "search-filled", &text);
+                } else if self.hits.is_empty() && !self.waiting {
+                    menu::info(ui, f.p, "search-filled", &self.nothing());
                 }
             });
         if let Some(high) = tried {
@@ -571,8 +774,8 @@ impl List {
         if self.asked.as_ref().is_some_and(|(row, _)| self.selected.as_ref() != Some(row)) {
             self.asked = None;
         }
-        if let Some((Some(row), go)) = act {
-            self.act(ui, f, &row, go);
+        if let Some((Some(row), how)) = act {
+            self.act(ui, f, &row, how);
         }
         self.keep_focus(ui, child);
     }
@@ -582,11 +785,16 @@ impl List {
     fn show_help(&mut self, ui: &mut egui::Ui, f: &Frame<'_, '_>, keys: Keys, room: f32) {
         if self.place_read != Some(self.refreshed) {
             self.place_read = Some(self.refreshed);
-            self.place_to_try = self.find_place_to_try(f);
+            let told = Some(self.told(f));
+            if self.told != told {
+                self.place_to_try = self.find_place_to_try(f);
+                self.told = told;
+            }
         }
         let now = help::Now {
             place: self.place_to_try.as_deref(),
             timers: !answers("t", f.timers).is_empty(),
+            tabs: f.world.is_some_and(|world| Self::offered(world).contains(&Kind::Inventory)),
         };
         let Some(help) = self.help.as_mut() else { return };
         let top = ui.cursor().top();
@@ -606,7 +814,9 @@ impl List {
         });
         self.query = word;
         self.help = None;
-        self.restart();
+        // (what it brings may be of any kind, or an answer)
+        self.moved |= self.tab.take().is_some();
+        self.start_over();
         if let Some(field) = self.field {
             ui.memory_mut(|m| m.request_focus(field));
         }
@@ -614,8 +824,34 @@ impl List {
         ui.ctx().request_repaint();
     }
 
+    fn told(&self, f: &Frame<'_, '_>) -> Told {
+        let used = if f.remembers() {
+            f.usage.most_used(usage::now())
+        } else {
+            Vec::new()
+        };
+        let item = |key: &str| {
+            kept_item(f.world?, key)?;
+            let id = names::of_key(key)?;
+            Some((id, f.world?.inventory.items.get(&id)?.name.clone()))
+        };
+        Told {
+            entries: self.revision,
+            index: self.index.as_ref().map(Arc::as_ptr),
+            usage: f.remembers().then(|| f.usage.changes()),
+            items: used.into_iter().filter_map(item).collect(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_names_ranked(&self) -> usize {
+        self.names_ranked.take()
+    }
+
     /// The name of a saved place that brings its own row first: a command of
-    /// the same name, or a setting used often, comes before it (`rank`).
+    /// the same name, or a setting or an item used often, comes before it
+    /// (`found`), and the word of a tab in front opens that. Places may share
+    /// a name: each is ranked once.
     fn find_place_to_try(&self, f: &Frame<'_, '_>) -> Option<String> {
         let index = self.index.as_deref().unwrap_or_default();
         let scores = if f.remembers() {
@@ -625,6 +861,8 @@ impl List {
         };
         let used = |key: &str| scores.get(key).copied().unwrap_or_default();
         let first = |name: &str| {
+            #[cfg(test)]
+            self.names_ranked.set(self.names_ranked.get() + 1);
             let query = Query::new(name);
             let one_word = query.is_one_word();
             let entries = self.entries().enumerate();
@@ -633,11 +871,24 @@ impl List {
                 let order = Order::setting(&r.row, r.text.len(), query.fit(&r.text)?, used(&r.row.key), one_word);
                 Some((order, Hit::Setting(i)))
             });
-            entries.chain(rows).min_by(|a, b| a.0.cmp(&b.0)).map(|(_, hit)| hit)
+            // (one never used comes after a place of its name)
+            let items = scores.iter().filter_map(|(key, used)| {
+                let hit = kept_item(f.world?, key)?;
+                let text = Text::new(&f.world?.inventory.items.get(&names::of_key(key)?)?.name, "", "");
+                Some((Order::item(text.len(), query.fit(&text)?, *used, one_word), hit))
+            });
+            entries.chain(rows).chain(items).min_by(|a, b| a.0.cmp(&b.0)).map(|(_, hit)| hit)
         };
-        let named = |name: &str| !Query::new(name).is_empty() && !help::asked_by(name) && answers(name, &Timers::default()).is_empty();
+        let named = |name: &str| {
+            let leads = help::asked_by(name) || kinds::lead(name, &[]).is_some();
+            !Query::new(name).is_empty() && !leads && answers(name, &Timers::default()).is_empty()
+        };
         let mut places = self.entries().enumerate().filter(|(_, e)| e.enabled && e.key.starts_with("place:"));
-        let place = places.find(|(i, e)| named(&e.name) && first(&e.name) == Some(Hit::Entry(*i)));
+        let mut ranked: HashMap<&str, Option<Hit>> = HashMap::new();
+        let place = places.find(|(i, e)| {
+            let mut first = || *ranked.entry(&e.name).or_insert_with(|| first(&e.name));
+            named(&e.name) && first() == Some(Hit::Entry(*i))
+        });
         place.map(|(_, e)| e.name.clone())
     }
 
@@ -655,7 +906,7 @@ impl List {
         self.help = None;
         if help::asked_by(&self.query) {
             self.query.clear();
-            self.restart();
+            self.start_over();
         }
     }
 
@@ -691,7 +942,7 @@ impl List {
         if self.refreshed != ui.input(|i| i.time) || !timer::lists(&self.query) {
             return;
         }
-        let now = answers(&self.query, timers);
+        let now = self.own_answers(timers);
         if now.iter().map(|e| &e.key).eq(self.answers.iter().map(|e| &e.key)) {
             self.answers = now;
         } else {
@@ -705,10 +956,8 @@ impl List {
         self.hits.clear();
         self.rows.clear();
         self.parts.clear();
-        self.selected = None;
-        self.pressed = None;
-        self.asked = None;
-        self.ranked = false;
+        self.heads.clear();
+        self.start_over();
     }
 
     /// What the row asks before its button is pressed or its command runs;
@@ -718,7 +967,16 @@ impl List {
             Hit::Setting(i) if !go => self.index.as_ref()?.get(i)?.row.asks.as_deref(),
             Hit::Setting(_) => None,
             Hit::Entry(i) => self.entry(i)?.asks(),
+            Hit::Item(_) | Hit::Tab(_) => None,
         }
+    }
+
+    /// Shows its question; one that stands there already stays as it is.
+    fn ask(&mut self, ui: &egui::Ui, row: &RowKey) {
+        if self.asked.as_ref().is_none_or(|(asked, _)| asked != row) {
+            self.asked = Some((row.clone(), ui.input(|i| i.time)));
+        }
+        ui.ctx().request_repaint();
     }
 
     /// Its question was asked long enough ago for a press to answer it.
@@ -730,13 +988,26 @@ impl List {
 
     /// The keys of the list, taken before the field sees them and only
     /// while it has the keyboard: a one-line field has no use for them.
-    fn keys(&self, ui: &egui::Ui) -> Keys {
+    fn keys(&self, ui: &egui::Ui, tabs: bool) -> Keys {
         use egui::{Key, Modifiers};
         if !self.field.is_some_and(|field| ui.memory(|m| m.has_focus(field))) {
             return Keys::default();
         }
+        let empty = tabs && self.query.is_empty();
+        let tabs = tabs && (self.tab.is_some() || !Query::new(&self.query).is_empty());
         ui.input_mut(|i| {
             let fresh = pressed_anew(i);
+            let other = i
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Key { key, pressed: true, .. } if *key != Key::Enter));
+            // (with Shift first: a key alone also answers with it)
+            let tab = if tabs && i.consume_key(Modifiers::SHIFT, Key::Tab) {
+                Some(true)
+            } else {
+                (tabs && i.consume_key(Modifiers::NONE, Key::Tab)).then_some(false)
+            };
+            let back = empty && self.tab.is_some() && i.consume_key(Modifiers::NONE, Key::Backspace);
             let mut step = 0;
             for (key, by) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, 8), (Key::PageUp, -8)] {
                 step += by * i.count_and_consume_key(Modifiers::NONE, key) as isize;
@@ -747,11 +1018,14 @@ impl List {
                 enter: go || i.consume_key(Modifiers::NONE, Key::Enter),
                 fresh,
                 go,
+                tab,
+                back,
+                other,
             }
         })
     }
 
-    fn field(&mut self, ui: &mut egui::Ui, p: &Palette, menus: &mut bool) {
+    fn field(&mut self, ui: &mut egui::Ui, p: &Palette, world: Option<&World>, menus: &mut bool) {
         let before = self.query.clone();
         let (menus_before, mut help) = (*menus, self.help.is_some());
         let width = ui.available_width();
@@ -767,7 +1041,15 @@ impl List {
         }
         self.field = Some(field.id);
         if self.query != before {
-            self.restart();
+            // `:inv hat`: the word opens its tab, and is no part of what is
+            // searched there
+            if let Some(world) = world
+                && let Some(Lead::Opens(kind, rest)) = kinds::lead(&self.query, &Self::offered(world))
+            {
+                self.query = rest;
+                self.tab = Some(kind);
+            }
+            self.start_over();
             self.tried = None;
             self.help = help::asked_by(&self.query).then(Help::default);
         } else if help != self.help.is_some() {
@@ -776,6 +1058,7 @@ impl List {
                 self.parts.clear();
                 self.pressed = None;
                 self.asked = None;
+                self.enter_waits = None;
                 self.help = Some(Help::default());
             } else {
                 self.leave_help();
@@ -783,15 +1066,100 @@ impl List {
         } else if *menus != menus_before && self.help.is_some() {
             self.leave_help();
         }
+        if world.is_some() && (self.help.is_some() || self.tab.is_some() || !self.query.trim().is_empty()) {
+            // the Tab key goes to the next tab, not to a control of the rows,
+            // and nowhere from the help: the field keeps the keyboard
+            let filter = egui::EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: false,
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(field.id, filter));
+        }
     }
 
-    /// Another query: the list starts anew.
-    fn restart(&mut self) {
+    /// Has the inventory searched for what is typed, on its thread.
+    fn look(&mut self, ctx: &egui::Context, f: &mut Frame<'_, '_>, searches: bool) {
+        self.waiting = false;
+        let mut searched = None;
+        let hidden = f.world.is_some_and(|world| world.rlva.has("showinv"));
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.ranked = false;
+            self.moved = true;
+        }
+        if searches && f.world.is_some() && !hidden {
+            let query = Query::new(&self.query);
+            let usage = f.remembers().then_some(&*f.usage);
+            let used = || -> HashMap<Uuid, f64> {
+                let scores = usage.map(|usage| usage.scores(usage::now())).unwrap_or_default();
+                let items = scores.into_iter().filter_map(|(key, score)| Some((names::of_key(&key)?, score)));
+                items.collect()
+            };
+            let found = f.names.ask(ctx, &query, usage.map(|usage| usage.changes()), &used, MOST);
+            // (the first reading may take a while: the commands do not wait
+            // for it, the tab with nothing else does)
+            self.waiting = !found && !(f.names.is_unread() && self.tab != Some(Kind::Inventory));
+            searched = f.names.version().filter(|asked| asked.query == query.whole()).cloned();
+        }
+        if searched != self.searched {
+            self.searched = searched;
+            self.ranked = false;
+        }
+    }
+
+    /// What is said when the open tab, or all of them, found nothing.
+    fn nothing(&self) -> String {
+        let elsewhere: usize = self.counts.iter().sum();
+        match self.tab {
+            Some(tab) if elsewhere > 0 => {
+                tr!("command-search-nothing-in-tab", tab = tab.name(), count = elsewhere)
+            }
+            _ => tr!("ui-bars-menu-no-match", query = self.query.trim().to_string()),
+        }
+    }
+
+    /// A setting Preferences' own search would not show now, as far as its
+    /// tab is known.
+    fn is_absent(&self, index: &[PaletteRow], hit: Hit) -> bool {
+        let Hit::Setting(i) = hit else { return false };
+        index.get(i).is_none_or(|r| {
+            let rows = self.met.get(&(r.row.page, r.row.tab));
+            rows.is_some_and(|rows| !rows.contains(&r.row.id))
+        })
+    }
+
+    /// One line of tabs, each with how many it found.
+    fn tabs(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, searches: bool) {
+        // (its tab of Preferences may be known since the list was made)
+        let index = self.index.as_deref().unwrap_or_default();
+        self.counts[Kind::Settings.index()] = self.fitting.iter().filter(|hit| !self.is_absent(index, **hit)).count();
+        let shown = self.shown_tabs(world, searches);
+        let mut chosen = None;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for tab in std::iter::once(None).chain(shown.into_iter().map(Some)) {
+                let name = tab.map_or(tr!("common-all"), Kind::name);
+                let label = match tab {
+                    Some(kind) if searches => format!("{name} {}", self.counts[kind.index()]),
+                    _ => name.to_owned(),
+                };
+                if widgets::filter_pill(ui, p, "", &label, self.tab == tab).clicked() {
+                    chosen = Some(tab);
+                }
+            }
+        });
+        if let Some(tab) = chosen {
+            self.open_tab(ui.ctx(), tab);
+        }
+    }
+
+    fn entries_changed(&mut self) {
         self.ranked = false;
-        self.selected = None;
-        self.pressed = None;
-        self.asked = None;
-        self.scroll = true;
+        self.moved = true;
+        self.revision += 1;
     }
 
     /// The entries as they are now, at the opening, a few times a second and
@@ -804,13 +1172,15 @@ impl List {
             let commands = entries::commands(ui, f.p, f.panels, f.status);
             if commands != self.commands {
                 self.commands = commands;
-                self.ranked = false;
+                self.entries_changed();
             }
-            self.ranked &= !f.saved.refresh(ui.ctx(), f.status, &f.sources);
+            if f.saved.refresh(ui.ctx(), f.status, &f.sources) {
+                self.entries_changed();
+            }
             self.saved = f.saved.entries.clone();
         } else if f.saved.stirs(&f.sources) && f.saved.refresh(ui.ctx(), f.status, &f.sources) {
             self.saved = f.saved.entries.clone();
-            self.ranked = false;
+            self.entries_changed();
         }
         let Some(pr) = f.preferences.as_mut() else { return };
         let index = options::palette_index();
@@ -840,23 +1210,34 @@ impl List {
         }
     }
 
-    /// The entries that fit, the best first; before anything is typed, those
-    /// used most. Right after the opening the list may stop short, at a tab
-    /// of Preferences not run through yet: its end comes on the next frames.
-    fn rank(&mut self, ui: &mut egui::Ui, f: &mut Frame<'_, '_>, typed: bool) {
-        self.ranked = true;
+    /// The rows: before anything is typed, the entries used most. Then what
+    /// fits, by its kind: with all kinds shown, the best one on top and a few
+    /// of each under its heading. `led`: the tabs whose words are asked for.
+    /// Right after the opening the list may stop short, at a tab of
+    /// Preferences not run through yet: its end comes on the next frames.
+    fn rank(&mut self, ui: &mut egui::Ui, f: &mut Frame<'_, '_>, listing: bool, led: Option<&[Kind]>) {
+        self.ranked = !self.waiting;
+        self.moved = false;
         self.ran = false;
-        let mut to_run = TABS_A_FRAME;
         self.hits.clear();
+        self.heads.clear();
+        self.fitting.clear();
+        self.answers.clear();
+        self.counts = Counts::default();
+        if let Some(kinds) = led {
+            self.hits = kinds.iter().copied().map(Hit::Tab).collect();
+            return;
+        }
         let index = self.index.clone().unwrap_or_else(|| Arc::from([]));
         let now = usage::now();
         let remembers = f.remembers();
-        if !typed {
+        if !listing {
             if remembers {
                 let keys: Vec<String> = f.usage.most_used(now).into_iter().map(str::to_owned).collect();
                 for key in keys {
                     let entry = self.entries().position(|e| e.key == key).map(Hit::Entry);
                     let hit = entry.or_else(|| index.iter().position(|r| r.row.key == key).map(Hit::Setting));
+                    let hit = hit.or_else(|| kept_item(f.world?, &key));
                     if let Some(hit) = hit
                         && self.is_there(ui, f, &index, hit)
                     {
@@ -869,52 +1250,150 @@ impl List {
             }
             return;
         }
-        self.answers = answers(&self.query, f.timers);
+        self.answers = self.own_answers(f.timers);
         let first = self.commands.len() + self.saved.len();
         self.hits.extend((first..first + self.answers.len()).map(Hit::Entry));
+        let mut found = self.found(f, &index);
+        self.fitting = found[Kind::Settings.index()].iter().map(|(_, hit)| *hit).collect();
+        let mut to_run = TABS_A_FRAME;
+        // (a word of a help may be any word: such settings wait in their tab
+        // while something is called what is typed)
+        if self.tab.is_none() && f.world.is_some() && found.iter().flatten().any(|(order, _)| order.is_named()) {
+            let list = &mut found[Kind::Settings.index()];
+            list.retain(|(order, hit)| !matches!(hit, Hit::Setting(_)) || !order.is_described());
+        }
+        let some: Vec<Kind> = Kind::ALL.into_iter().filter(|kind| !found[kind.index()].is_empty()).collect();
+        if let Some(kind) = self.tab.or(if let [only] = some[..] { Some(only) } else { None }) {
+            let rows = self.those_there(ui, f, &index, &found[kind.index()], MOST, &mut to_run);
+            self.hits.extend(rows.into_iter().map(|(_, hit)| hit));
+            return;
+        }
+        // (one more than shown: the best one may be among them)
+        let mut lists = Vec::new();
+        for kind in some {
+            let rows = self.those_there(ui, f, &index, &found[kind.index()], kind.few() + 1, &mut to_run);
+            lists.push((kind, rows));
+        }
+        let firsts = lists.iter().filter_map(|(_, rows)| rows.first());
+        let best = firsts.min_by(|a, b| a.0.cmp(&b.0)).map(|(_, hit)| *hit);
+        self.hits.extend(best);
+        for (kind, rows) in lists {
+            let rows = rows.into_iter().map(|(_, hit)| hit).filter(|hit| Some(*hit) != best);
+            let before = self.hits.len();
+            self.hits.extend(rows.take(kind.few()));
+            if self.hits.len() > before {
+                self.heads.push((before, kind));
+            }
+        }
+    }
+
+    /// What fits of each kind, the best first, and how many in all
+    /// (`counts`); everything in its own order while nothing is typed.
+    /// Without a world all of it is of one kind.
+    fn found(&mut self, f: &Frame<'_, '_>, index: &[PaletteRow]) -> [Vec<(Order, Hit)>; Kind::ALL.len()] {
         let query = Query::new(&self.query);
-        let scores = if remembers { f.usage.scores(now) } else { HashMap::new() };
+        let (nothing_typed, one_word) = (query.is_empty(), query.is_one_word());
+        let scores = if f.remembers() {
+            f.usage.scores(usage::now())
+        } else {
+            HashMap::new()
+        };
+        let used = |key: &str| scores.get(key).copied().unwrap_or_default();
+        let hidden = f.world.is_some_and(|world| world.rlva.has("showinv"));
+        let kind_of = |e: &Entry| match e.kind() {
+            _ if f.world.is_none() => Kind::Settings,
+            // an environment is of the inventory, unless that is hidden
+            Kind::Inventory if hidden => Kind::Settings,
+            kind => kind,
+        };
+        // (the same place on the map is in the small menu of its row)
+        let in_a_menu = |e: &Entry| f.world.is_some() && matches!(e.run, Run::Act(Action::ShowOnMap(_)));
+        let mut found: [Vec<(Order, Hit)>; Kind::ALL.len()] = Default::default();
         for letters in [false, true] {
-            if letters && self.hits.len() >= FEW {
+            let there = found.iter().flatten().filter(|(_, hit)| !self.is_absent(index, *hit));
+            if letters && (nothing_typed || there.count() >= FEW) {
                 break;
             }
-            let fit = |text| {
-                if letters { query.letters_fit(text) } else { query.fit(text) }
+            let fit = |text: &Text| match letters {
+                _ if nothing_typed => Some(Fit::NONE),
+                true => query.letters_fit(text),
+                false => query.fit(text),
             };
-            let used = |key: &str| scores.get(key).copied().unwrap_or_default();
-            let entries = self.entries().enumerate();
-            let rows = index.iter().enumerate();
-            let one_word = query.is_one_word();
-            let mut found: Vec<(Order, Hit)> = entries
-                .filter_map(|(i, e)| Some((Order::entry(e, fit(&e.text)?, used(&e.key), one_word), Hit::Entry(i))))
-                .chain(rows.filter_map(|(i, r)| {
-                    let order = Order::setting(&r.row, r.text.len(), fit(&r.text)?, used(&r.row.key), one_word);
-                    Some((order, Hit::Setting(i)))
-                }))
-                .filter(|(_, hit)| !self.hits.contains(hit))
-                .collect();
-            // (a stable sort: the menus' own order last, commands first)
-            found.sort_by(|a, b| a.0.cmp(&b.0));
-            // (what comes last keeps a place in a list that is full)
-            let kept = found.iter().filter(|(order, _)| order.last).count().min(MOST / 2);
-            for (order, hit) in found {
-                if self.hits.len() >= if order.last { MOST } else { MOST - kept } {
+            let before = found.each_ref().map(Vec::len);
+            let mut add = |kind: Kind, order: Order, hit: Hit| {
+                let list = &mut found[kind.index()];
+                if !letters || !list[..before[kind.index()]].iter().any(|(_, other)| *other == hit) {
+                    list.push((order, hit));
+                }
+            };
+            for (i, e) in self.entries().enumerate() {
+                let kind = kind_of(e);
+                if in_a_menu(e) || letters && kind != Kind::Settings {
                     continue;
                 }
-                if self.is_unread(&index, hit) {
-                    if to_run == 0 {
-                        self.ranked = false;
-                        ui.ctx().request_repaint();
-                        return;
-                    }
-                    to_run -= 1;
-                    self.ran = true;
+                if let Some(fit) = fit(&e.text) {
+                    add(kind, Order::entry(e, fit, used(&e.key), one_word), Hit::Entry(i));
                 }
-                if self.is_there(ui, f, &index, hit) {
-                    self.hits.push(hit);
+            }
+            for (i, r) in index.iter().enumerate() {
+                if let Some(fit) = fit(&r.text) {
+                    let order = Order::setting(&r.row, r.text.len(), fit, used(&r.row.key), one_word);
+                    add(Kind::Settings, order, Hit::Setting(i));
+                }
+            }
+            if let Some(items) = f.names.found().filter(|_| !letters && self.searched.is_some()) {
+                for item in &items.best {
+                    add(Kind::Inventory, item.order(&query), Hit::Item(item.id));
+                }
+            }
+            if !nothing_typed {
+                for (list, before) in found.iter_mut().zip(before) {
+                    // (a stable sort: the lists' own order last, commands first)
+                    list[before..].sort_by(|a, b| a.0.cmp(&b.0));
                 }
             }
         }
+        self.counts = found.each_ref().map(Vec::len);
+        if let Some(items) = f.names.found().filter(|_| self.searched.is_some()) {
+            // (the thread keeps the best ones only)
+            self.counts[Kind::Inventory.index()] += items.all - items.best.len();
+        }
+        found
+    }
+
+    /// The first `most` of `list` that are there now. It may stop short at a
+    /// tab of Preferences not run through yet: the next frame goes on.
+    fn those_there(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: &mut Frame<'_, '_>,
+        index: &[PaletteRow],
+        list: &[(Order, Hit)],
+        most: usize,
+        to_run: &mut usize,
+    ) -> Vec<(Order, Hit)> {
+        let mut out = Vec::new();
+        // (what comes last keeps a place in a list that is full)
+        let kept = list.iter().filter(|(order, _)| order.last).count().min(MOST / 2);
+        let kept = if most == MOST { kept } else { 0 };
+        for (order, hit) in list {
+            if out.len() >= if order.last { most } else { most - kept } {
+                continue;
+            }
+            if self.is_unread(index, *hit) {
+                if *to_run == 0 {
+                    self.ranked = false;
+                    ui.ctx().request_repaint();
+                    break;
+                }
+                *to_run -= 1;
+                self.ran = true;
+            }
+            if self.is_there(ui, f, index, *hit) {
+                out.push((*order, *hit));
+            }
+        }
+        out
     }
 
     /// The row is on a tab not run through since the opening.
@@ -940,7 +1419,7 @@ impl List {
     }
 
     /// What each row is, in their order.
-    fn row_keys(&self) -> Vec<RowKey> {
+    fn row_keys(&self, world: Option<&World>) -> Vec<RowKey> {
         let mut repeats: HashMap<RowKey, usize> = HashMap::new();
         let index = self.index.as_deref().unwrap_or_default();
         let hits = self.hits.iter();
@@ -952,6 +1431,11 @@ impl List {
                 Hit::Setting(i) => index
                     .get(*i)
                     .map(|r| RowKey::new(r.row.place.join(" › "), &r.row.label, &r.row.key)),
+                Hit::Item(id) => {
+                    let item = world.and_then(|w| w.inventory.items.get(id));
+                    Some(RowKey::new(String::new(), item.map_or("", |it| &it.name), &names::key(*id)))
+                }
+                Hit::Tab(kind) => Some(RowKey::new(kind.typed(), kind.name(), "tab")),
             }
             .unwrap_or_default();
             let seen = repeats.entry(key.clone()).or_default();
@@ -960,6 +1444,14 @@ impl List {
             key
         })
         .collect()
+    }
+
+    /// What the row is called now: its key leaves out the name of an answer.
+    fn name<'a>(&'a self, hit: &Hit, row: &'a RowKey) -> &'a str {
+        match hit {
+            Hit::Entry(i) => self.entry(*i).map_or("", |e| e.name.as_str()),
+            _ => &row.name,
+        }
     }
 
     fn position(&self, row: &RowKey) -> Option<usize> {
@@ -985,6 +1477,8 @@ impl List {
                     .get(*i)
                     .is_some_and(|r| !r.row.acts || goes_in(&r.row) || query.is_in_name(&r.text))
             }
+            // (only its name is searched)
+            Some(Hit::Item(_) | Hit::Tab(_)) => true,
             None => false,
         }
     }
@@ -995,14 +1489,14 @@ impl List {
     /// From a row that went, the arrows go to the ones around its place: Down
     /// to the row that moved up into it.
     /// True when Down leaves the last entry for the menus below.
-    fn choose(&mut self, keys: Keys, typed: bool) -> bool {
+    fn choose(&mut self, keys: Keys, typed: bool, listing: bool) -> bool {
         let count = self.hits.len();
         let at = self.selected.as_ref().and_then(|row| self.position(row));
         if let Some(at) = at {
             self.place = at;
         }
         if keys.step == 0 {
-            if self.selected.is_none() && typed && self.lights_first() {
+            if self.selected.is_none() && typed && !self.waiting && self.lights_first() {
                 self.selected = self.rows.first().cloned();
                 self.place = 0;
             }
@@ -1012,7 +1506,7 @@ impl List {
         self.asked = None;
         let last = count.saturating_sub(1);
         let went = at.is_none() && self.selected.is_some();
-        if !typed && keys.step > 0 && (count == 0 || at == Some(last) || went && self.place > last) {
+        if !listing && keys.step > 0 && (count == 0 || at == Some(last) || went && self.place > last) {
             self.selected = None;
             return true;
         }
@@ -1043,15 +1537,12 @@ impl List {
 
     /// The rows in view and the controls of the settings among them. The
     /// row a click chose, and whether to go to its page.
-    fn rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        f: &mut Frame<'_, '_>,
-        clicked: Option<Id>,
-        child: bool,
-        started: std::time::Instant,
-    ) -> Option<(Option<RowKey>, bool)> {
+    fn rows(&mut self, ui: &mut egui::Ui, f: &mut Frame<'_, '_>, clicked: Option<Id>, child: bool, started: std::time::Instant) -> Chosen {
         let index = self.index.clone();
+        let world = f.world;
+        let mut wardrobe: Option<Wardrobe<'_>> = None;
+        let heads = self.heads.clone();
+        let mut opened = None;
         let query = Query::new(&self.query);
         // (an answer is not found by its letters: none is lit)
         let nothing = Query::new("");
@@ -1067,9 +1558,14 @@ impl List {
         // (Enter held down on a button is a click on every frame)
         let only_held = ui.input(|i| (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) && !pressed_anew(i));
         for (n, hit) in hits.iter().enumerate() {
+            if let Some((_, kind)) = heads.iter().find(|(before, _)| *before == n)
+                && self.head(ui, f.p, *kind)
+            {
+                opened = Some(*kind);
+            }
             let setting = match hit {
                 Hit::Setting(i) => index.as_ref().and_then(|index| index.get(*i)),
-                Hit::Entry(_) => None,
+                _ => None,
             };
             let known = setting.and_then(|s| self.known.get(&s.row.id).copied());
             let below = setting
@@ -1091,12 +1587,12 @@ impl List {
             // (not a stop of the Tab key: the arrows choose a row)
             let resp = ui.interact(rect, id, Sense::CLICK);
             // the pointer chooses a row when it moves, not when the list
-            // moves under it
-            if resp.hovered() && moved && !child && !selected {
+            // moves under it, nor for an Enter that waits
+            if resp.hovered() && moved && !child && !selected && self.enter_waits.is_none() {
                 self.selected = Some(row.clone());
             }
             let head = Rect::from_min_size(rect.min, vec2(width, row_h));
-            let line = Line {
+            let mut line = Line {
                 rect,
                 head,
                 selected: self.selected.as_ref() == Some(&row),
@@ -1117,17 +1613,63 @@ impl List {
                 fresh += 1;
             }
             let mut enabled = true;
+            let asked = self.asked.as_ref().is_some_and(|(asked, _)| *asked == row);
+            let asked_of = self.asked_of;
+            let mut thing = |thing: Thing<'_>| {
+                line.asks = thing.acts.again.clone().filter(|_| asked && asked_of == thing.acts.goes);
+                if let Some(how) = line.thing(ui, f.p, &thing, &query, &resp) {
+                    chosen = Some((Some(row.clone()), how));
+                }
+            };
             match (hit, setting) {
                 (Hit::Entry(i), _) => {
                     if let Some(entry) = self.entry(*i) {
                         enabled = entry.enabled;
-                        line.entry(ui, f.p, entry, if self.is_answer(*i) { &nothing } else { &query });
+                        match world.and_then(|world| items::entry(world, entry)) {
+                            Some(acts) => thing(Thing {
+                                icon: &entry.icon,
+                                name: &entry.name,
+                                place: &entry.place,
+                                text: Some(&entry.text),
+                                acts,
+                            }),
+                            None => line.entry(ui, f.p, entry, if self.is_answer(*i) { &nothing } else { &query }),
+                        }
                     }
+                }
+                (Hit::Item(id), _) => {
+                    // (gone since: the next reading of the inventory says so)
+                    if let Some(world) = world
+                        && let Some(item) = world.inventory.items.get(id)
+                    {
+                        let acts = wardrobe.get_or_insert_with(|| Wardrobe::new(world)).item(item);
+                        enabled = acts.enter.enabled;
+                        thing(Thing {
+                            icon: items::icon(item, f.p),
+                            name: &item.name,
+                            place: &items::path(&world.inventory, item),
+                            text: None,
+                            acts,
+                        });
+                    }
+                }
+                (Hit::Tab(kind), _) => {
+                    line.face(ui, f.p);
+                    let right = line.head.right() - PAD;
+                    line.text(
+                        ui,
+                        f.p,
+                        kind.icon(),
+                        [kind.name(), &row.place],
+                        (&Query::default(), None),
+                        true,
+                        right,
+                    );
                 }
                 (Hit::Setting(_), Some(setting)) => {
                     let go = line.setting(ui, f.p, setting, &query, known, id);
                     if go {
-                        chosen = Some((Some(row.clone()), true));
+                        chosen = Some((Some(row.clone()), How::Go));
                     }
                     let mut slot = line.slot(setting, known);
                     slot.held = setting.row.asks.is_some() && (only_held || !self.answers(&row, now));
@@ -1146,15 +1688,18 @@ impl List {
             }
             let name = match (hit, setting) {
                 (_, Some(setting)) => &setting.row.label,
-                (Hit::Entry(i), None) => self.entry(*i).map_or("", |e| e.name.as_str()),
-                _ => "",
+                _ => self.name(hit, &row),
             };
             let name = line.asks.as_deref().unwrap_or(name);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
             if resp.clicked() && chosen.is_none() {
                 self.selected = Some(row.clone());
-                chosen = Some((Some(row), false));
+                chosen = Some((Some(row), How::Enter { fresh: true }));
             }
+        }
+        if let Some(kind) = opened {
+            self.open_tab(ui.ctx(), Some(kind));
+            return None;
         }
         self.scroll = false;
         self.controls(ui, f, slots, unmeasured, clicked);
@@ -1164,6 +1709,34 @@ impl List {
             ui.close();
         }
         chosen
+    }
+
+    /// The name of a kind over its rows, with the way to all of them; true
+    /// when that is clicked.
+    fn head(&self, ui: &mut egui::Ui, p: &Palette, kind: Kind) -> bool {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD_H), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let center = rect.center().y + 2.0;
+        let font = egui::FontId::new(11.0, crate::ui::fonts::semibold(ui.ctx()));
+        let name = ui.painter().layout_no_wrap(kind.name().to_owned(), font.clone(), p.muted);
+        widgets::paint_row_text(ui.painter(), name, rect.left() + PAD, center, p.muted);
+        let count = self.counts[kind.index()];
+        if count <= kind.few() {
+            return false;
+        }
+        let all = tr!("command-search-in-all", count = count);
+        let all = ui.painter().layout_no_wrap(all, font, p.muted);
+        let right = rect.right() - PAD;
+        let place = Rect::from_min_max(pos2(right - all.size().x - 6.0, rect.top()), rect.right_bottom());
+        let id = ui.layer_id().id.with(("command_search_head", kind));
+        let resp = ui.interact(place, id, Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let ink = if resp.hovered() { p.ink } else { p.violet_light };
+        widgets::paint_row_text(ui.painter(), all, place.left() + 6.0, center, ink);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, kind.name()));
+        resp.clicked()
     }
 
     /// The controls of the settings in view, each drawn by its page.
@@ -1242,12 +1815,8 @@ impl List {
                 self.account |= (slot.page, slot.tab) == ACCOUNT;
                 match slot.press {
                     Press::Asked => {
-                        // (one that comes too early leaves the question)
-                        if self.asked.as_ref().is_none_or(|(asked, _)| *asked != row) {
-                            self.asked = Some((row.clone(), ui.input(|i| i.time)));
-                        }
                         self.selected = Some(row.clone());
-                        ui.ctx().request_repaint();
+                        self.ask(ui, &row);
                     }
                     Press::Acted => {
                         self.asked = None;
@@ -1295,26 +1864,27 @@ impl List {
         }
     }
 
-    /// Enter or a click on `row`; `go`: a setting on its page.
-    fn act(&mut self, ui: &mut egui::Ui, f: &mut Frame<'_, '_>, row: &RowKey, go: bool) {
+    /// Does `how` with `row`.
+    fn act(&mut self, ui: &mut egui::Ui, f: &mut Frame<'_, '_>, row: &RowKey, how: How) {
         let Some(hit) = self.position(row).and_then(|n| self.hits.get(n).copied()) else {
             return;
         };
         // (a choice, not a click outside the palette)
         menu::note_row_chosen(ui.ctx());
         let remembers = f.remembers();
+        let world = f.world;
         match hit {
             Hit::Entry(i) => {
-                let Some(entry) = self.entry(i).filter(|e| e.enabled).cloned() else {
+                let Some(entry) = self.entry(i).cloned() else { return };
+                if let Some(acts) = world.and_then(|world| items::entry(world, &entry)) {
+                    self.do_it(ui, f, row, acts, how, &entry.key);
                     return;
-                };
-                let now = ui.input(|i| i.time);
-                if entry.asks().is_some() && !self.answers(row, now) {
-                    // (one that comes too early leaves the question)
-                    if self.asked.as_ref().is_none_or(|(asked, _)| asked != row) {
-                        self.asked = Some((row.clone(), now));
-                    }
-                    ui.ctx().request_repaint();
+                }
+                if !entry.enabled {
+                    return;
+                }
+                if entry.asks().is_some() && !self.answers(row, ui.input(|i| i.time)) {
+                    self.ask(ui, row);
                     return;
                 }
                 if remembers && !self.is_answer(i) {
@@ -1323,10 +1893,17 @@ impl List {
                 entries::run(ui, f.p, f.panels, f.status, entry.run, f.bar, f.action);
                 ui.close();
             }
+            Hit::Item(id) => {
+                let Some(world) = world else { return };
+                let Some(item) = world.inventory.items.get(&id) else { return };
+                let acts = Wardrobe::new(world).item(item);
+                self.do_it(ui, f, row, acts, how, &names::key(id));
+            }
+            Hit::Tab(kind) => self.open_tab(ui.ctx(), Some(kind)),
             Hit::Setting(i) => {
                 let Some(index) = self.index.clone() else { return };
                 let Some(setting) = index.get(i).map(|r| &r.row) else { return };
-                if in_place(setting, self.known.get(&setting.id).copied()) && !go {
+                if in_place(setting, self.known.get(&setting.id).copied()) && how != How::Go {
                     // taken up when its control is drawn, on the next frame
                     self.pressed = Some(row.clone());
                     ui.ctx().request_repaint();
@@ -1339,6 +1916,36 @@ impl List {
                 ui.close();
             }
         }
+    }
+
+    /// `how` of a row with `acts`; what replaces something worn asks for
+    /// Enter twice first. `key`: what it is counted as.
+    fn do_it(&mut self, ui: &mut egui::Ui, f: &mut Frame<'_, '_>, row: &RowKey, acts: Acts, how: How, key: &str) {
+        let action = match how {
+            How::Do(action) => Some(action),
+            How::Go => acts.place,
+            How::Enter { fresh } => {
+                if !acts.enter.enabled {
+                    return;
+                }
+                // (something else may be worn there since it was asked)
+                if self.asked_of != acts.goes {
+                    self.asked = None;
+                    self.asked_of = acts.goes;
+                }
+                if acts.again.is_some() && !(fresh && self.answers(row, ui.input(|i| i.time))) {
+                    self.ask(ui, row);
+                    return;
+                }
+                Some(acts.enter.action)
+            }
+        };
+        let Some(action) = action else { return };
+        if f.remembers() {
+            f.usage.record(key, usage::now());
+        }
+        *f.action = Some(action);
+        ui.close();
     }
 
     /// The keyboard stays in the palette: a click on a row takes it from the
@@ -1356,6 +1963,14 @@ impl List {
         }
         self.inside = child || focused.is_some_and(|id| self.parts.contains(&id));
     }
+}
+
+/// An item used often, while it is there to be found.
+fn kept_item(world: &World, key: &str) -> Option<Hit> {
+    let id = names::of_key(key).filter(|_| !world.rlva.has("showinv"))?;
+    let inv = &world.inventory;
+    let there = names::is_listed(inv.items.get(&id)?) && !crate::world::inventory::actions::in_type(inv, id, names::TRASH);
+    there.then_some(Hit::Item(id))
 }
 
 /// What answers `typed` itself.
@@ -1425,6 +2040,16 @@ fn click(ctx: &egui::Context, part: Id) {
     });
 }
 
+/// A row of the things that are neither a setting nor a command.
+struct Thing<'a> {
+    icon: &'a str,
+    name: &'a str,
+    place: &'a str,
+    /// What it is searched by, when that is more than its name.
+    text: Option<&'a Text>,
+    acts: Acts,
+}
+
 /// Where a row stands and how it is lit.
 struct Line {
     rect: Rect,
@@ -1450,7 +2075,16 @@ impl Line {
 
     /// The icon, the name with the part found lit, the other name it was
     /// found by (`Query::found_as`), and where it lives.
-    fn text(&self, ui: &egui::Ui, p: &Palette, icon: &str, [name, place]: [&str; 2], (query, text): (&Query, &Text), on: bool, right: f32) {
+    fn text(
+        &self,
+        ui: &egui::Ui,
+        p: &Palette,
+        icon: &str,
+        [name, place]: [&str; 2],
+        (query, text): (&Query, Option<&Text>),
+        on: bool,
+        right: f32,
+    ) {
         let (ink, tint) = match (on, self.selected) {
             (false, _) => (p.muted_dim, p.muted_dim),
             (true, true) => (p.ink, p.ink),
@@ -1466,7 +2100,7 @@ impl Line {
         let format = |color| egui::TextFormat::simple(egui::FontId::proportional(NAME_SIZE), color);
         let mut job = egui::text::LayoutJob::default();
         let mut at = 0;
-        let other = query.found_as(text);
+        let other = text.and_then(|text| query.found_as(text));
         for range in if other.is_some() { Vec::new() } else { query.lit(name) } {
             job.append(&name[at..range.start], 0.0, format(ink));
             let mut lit = format(ink);
@@ -1520,10 +2154,65 @@ impl Line {
             p,
             &entry.icon,
             [&entry.name, &entry.place],
-            (query, &entry.text),
+            (query, Some(&entry.text)),
             entry.enabled,
             right,
         );
+    }
+
+    /// Something found in the world: what Enter does at its end while it is
+    /// lit, and its small menu. What was chosen there.
+    fn thing(&self, ui: &egui::Ui, p: &Palette, thing: &Thing<'_>, query: &Query, resp: &egui::Response) -> Option<How> {
+        self.face(ui, p);
+        let acts = &thing.acts;
+        let center = self.head.center().y;
+        let mut right = self.head.right() - PAD;
+        let mut more = false;
+        if self.selected || self.hovered {
+            let dots = Rect::from_center_size(pos2(right - 9.0, center), Vec2::splat(22.0));
+            let button = ui.interact(dots, resp.id.with("more"), Sense::CLICK);
+            if button.hovered() {
+                let radius = ui.visuals().widgets.inactive.corner_radius;
+                ui.painter().rect_filled(dots, radius, p.raised);
+            }
+            let ink = if button.hovered() { p.ink } else { p.muted };
+            widgets::paint_glyph(ui.painter(), "dots", dots.center(), 14.0, ink);
+            more = button.on_hover_text(tr!("command-search-more")).clicked();
+        }
+        right -= 26.0;
+        // (while it asks, the question says what Enter does)
+        let end = if self.asks.is_some() {
+            String::new()
+        } else if self.selected && acts.enter.enabled {
+            tr!("command-search-enter-does", action = acts.enter.label)
+        } else if acts.worn {
+            tr!("common-worn").to_owned()
+        } else {
+            String::new()
+        };
+        if !end.is_empty() {
+            let ink = p.muted;
+            let widest = (self.head.width() * 0.6).max(1.0);
+            let end = widgets::elided_galley(ui, egui::RichText::new(end).size(11.5).color(ink), widest);
+            right -= end.size().x;
+            widgets::paint_row_text(ui.painter(), end, right, center, ink);
+            right -= PAD;
+        }
+        if acts.locked {
+            widgets::paint_glyph(ui.painter(), "lock-filled", pos2(right - 7.0, center), 13.0, p.muted);
+            right -= 14.0 + PAD;
+        }
+        let found = (query, thing.text);
+        self.text(ui, p, thing.icon, [thing.name, thing.place], found, acts.enter.enabled, right);
+        let mut chosen = None;
+        menu::context_menu_also(resp, p, more, |ui| {
+            for deed in &acts.more {
+                if menu::item_if(ui, p, deed.icon, deed.label, deed.enabled) {
+                    chosen = Some(How::Do(deed.action.clone()));
+                }
+            }
+        });
+        chosen
     }
 
     /// The right end of a control beside the name.
@@ -1542,7 +2231,15 @@ impl Line {
         let place = format!("{} › {}", tr!("common-preferences"), row.place.join(" › "));
         let on = known.is_none_or(|k| !k.off);
         let right = self.control_right() - beside - 6.0;
-        self.text(ui, p, row.page.icon(), [&row.label, &place], (query, &setting.text), on, right);
+        self.text(
+            ui,
+            p,
+            row.page.icon(),
+            [&row.label, &place],
+            (query, Some(&setting.text)),
+            on,
+            right,
+        );
         // always there on a row that only leads to its page
         let hot = self.selected || self.hovered;
         if in_place(row, known) && !hot {

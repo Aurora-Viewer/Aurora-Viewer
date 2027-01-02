@@ -3,6 +3,7 @@
 //! shows it, as does `?` typed alone. A word chosen goes into the field and
 //! nothing more: what it brings waits for its own Enter.
 
+use super::kinds::LEAD;
 use super::{calc, timer};
 use crate::keybinds::{Binding, Input};
 use crate::theme::Palette;
@@ -14,9 +15,9 @@ use std::time::Duration;
 
 const PAD: f32 = 12.0;
 const TEXT_SIZE: f32 = 12.0;
-/// The least height of a line; 14 of them and what stands above fit the 9
+/// The least height of a line; 15 of them and what stands above fit the 9
 /// rows the list has.
-const LINE_H: f32 = 21.0;
+const LINE_H: f32 = 20.0;
 /// Room above the first line of a group.
 const APART: f32 = 5.0;
 /// Between the columns: the group, the word or the keys, what they do.
@@ -37,6 +38,8 @@ pub(super) struct Now<'a> {
     pub place: Option<&'a str>,
     /// A timer runs.
     pub timers: bool,
+    /// The inventory has its tab.
+    pub tabs: bool,
 }
 
 pub(super) enum Typed {
@@ -64,7 +67,7 @@ pub(super) struct Example {
 
 /// All of them, a group's one after the other. `list_tests/help.rs` types
 /// each and says which row it brings.
-pub(super) const EXAMPLES: [Example; 10] = [
+pub(super) const EXAMPLES: [Example; 11] = [
     Example {
         group: find,
         typed: |_| Some(Typed::Try(tr!("common-draw-distance").to_lowercase())),
@@ -87,6 +90,12 @@ pub(super) const EXAMPLES: [Example; 10] = [
             Some(Typed::Try(letters_of(name, letters)))
         },
         says: || tr!("command-search-help-letters-hint", name = tr!("common-draw-distance")),
+    },
+    // (what `:inv hat` brings depends on what one owns: it is only told of)
+    Example {
+        group: find,
+        typed: |now| now.tabs.then(|| Typed::Try(LEAD.to_string())),
+        says: || tr!("command-search-help-tabs").to_owned(),
     },
     Example {
         group: calculate,
@@ -154,7 +163,7 @@ fn timers() -> &'static str {
 fn keys() -> [(&'static [&'static str], bool, &'static str); 4] {
     [
         (&["Enter"], false, tr!("command-search-help-enter")),
-        (&["Enter"], true, tr!("command-search-help-page")),
+        (&["Enter"], true, tr!("command-search-help-shows")),
         (&["ArrowUp", "ArrowDown"], false, tr!("command-search-help-arrows")),
         (&["Escape"], false, tr!("command-search-help-escape")),
     ]
@@ -233,9 +242,9 @@ impl Help {
         let font = FontId::proportional(TEXT_SIZE);
         let about = ui
             .painter()
-            .layout(tr!("command-search-help-about").to_owned(), font.clone(), p.ink, width - 2.0 * PAD);
+            .layout(tr!("command-search-help-finds").to_owned(), font.clone(), p.ink, width - 2.0 * PAD);
         let (top, resp) = ui.allocate_exact_size(vec2(width, about.size().y + 4.0), Sense::hover());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr!("command-search-help-about")));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr!("command-search-help-finds")));
         ui.painter().galley(pos2(top.left() + PAD, top.top() + 2.0), about, p.ink);
 
         let mut lines: Vec<Line> = words

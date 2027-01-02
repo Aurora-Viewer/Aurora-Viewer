@@ -46,6 +46,14 @@ pub(crate) struct Fit {
     pub scattered: u16,
 }
 
+impl Fit {
+    /// Of what is listed while nothing is typed.
+    pub const NONE: Self = Self {
+        tier: Tier::Letters,
+        scattered: 0,
+    };
+}
+
 /// What the search reads of an entry, folded once (`cx::fold`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Text {
@@ -170,6 +178,11 @@ impl Query {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.words.is_empty()
+    }
+
+    /// What is typed, folded, its words joined by one space.
+    pub(super) fn whole(&self) -> &str {
+        &self.whole
     }
 
     pub(super) fn is_one_word(&self) -> bool {

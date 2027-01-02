@@ -2921,10 +2921,10 @@ lit row that goes lights nothing. An Enter typed with the query's last key runs
 the row that query selects.
 `ui/command_search/help.rs` draws the help in place of the rows, asked for by the
 `?` of the field or by `?` typed alone. Its words to try are one table
-(`EXAMPLES`), and `list_tests/help.rs` types each to check the row it brings: a
-new kind of word is a line in both. A word chosen goes into the field only; the
-press that chose it, held down or doubled, does nothing to the row it brings
-(`List::just_tried`).
+(`EXAMPLES`), and `list_tests/help.rs` types each to check the row it brings
+(`tabs_tests.rs` the one of the tabs): a new kind of word is a line in both. A
+word chosen goes into the field only; the press that chose it, held down or
+doubled, does nothing to the row it brings (`List::just_tried`).
 `ui/command_search/entries.rs` lists everything but the settings; the menus list
 their own entries (`ui/toolbar/commands.rs`, `scope`) and run the one chosen, so a
 command keeps its rules and its handler.
@@ -2967,6 +2967,11 @@ Log Out comes after everything else until its whole name is typed (`entries.rs`,
 `leaves`); it and Teleport home ask first when chosen there
 (`ui/command_search.rs`, `ask_first`), not in the wolf menu. Set home to here,
 which has no window of its own to ask in, asks in its row there (`Entry::asks`).
+`ui/command_search/kinds.rs` names the tabs (settings, places, inventory) and the
+words after a colon that open them. `names.rs` keeps the names of the inventory:
+read a part a frame, folded and searched on a thread of its own. `items.rs` says
+what Enter and the small menu of a row do, with the locks of restraints; the app
+does it in `app/command_search.rs`, which asks them again.
 `ui/command_search/calc.rs` answers what reads as math with its result, a row
 in front of the ranked ones (`List::answers`) that is never counted as used:
 the grammar is the chat command's (`cmdline/calc.rs`), which computes in `f32`
@@ -2974,7 +2979,8 @@ for the chat and Build and in `f64` here. `ui/command_search/timer.rs` reads
 `t 5m tea` and lists the timers that run, in the same way; they are kept with the
 palette, open or not, and in no file. `app/timers.rs` asks for the ones that ended
 once a frame, whatever is on screen, and tells them: the notice, the sound
-(`UiSound::TimerEnded`) and the system's notification (`app/attention.rs`).
+(`UiSound::TimerEnded`) and the system's notification (`app/attention.rs`). Both
+stand over all kinds only, not in an open tab (`List::own_answers`).
 `ui/command_search/usage.rs` counts what is chosen (at most 64 short ids, a use
 fading by half in two weeks, never what was typed) in
 `command_search_usage.json` in the account's folder (a landmark or an environment

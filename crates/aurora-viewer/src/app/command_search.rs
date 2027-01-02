@@ -1,7 +1,9 @@
 use super::{App, Screen};
 use crate::keybinds::{Input, Mods};
-use crate::settings::Settings;
+use crate::settings::{HeldLens, Settings};
+use crate::ui::command_search::ItemDo;
 use crate::world::rlva::Rlva;
+use uuid::Uuid;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -31,13 +33,31 @@ pub(super) fn may_show_on_map(rlva: &Rlva, from_search: bool) -> bool {
 /// Settings changed by the controls the palette draws, as `draw_options` has
 /// its window change them: the view angle there is the user's own, under the
 /// lens the Director or the photo mode holds too, and what RLVa locks of the
-/// camera stays.
-pub(super) fn edit_as_preferences<R>(settings: &mut Settings, rlva: &mut Rlva, edit: impl FnOnce(&mut Settings) -> R) -> R {
-    let lens = settings.lend_own_fov();
-    let camera = settings.camera.clone();
+/// camera stays. From here until [`PaletteEdit::end`].
+pub(super) struct PaletteEdit {
+    lens: Option<HeldLens>,
+    camera: crate::camera::CameraSettings,
+}
+
+impl PaletteEdit {
+    pub(super) fn begin(settings: &mut Settings) -> Self {
+        Self {
+            lens: settings.lend_own_fov(),
+            camera: settings.camera.clone(),
+        }
+    }
+
+    pub(super) fn end(self, settings: &mut Settings, rlva: &mut Rlva) {
+        rlva.preserve_camera_settings(&mut settings.camera, &self.camera);
+        settings.take_back_lens(self.lens);
+    }
+}
+
+#[cfg(test)]
+fn edit_as_preferences<R>(settings: &mut Settings, rlva: &mut Rlva, edit: impl FnOnce(&mut Settings) -> R) -> R {
+    let held = PaletteEdit::begin(settings);
     let done = edit(settings);
-    rlva.preserve_camera_settings(&mut settings.camera, &camera);
-    settings.take_back_lens(lens);
+    held.end(settings, rlva);
     done
 }
 
@@ -80,7 +100,70 @@ impl App {
                     .landmarks
                     .request_action(asset, crate::world::landmarks::Action::SearchShowOnMap, std::time::Instant::now());
             }
+            Action::Item(id, what) => self.item_found(id, what),
+            // (copies share the asset: the one that was listed or none, and
+            // never one thrown away or on sale since)
+            Action::ShowEnvironment(id) if crate::world::env_select::is_listed(&self.world.inventory, id) => {
+                self.item_found(id, ItemDo::Show);
+            }
             _ => {}
+        }
+    }
+
+    /// An item found by the palette, through the windows' own code, which
+    /// asks the permissions and the locks again.
+    fn item_found(&mut self, id: Uuid, what: ItemDo) {
+        use crate::world::appearance::Action as Wear;
+        if self.world.rlva.has("showinv") {
+            return;
+        }
+        let inv = &self.world.inventory;
+        match what {
+            ItemDo::Add | ItemDo::TakeOff => {
+                let worn = crate::ui::appearance::items::worn_items(&self.world).contains(&id);
+                // (put on or taken off meanwhile: nothing is turned round)
+                if worn != (what == ItemDo::TakeOff) {
+                    return;
+                }
+                if let Some(wear) = crate::ui::inventory::add_or_take_off(inv, id, worn) {
+                    self.wear_found(wear);
+                }
+            }
+            ItemDo::Wear if !crate::ui::inventory::listed_for_sale(inv, id) => self.wear_found(Wear::WearItem {
+                item: id,
+                replace: true,
+                point: 0,
+            }),
+            ItemDo::Wear => {}
+            ItemDo::Open => {
+                self.inventory_ui.message.clear();
+                for action in crate::ui::inventory::open_found(&self.world.inventory, id, &mut self.inventory_ui) {
+                    self.apply_inventory_action(action);
+                }
+                self.say_refusal();
+            }
+            ItemDo::Show => self.apply_appearance_action(Wear::ShowOriginal(id)),
+        }
+    }
+
+    /// Wears or takes off; a refusal is said here, as neither Inventory nor
+    /// Appearance need be open.
+    fn wear_found(&mut self, wear: crate::world::appearance::Action) {
+        // (the next change would be dropped without a word)
+        if self.appearance_ui.pending.is_some() {
+            self.world
+                .system_message(aurora_i18n::tr!("ui-inventory-delete-detach-busy").to_owned());
+            return;
+        }
+        self.inventory_ui.message.clear();
+        self.apply_inventory_action(crate::ui::inventory::InvAction::Appearance(wear));
+        self.say_refusal();
+    }
+
+    fn say_refusal(&mut self) {
+        let refused = std::mem::take(&mut self.inventory_ui.message);
+        if !refused.is_empty() {
+            self.world.system_message(refused);
         }
     }
 
@@ -194,6 +277,18 @@ impl App {
             Some("closed") => true,
             Some("off") => false,
             _ => self.settings.command_search,
+        }
+    }
+
+    /// `AURORA_DEMO_COMMAND_SEARCH_WORLD` (ui/command_search/demo.rs).
+    pub(super) fn demo_command_search_world(&mut self) {
+        use crate::ui::command_search::demo;
+        let Some(more) = demo::asked() else { return };
+        demo::seed(&mut self.world, more);
+        for command in
+            crate::world::appearance::sync_commands(&self.world.inventory, self.world.agent_id, &self.world.outfit_attachment_items())
+        {
+            self.send(command);
         }
     }
 

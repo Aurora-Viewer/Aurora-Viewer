@@ -27,6 +27,9 @@ enum Kind {
     /// Of the inventory: a landmark, an environment. Its owner named it, so
     /// any word may bring dozens.
     Own,
+    /// An item of the inventory: there are far more of them, and one may be
+    /// called as the word a command is looked for with ("Sit").
+    Item,
     /// One of a long series of rows (`SettingRow::series`).
     Series,
 }
@@ -41,6 +44,8 @@ pub(super) struct Order {
     /// How much it is used.
     used: f64,
     rank: Rank,
+    /// The tab it is under: thousands of items never push a command away.
+    tab: super::kinds::Kind,
     /// The length of its name: the shorter one is closer to what is typed.
     len: usize,
 }
@@ -69,7 +74,29 @@ impl Order {
         };
         let last = entry.leaves() && fit.tier != Tier::Equals || entry.hides();
         let kind = if own { Kind::Own } else { Kind::Plain };
-        Self::new(last, kind, fit, used, rank, entry.text.len(), one_word)
+        Self {
+            tab: entry.kind(),
+            ..Self::new(last, kind, fit, used, rank, entry.text.len(), one_word)
+        }
+    }
+
+    /// Of an item of the inventory.
+    pub(super) fn item(len: usize, fit: Fit, used: f64, one_word: bool) -> Self {
+        Self {
+            tab: super::kinds::Kind::Inventory,
+            ..Self::new(false, Kind::Item, fit, used, Rank::Other, len, one_word)
+        }
+    }
+
+    /// Something typed is in its name, and not only in where it lives or in
+    /// what is said of it.
+    pub(super) fn is_named(&self) -> bool {
+        self.fit.tier <= Tier::Inside
+    }
+
+    /// Only its help, its choices or its keys have what is typed.
+    pub(super) fn is_described(&self) -> bool {
+        self.fit.tier == Tier::More
     }
 
     /// Of a row of Preferences.
@@ -83,10 +110,11 @@ impl Order {
             // ("sit" is a button of the controller, and what "Sit on
             // ground" is looked for with)
             (Tier::Equals, Kind::Series) if one_word => SERIES,
+            (Tier::Equals, Kind::Item) if one_word => OWN,
             (Tier::Equals, _) => NAMED,
             (Tier::OtherEquals, _) => OTHERWISE,
             (Tier::Starts | Tier::Words, Kind::Plain) => STARTS,
-            (Tier::Starts | Tier::Words, Kind::Own) => OWN,
+            (Tier::Starts | Tier::Words, Kind::Own | Kind::Item) => OWN,
             (Tier::Starts | Tier::Words, Kind::Series) => SERIES,
             _ => REST,
         };
@@ -96,6 +124,7 @@ impl Order {
             fit,
             used,
             rank,
+            tab: super::kinds::Kind::Settings,
             len,
         }
     }
@@ -117,6 +146,7 @@ impl Order {
             .then(self.fit.cmp(&other.fit))
             .then(used)
             .then(by_rank)
+            .then(self.tab.cmp(&other.tab))
             .then(self.len.cmp(&other.len))
     }
 }
