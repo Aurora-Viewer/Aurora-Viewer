@@ -289,6 +289,9 @@ pub(crate) struct FramePacket {
     pub rt_sooner: bool,
     /// Ray tracing put aside stays so (`Renderer::ray_tracing_held`).
     pub rt_held: bool,
+    /// What changed among the casters that stand still since the packet
+    /// before, for the projectors' kept shadow maps (held_projectors.rs).
+    pub still: crate::held_projectors::StillChanges,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,

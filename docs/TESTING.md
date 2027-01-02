@@ -280,6 +280,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PORTAL_CLIP=0` | Disable avatar portal clipping for before/after comparison |
 | `AURORA_DEMO_TOD=0..5` | Time of day (5: the legacy midday) |
 | `AURORA_DEMO_SUN=<azimuth>,<elevation>` | Sun direction for the lighting and the shadows, in degrees |
+| `AURORA_DEMO_SUN_TURN=<degrees per second>` | That sun turned about the vertical at this rate, as under a day cycle |
 | `AURORA_DEMO_ALTITUDE=<m>` | Puts the whole demo location at this altitude |
 | `AURORA_FPS_LIMIT=<n>` | Frames-per-second cap for tests (0: uncapped; 10–500) |
 | `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
@@ -340,6 +341,12 @@ the lighting and the shadows (azimuth 0 east, 90 north), the sky keeping
 its own sun. The demo camera looks east, so `0,12` puts a low sun in front
 of it, which the times of day never do: the shadows come towards the
 camera (the contact shadows of issue 988, see `AURORA_DEMO_FEET`).
+
+`AURORA_DEMO_SUN_TURN=<degrees per second>` turns that sun about the
+vertical from the first frame on (invalid or 0: it stands). A four-hour
+day turns the sun by 0.025 degree a second: with `AURORA_PROFILE=1` the
+worst frames show what the sun's kept cascades draw again as it turns
+(`AURORA_KEPT_SUN`).
 
 The demo shows no sample offer or dialog by default. The fountain menu,
 gift and teleport offer are restricted to `AURORA_DEMO_NOTIF=1`.
@@ -7495,6 +7502,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
+| `AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,slide][,still][,shuttle][,bench]` | Sixteen ceiling projectors over a plate with n spheres standing still and six boxes spinning (none with `still`); with `seconds`, a crate changes size that often, or with `slide` its texture slides; `shuttle` adds a box going to and fro; `bench` exits after 50 seconds |
 | `AURORA_DEMO_TREE_LIGHTS=1` | Eight trees full of small lights and two strings of bulbs ahead of our avatar, for the discs of a true lens; in the dark with `AURORA_DEMO_LIGHT_PILLARS=walk` and `AURORA_DEMO_POS=200,90` |
 | `AURORA_DEMO_LAMP_ROWS=1` or `walk` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
@@ -8636,6 +8644,35 @@ both open states and the selection count. Capture at frame 620.
   off), a capture a few frames after `stop` must show the light the wall bounces
   where one taken 600 frames later does, not a trail of where the beam was
   (rt_gi.wgsl `lamp_step`).
+- **`AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,slide][,still][,shuttle][,bench]`**
+  (`demo_kept_lamps.rs`): from 4 m to 18 m ahead of the start view and 16 m
+  up, a pale plate under sixteen projectors in a 4 × 4 grid 3 m apart, 4 m above it and
+  shining down, `n` small spheres standing still in their beams (1500 with
+  `1`, 20,000 at most) and six blue boxes that spin between the projectors.
+  For the projectors' kept shadow maps (`AURORA_KEPT_LAMPS`): at night
+  (`AURORA_DEMO_TOD=4`), with `AURORA_PROJECTOR_SHADOW_LIMIT=16` so that all
+  sixteen cast. The spheres' shadows must stand as still as with
+  `AURORA_KEPT_LAMPS=0`, and the boxes' shadows must turn with them, never
+  behind. With `seconds`, an orange crate above the spheres changes
+  size that often, as an object edited in place: its shadow is the new
+  size in the same frame, and `AURORA_KEPT_LAMPS=check` counts the maps of
+  the beams it stands in as whole for half a second, then their layers
+  drawn again. In a run that captures a frame (`AURORA_CAPTURE`) the
+  seconds are counted in frames, 60 to a second, so that the same frame
+  shows the same crate. `slide`: the crate stands under one of the projectors,
+  keeps its size, and its texture slides that often instead, as a script steps one on a timer: with
+  `0.1,slide`, `AURORA_KEPT_LAMPS=check` must count the maps of its beams
+  as kept again half a second after the start, where each step drew them
+  whole. `still`: no box spins, so that a
+  capture of the same frame (`AURORA_CAPTURE`) is the same picture with
+  `AURORA_KEPT_LAMPS=0` and without. `shuttle`: a green box goes to and fro
+  under four of the projectors in eight seconds, placed again at each frame
+  as a script steps an object, and at that frame's place in a run that
+  captures one: with `still`, the same comparison for what moves, but for
+  the one frame in which a map's layer is drawn again (every four seconds),
+  where that map shows the box a frame late. `bench`: the viewer exits after 50
+  seconds; compare seconds 15 to 45 of the profile. The view is held from
+  above the avatar; `AURORA_DEMO_CAM` replaces it.
 - **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
   ahead of the start view, a pale plate level whatever the terrain, seven
   low walls (1.2 m high, 1 m apart) running away from the camera, and 64
@@ -17783,6 +17820,8 @@ What the inventory must show with these scenarios:
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
+| `AURORA_KEPT_LAMPS=0` or `check` | The projectors' shadow maps drawn whole at each frame, as before, or kept and how each stands logged once a second |
+| `AURORA_KEPT_SUN=0`, `1`, `check`, `check-ways` or `part` | The sun's cascades drawn whole at each frame, as before; kept whatever the timings say; kept, how they stand logged once a second and each layer drawn again compared with what it held; the same, a layer that can wait made whole in one frame and beside the serving one by turns; or kept with every layer left at the first share of its casters |
 | `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
@@ -22094,6 +22133,215 @@ What the inventory must show with these scenarios:
   view. To be seen with `AURORA_DEMO_ALTITUDE=2085` and
   `AURORA_DEMO_CAMERA=drift,690,420,84` on consecutive screenshots (frames
   800 to 899): the edge of the panel drifts steadily, or jitters with `0`.
+- **`AURORA_KEPT_LAMPS=0|check`**: with the GPU culling, a projector's
+  shadow map is kept from frame to frame
+  (`aurora-render/src/held_projectors.rs`). Once its light has stood still
+  for half a second with nothing changed in its beam, the casters that stand
+  still are drawn once into a layer kept aside; each frame then lays that
+  layer over the map and draws over it only what moves: avatars and what
+  they wear, rigged and physical objects, what spins or travels, an object
+  a script or an edit moved in the last seconds, flexible prims, masked or
+  blended faces with an animated texture. A caster that
+  comes, goes, moves or changes in the beam, a light that moves, or a beam
+  the camera's reach no longer holds whole (the shadow distance, the fade at
+  the draw distance) has the map drawn whole again in that same frame; a
+  kept layer is drawn again every four seconds whatever was told. A caster
+  that keeps changing where it stands (a texture a script slides, a
+  transparency that pulses: a change again within half a second) is drawn
+  with what moves from its second change until half a second after its
+  last: the map is drawn whole at its first two changes and when it stops,
+  and is kept without it in between, where it was never kept at all (up to 64 such
+  casters; the others draw their maps again at each change). The maps
+  are the same to the bit as drawn whole, but for two things: on the one
+  frame a layer is drawn, that one map shows what moves a frame late; and
+  what stands still casts in the projectors' maps whatever its size on
+  screen, where the camera's small object culling left it out. `0` draws
+  every map whole at each frame, as before. `check` keeps them and logs
+  `kept lamps: whole=W held=H captures=C changes=N lost=L` once a second:
+  the maps drawn whole, laid from their layer, and the layers drawn, each
+  counted once a frame, the still casters told changed, and how often the
+  changes were too many to follow (more than 1024 in a frame, as while a
+  region arrives). Compare `g_shadows_depth`
+  and `g_shadow2` of the profile with `0` and without, in
+  `AURORA_DEMO_KEPT_LAMPS=4000,bench` with
+  `AURORA_PROJECTOR_SHADOW_LIMIT=16`. Each layer is a map's size (4 MiB at
+  the High preset's 1024 texels), one per map of the budget and a spare
+  one. Where the lists are the CPU's (`AURORA_CPU_CULL`, or a device without
+  indirect draws by count) the maps are drawn whole.
+- **`AURORA_KEPT_SUN=0|1|check`**: with the GPU culling, the sun's cascades
+  are kept from frame to frame (`aurora-render/src/held_cascades.rs`), as
+  the projectors' maps are (`AURORA_KEPT_LAMPS`). Each cascade has a layer
+  aside that holds the depth of its casters that stand still (the same ones:
+  not avatars and what they wear, rigged and physical objects, what spins or
+  travels, an object a script or an edit moved in the last seconds, flexible
+  prims, masked or blended faces with an animated texture). A cascade
+  follows the camera, so its layer is anchored on the world: while the
+  layer stands, the cascade's tile slides over it by whole texels, and a
+  frame draws again only the strips its move uncovered and the places where
+  a still caster came, went, moved or changed. It then lays the layer over
+  the tile and draws over it what moves, the terrain, and the still casters
+  too near a limit to be kept: within 8 m of the shadow distance or of the
+  fade at the draw distance, too small on screen to cast from 8 m
+  further, or near an end of the cascade's depths (400 m to the sun's
+  side of its sphere and behind it). The tile's depths follow the
+  cascade's centre, which a turn of the view takes around the eye, so a
+  layer holds the casters that are within them wherever the view looks:
+  those less far from the eye along the light than the sphere's radius
+  and 400 m, less the distance from the eye to the cascade's centre and
+  some 24 to 40 m. A caster whose faces changed where it stands (a level of detail)
+  is drawn with what moves for half a second, while it fades in.
+  - A layer is made again when the eye has gone 5 to 7 m from where it was
+    made (one layer at a time), when the cascade's size, the shadow
+    distance or the pixel scale leave what it was made for, and when more
+    than half of it is to draw again. Each layer keeps the direction of the
+    light it was made along, and is made again as the sun turns away from
+    it, one layer at a time and the finest the most often: at 0.0003 to
+    0.00045 radian, and all that are left at 0.0005 (under a four-hour day,
+    a layer every third of a second or so). All three are when the atlas is
+    made again or the changes were too many to follow.
+  - A layer holds every still caster of its square, some three times what
+    a frame without layers draws of its cascade, so it is not made in one
+    frame: a quarter of its casters a frame, over four frames, each share
+    drawn over what the layer holds (the nearest depth is kept). A caster
+    stands in a share by the bits of its bounding sphere, so the shares
+    are about as heavy each wherever the casters stand, which bands of the
+    tile are not.
+  - A layer that can wait is made beside the one that serves, in a fourth
+    layer kept to spare: one made again for the eye's way or the sun's
+    turn before it must be, and one made again as it stands, which each
+    is every four seconds, one layer at a time. The serving layer shows
+    what it holds meanwhile. What it was to draw again in those frames
+    (the strips its window uncovers, a caster that changed) it no longer
+    holds: these parts of the tile are left empty and the casters that
+    touch them are drawn by the rules of a frame without layers. Once the
+    new layer holds every share it takes the place of the other, and
+    draws again what changed and what its window left since it began.
+    Should the serving layer stop standing first (a low frame rate under
+    a turning sun), the new one takes its place as far as it is made and
+    the shares it lacks are made in place.
+  - A layer that cannot wait (the first ones, a jump of the camera, a
+    cascade that changed size) is made in place: until its share is in
+    the layer a still caster is drawn by the rules of a frame without
+    layers. The cascade is whole at every frame either way.
+  - A masked or blended caster whose texture was written (finer levels
+    that arrived, a texture made smaller to free memory) is a caster that
+    changed: its shadow goes through that texture's alpha.
+  - While one of these comes back within a fifth of a second (the sun
+    dragged by hand, a zoom, a resize, flying at more than 25 m/s, more than
+    64 casters changing at once), the cascades are drawn as before for half
+    a second, with the matrices of a frame without layers.
+  - What differs from a frame drawn whole: each cascade looks along the
+    direction its layer was made along, up to 0.0005 radian behind the
+    sun's (a shadow 10 m long lags by 5 mm); their depths go by steps of
+    16 m along the light; a coarser cascade holds its own still casters
+    under the finer one's square too, where the nearest of the two depths
+    is kept (there the picture is the one of `AURORA_SHADOW_LEGACY=separate`,
+    which the filling from the finer map differs from by a texel of the
+    coarser one here and there); and the
+    chessboard a half-clear face casts through is the layer's, so it stays
+    on the face as the camera moves where it was the tile's. The texels are
+    the same grid's.
+  - Keeping costs a copy of each layer at every frame, whatever stands in
+    it, so the cascades are kept only where that is quicker
+    (`aurora-render/src/kept_choice.rs`): three seconds after the layers
+    are there, then every 15 seconds, a trial of 48 frames draws 24 of them
+    the other way (12 as in use, 24 the other way, 12 as in use) and
+    compares the GPU's time for the shadow passes (`g_cull` and the three
+    `g_shadow` fields of the profile). The other way is taken when it is
+    quicker by a tenth and by 0.02 ms, and a trial during which the load
+    changed says nothing. While the answer stays the same the trials space
+    out, to every two minutes with the cascades kept and every 30 seconds
+    with them drawn whole. Each trial logs `kept sun: the shadow passes
+    take K ms with the cascades kept, W ms with them drawn whole: kept`
+    (or `drawn whole`). A card that does not time its passes keeps its
+    cascades and never tries. For a measurement, `1` keeps them without
+    trials.
+  - `0` draws every cascade whole at each frame, as before. `check` keeps
+    them, without trials, and logs `kept sun: kept=K rested=R made=M parts=P changes=N
+    unsettled=U checked=C off=O` once a second: the frames that kept and
+    those drawn as before, the layers made (again for their age too) and the
+    parts drawn again, the still casters told changed, those
+    drawn with what moves for now, and since the start the layers compared
+    and those where a texel was far off. The comparison is of a layer drawn
+    whole again for its age, in one frame here (every quarter of a second
+    with `check`, one cascade after the other, none while a layer is being
+    made), with what it held, texel by texel, outside the parts that frame
+    was to draw again anyway: what the shares made is what one frame draws.
+    It logs `kept sun check: cascade k: D texels differ, A of
+    them far off (N nearer, F farther, by X at most) of M covered`. D is 0
+    while the camera stands. As it goes, the tile has slid over the layer
+    since, and the rounding of its matrix differs: some thousands of texels
+    by a millionth of the depth at most, and now and then a texel at a
+    triangle's edge that falls on the other side. A is the texels more than
+    0.00001 apart: more than a few of them is a layer that no longer holds
+    what is drawn.
+  - The line goes on with what the layer went through: `; Compared T ms
+    before, S strips and P parts since, C told changed in that frame and U
+    just changed`. First how it was made (`Place`: in place, a share a
+    frame; `Beside`: beside the serving layer; `Whole`: whole in one frame;
+    `Compared`: whole for the comparison before) and how long ago, then
+    the strips its window uncovered and the places of changed casters
+    drawn again in it since, the still casters told changed in the frame
+    of the comparison and those drawn with what moves then. With texels
+    far off, before that: `; far off: N nearer in the layer, E on the even
+    texels, in x a..b y c..d, F of them where no strip was drawn again (x
+    a..b y c..d)`, and after it `; in the 3 frames after, T told changed,
+    H of them there, A over all of it`. N of the A texels are nearer the
+    light in the layer than in what is drawn (a caster the layer holds and
+    the frame does not draw; the others the reverse). E are on the
+    layer's texels whose column and row add up even: all or none of them
+    is a chessboard, the one a half-clear face casts through. The box is
+    the tile's texels that hold them all, and F of them are in the part of
+    the tile the layer has held since it was made, the others in a strip
+    drawn since. T still casters were told changed in the frames after the
+    comparison, H of them where the box is and A over all of it: a caster
+    drawn changed a frame before it is told differs for that frame alone.
+    The line ends with the frames whose strips uncovered the box, of the
+    48 before the comparison: `; uncovered there in N frames: K before (x
+    a..b y c..d: T told changed, S settled, U just changed), …`, each with
+    how many frames before it was, its strip in the comparison's tile, and
+    the still casters told changed, drawn again once settled and drawn
+    with what moves in that frame; or `uncovered there in none of the N
+    frames before`.
+  - With texels far off, a second line names what stands there: `kept sun
+    check: cascade k: where texels are far off (x a..b y c..d), T casters'
+    spheres reach and H hold them all; the nearest: object I, A texels
+    away, r R m, x a..b y c..d, flags F, arrive E, N faces (bits), still,
+    of the layer, just changed, holds them all, faces taken: 0 before: n
+    (kind yes, near yes, parts yes, tile yes), K before: …`. These are the
+    eight casters nearest the box, by the tables as they are when the line
+    is written (a caster changed since reads as it is now). For each, in
+    the comparison's frame (`0 before`) and in up to three of the frames
+    that uncovered the box: how many of its faces the culling's rules took
+    for the layer with that frame's own inputs, and the rules one by one.
+    `kind`: a face of it is one a layer keeps. `near`: it is within the
+    layer's depths and distance. `parts`: it reaches a part that frame
+    drew again. `tile`: it reaches the cascade's tile. A caster that
+    covers the box and reads `parts no` in the frame that uncovered it was
+    left out of that strip: this is how the sizing of a caster by a column
+    of the cascade's matrix was found (under a sun with a part along the
+    world's x a caster reached less far than it does, and a strip the tile
+    uncovered was drawn without it).
+  - `check-ways` is `check`, and every 20 seconds a layer that can wait
+    for the eye's way or the sun's turn is made whole in one frame, as
+    before the shares, instead of beside the one that serves, then beside
+    it again for 20 seconds: one session at one place tells the two ways
+    apart. The line ends with `ways: whole` or `ways: beside`, the turn the
+    comparison was made in.
+  - `part` keeps them, without trials, and leaves every layer at its first
+    share: the other three quarters of the still casters are drawn by the
+    rules of a frame without layers at every frame, which is what a layer
+    being made shows for three frames. For a picture to set beside one
+    taken with `0`: a scene that stands still differs no more than two
+    runs with `0` differ from each other.
+  - Compare `g_shadows_depth`, `g_shadow0`, `g_shadow1` and `g_shadow2` of
+    the profile with `0` and without, by day in
+    `AURORA_DEMO_KEPT_LAMPS=4000,bench` or `AURORA_DEMO_STREAM=12000,400`;
+    `AURORA_DEMO_CAMERA=drift,800,450,60,0.5` turns the camera around the
+    scene. The three layers are a cascade's size each (16 MiB at 2048
+    texels, 64 MiB at 4096). Where the lists are the CPU's
+    (`AURORA_CPU_CULL`, or a device without indirect draws by count), or the
+    video memory refuses the layers, the cascades are drawn whole.
 - **`AURORA_SHADOW_OCCLUSION=0|alt|alt,1|check`**: with the GPU culling, the
   sun's cascades leave out the objects that others hide from the light: under
   a roof, behind a wall (`aurora-render/src/shadow_occlusion.rs`). The maps are

@@ -326,6 +326,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         memory_reported: None,
         rt_sooner: false,
         rt_held: false,
+        still: Default::default(),
         equirect: None,
         histogram: None,
         thumbnail: None,

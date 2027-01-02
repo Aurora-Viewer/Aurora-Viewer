@@ -470,6 +470,11 @@ pub struct Renderer {
     /// 0 without one), and the one the faces were last gathered for.
     rt_made: u32,
     rt_followed: u32,
+    /// Counts the frames whose changes of still casters were not told one by
+    /// one (`StillChanges::lost`).
+    still_lost: u64,
+    /// The objects whose cast shadow changed, emptied at each frame.
+    still_casters: Vec<u32>,
     /// Palette bytes written since the last frame (AURORA_PROFILE).
     palettes_uploaded: u64,
     /// Bytes of vertices deformed in place this frame (profile).
@@ -1234,6 +1239,8 @@ impl Renderer {
             rt_gathered: false,
             rt_made: 0,
             rt_followed: 0,
+            still_lost: 0,
+            still_casters: Vec::new(),
             palettes_uploaded: 0,
             rt_palettes: Vec::new(),
             avatar_weather: AvatarWeather::default(),
@@ -1339,6 +1346,146 @@ impl Renderer {
     }
 
     /// The scene's buffers as they are now, for a frame packet.
+    /// What changed among the casters that stand still since the last frame
+    /// handed over, for the projectors' kept shadow maps and the sun's
+    /// (held_projectors.rs, held_cascades.rs): where each one that came, went or moved was and
+    /// is, and where each one whose faces or records changed stands.
+    fn still_changes(&mut self) -> crate::held_projectors::StillChanges {
+        use crate::gpu_cull::{NO_OBJECT, object_flags, stands_still, still_bounds};
+        if !crate::held_projectors::enabled() && !crate::held_cascades::enabled() {
+            return Default::default();
+        }
+        // (followed from the first frame on: what changed before is not known)
+        let followed = self.cull.objects.watch_bounds(still_bounds) & self.records.watch_casters();
+        let mut bounds = Vec::new();
+        let told = self.cull.objects.take_bounds(&mut bounds, crate::held_projectors::MOST_CHANGES);
+        let textures = &self.textures;
+        self.records.mark_retextured(|texture| textures.revision_of(texture));
+        self.still_casters.clear();
+        self.records.take_casters(&mut self.still_casters);
+        let mut changed = Vec::new();
+        if !followed || !told || self.still_casters.len() > crate::held_projectors::MOST_CHANGES {
+            self.still_lost += 1;
+            bounds.clear();
+        } else {
+            let objects = &self.cull.objects;
+            changed.extend(self.still_casters.iter().filter_map(|&id| {
+                let o = objects.get(id as usize)?;
+                (o.flags & object_flags::ACTIVE != 0 && stands_still(o, 0, NO_OBJECT)).then_some(o.sphere)
+            }));
+            bounds.extend(&changed);
+        }
+        if let Some(asked) = crate::held_cascades::asked() {
+            self.tell_standing(&asked);
+        }
+        crate::held_projectors::StillChanges {
+            lost: self.still_lost,
+            bounds,
+            changed,
+        }
+    }
+
+    /// `AURORA_KEPT_SUN=check`: the casters that stand where a comparison
+    /// found texels far off, as the tables have them now: those whose sphere
+    /// is nearest the texels, and for each how far its sphere reaches, its
+    /// part of the tile, its flags, what its faces are, whether a kept
+    /// layer takes it, and how many of its faces the culling's rules
+    /// (`gpu_cull::face_kept`) took into the layer in the frame of the
+    /// comparison and in the frames that uncovered the texels, from what
+    /// the culling was told then.
+    fn tell_standing(&self, asked: &crate::held_cascades::Asked) {
+        use crate::gpu_cull::{self, NO_OBJECT, object_flags, stands_still};
+        let objects = self.cull.objects.entries();
+        let faces = self.records.faces.entries();
+        let k = asked.cascade;
+        let mut there = Vec::new();
+        let (mut touch, mut hold) = (0, 0);
+        for (id, o) in objects.iter().enumerate() {
+            if o.flags & object_flags::ACTIVE == 0 {
+                continue;
+            }
+            let Some((rect, away)) = asked.part(o.sphere) else { continue };
+            touch += u32::from(away == 0);
+            hold += u32::from(asked.holds(&rect));
+            if away <= 64 {
+                // (first those as tall or as wide as the texels far off)
+                let apart = rect
+                    .height()
+                    .abs_diff(asked.found.height())
+                    .min(rect.width().abs_diff(asked.found.width()));
+                there.push((away, apart, id, rect));
+            }
+        }
+        there.sort_unstable_by_key(|t| (t.0, t.1));
+        there.truncate(8);
+        // (what stands still is where its own sphere says)
+        let spheres: Vec<(Vec3, f32)> = objects
+            .iter()
+            .map(|o| (Vec3::new(o.sphere[0], o.sphere[1], o.sphere[2]), o.sphere[3]))
+            .collect();
+        let each: Vec<String> = there
+            .iter()
+            .map(|&(away, _, id, rect)| {
+                let o = &objects[id];
+                let own: Vec<usize> = (0..faces.len()).filter(|&i| faces[i].object == id as u32).collect();
+                let bits = own
+                    .iter()
+                    .fold(0, |m, &i| m | faces[i].bits & !gpu_cull::FACE_FIRST | 1 << (8 + (faces[i].bits & gpu_cull::pass::BITS)));
+                let (c, r) = spheres[id];
+                let taken: Vec<String> = asked
+                    .frames
+                    .iter()
+                    .map(|(before, told)| {
+                        let Some(told) = told.as_deref() else {
+                            return format!("{before} before: not kept");
+                        };
+                        // (the counts `GpuCull::prepare` gives a frame)
+                        let mut told = *told;
+                        (told.sizes[0], told.sizes[1]) = (faces.len() as u32, objects.len() as u32);
+                        let told = &told;
+                        let n = own
+                            .iter()
+                            .filter(|&&i| gpu_cull::face_kept(told, faces, objects, &spheres, i, 0) >> k & 1 != 0)
+                            .count();
+                        let yes = |on: bool| if on { "yes" } else { "no" };
+                        format!(
+                            "{before} before: {n} (kind {}, near {}, parts {}, tile {})",
+                            yes(own.iter().any(|&i| gpu_cull::kept_kind(told, o, &faces[i]))),
+                            yes(gpu_cull::kept_near(told, k, c, r)),
+                            yes(gpu_cull::in_kept_rects(told, k, c, r)),
+                            yes(gpu_cull::in_cascade(&Mat4::from_cols_array_2d(&told.cascades[k]), c, r)),
+                        )
+                    })
+                    .collect();
+                let (near, unsettled) = asked.takes(o.sphere);
+                format!(
+                    "object {id}, {away} texels away, r {:.2} m, x {}..{} y {}..{}, flags {:#x}, arrive {}, {} faces ({bits:#x}){}{}{}{}, faces taken: {}",
+                    o.sphere[3],
+                    rect.x0,
+                    rect.x1,
+                    rect.y0,
+                    rect.y1,
+                    o.flags,
+                    o.arrive,
+                    own.len(),
+                    if stands_still(o, 0, NO_OBJECT) { ", still" } else { ", not still" },
+                    if near { ", of the layer" } else { ", not of the layer" },
+                    if unsettled { ", just changed" } else { "" },
+                    if asked.holds(&rect) { ", holds them all" } else { "" },
+                    taken.join(", "),
+                )
+            })
+            .collect();
+        log::info!(
+            "kept sun check: cascade {k}: where texels are far off (x {}..{} y {}..{}), {touch} casters' spheres reach and {hold} hold them all; the nearest: {}",
+            asked.found.x0,
+            asked.found.x1,
+            asked.found.y0,
+            asked.found.y1,
+            each.join("; "),
+        );
+    }
+
     fn scene_gpu(&self) -> SceneGpu {
         scene_gpu(
             &self.records,
@@ -2658,6 +2805,7 @@ impl Renderer {
         }
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
+        let still = self.still_changes();
         let index = self.frames;
         if crate::renderer::profile() {
             if self.recent_work.len() == 3 {
@@ -2721,6 +2869,7 @@ impl Renderer {
             memory_reported,
             rt_sooner: std::mem::take(&mut self.rt_sooner),
             rt_held: self.ray_tracing_held,
+            still,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),

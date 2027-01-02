@@ -6477,7 +6477,9 @@ struct ShadowParams {
     vp: mat4x4<f32>,
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
     // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
-    // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
+    // height (f32 bits, fs_shore), and in a cascade of the sun whose layer
+    // is kept, 1 where the layer's chessboard is the tile's other squares
+    // (held_cascades.rs `Map::squares`); z: 1 where a one-sided face casts from
     // its side turned to the light only (shadow_cull::path::SIDES); w: how
     // far a face with alpha is pushed away from the light, as a depth (f32
     // bits; 0 but in the sun's cascades: `layer_push`)
@@ -6610,7 +6612,9 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
         if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
             if (alpha < rec.params.w) { discard; }
         } else {
-            let hole = ((u32(in.clip.x) + u32(in.clip.y)) % 2u) == 0u;
+            // (the squares are those of a kept cascade's layer, which the
+            // tile slides over: they stay on what casts)
+            let hole = ((u32(in.clip.x) + u32(in.clip.y) + shadow_params.kind.y) % 2u) == 0u;
             if (!blend_casts(rec.flags, tex_alpha, alpha, hole)) { discard; }
         }
     }

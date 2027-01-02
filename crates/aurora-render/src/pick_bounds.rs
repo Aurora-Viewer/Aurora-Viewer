@@ -212,7 +212,8 @@ mod tests {
 
     #[test]
     fn hover_output_stays_between_the_main_and_projector_bins() {
-        let bytes = BINS as u64 * 8 * STRIDE;
+        // (the bins read, which the counted-only ones after them are not)
+        let bytes = SOURCE_BINS as u64 * 8 * STRIDE;
         // Eight full bins, then exactly one bin of blended draws.
         assert_eq!(output_start(8, 8, 8, bytes), Some(32 * STRIDE));
         assert_eq!(output_start(8, 8, 9, bytes), None);
