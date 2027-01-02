@@ -573,14 +573,19 @@ const REBUILD_TRIANGLES: u64 = 1 << 19;
 /// The share of a frame's time the card may spend on the avatars' new
 /// poses (their pose pass and their levels' builds). Five detailed avatars
 /// dancing in a room took 2.7 ms of a 13.9 ms frame to be built whole at
-/// every frame (RTX 5090, 10.5 million vertices). A fifth of the frame
-/// cost a crowd of six heavy avatars 4.5 to 9 % of its frame rate, the cap
-/// off and everything traced, and 0.15 about 2.5 %, with three skeletons
-/// left waiting a frame or two against four or five for three or four at
-/// the fixed count. On the grid among 190 avatars at 52 frames a second
-/// (2026-12-06) it gave 10.3 million vertices a frame: the far ones waited
-/// 5 to 14 frames, and nothing of it was seen.
-const POSE_SHARE: f64 = 0.15;
+/// every frame (RTX 5090, 10.5 million vertices). It was 0.15 while each
+/// triangle's corners were posed apart: the posed buffer's room then held a
+/// frame to less than that share in a crowd (2 ms of a 33 ms frame among
+/// 340 avatars, RTX 4090). With each vertex posed once the room is no
+/// longer the limit, and 0.15 cost that crowd 1.7 of its 31 frames a second
+/// for four times the avatars built, which nobody saw (2027-01-01, grid, a
+/// club, the card the limit). At 0.07 the frame rate is the one it had
+/// (31.7 against 31.3), 41 avatars are built a frame against 25 and the
+/// longest wait is 20 frames against 42. In the demo at 60 frames a second
+/// it builds every avatar of a group of 40 at each frame, in 0.7 ms against
+/// 1.7, and of 80 leaves 10 to 13 waiting a frame in 1.0 ms, where 15 to 19
+/// waited two in 2.0 ms.
+const POSE_SHARE: f64 = 0.07;
 
 /// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
 /// compare (1 to 50).
@@ -13245,31 +13250,33 @@ fn rule(v: vec4<f32>) -> f32 {{
     #[test]
     fn rt_shadows_the_pose_budget_follows_the_cards_time() {
         let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
-        // within its share (3.2 million vertices in 1.06 ms of a 13.3 ms
-        // frame): what fits in the share at that pace
-        let fits = next_budget(least, 3.2e6, 1.06, 13.3, POSE_SHARE, ceiling);
+        // (a frame whose share is 2 ms, whatever the share is)
+        let frame = 1.995 / POSE_SHARE;
+        // within its share (3.2 million vertices in 1.06 ms of it): what
+        // fits in the share at that pace
+        let fits = next_budget(least, 3.2e6, 1.06, frame, POSE_SHARE, ceiling);
         assert!((5_900_000..6_100_000).contains(&fits), "{fits}");
         // ... four times as much at most, and no more than the device holds
-        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), least * 4);
-        assert_eq!(next_budget(least * 2, 3.2e6, 0.1, 13.3, POSE_SHARE, ceiling), ceiling);
-        assert_eq!(next_budget(least, 3.2e6, 0.1, 13.3, POSE_SHARE, least * 2), least * 2);
+        assert_eq!(next_budget(least, 3.2e6, 0.1, frame, POSE_SHARE, ceiling), least * 4);
+        assert_eq!(next_budget(least * 2, 3.2e6, 0.1, frame, POSE_SHARE, ceiling), ceiling);
+        assert_eq!(next_budget(least, 3.2e6, 0.1, frame, POSE_SHARE, least * 2), least * 2);
         // past its share: down to what fits, by half at most, never under
         // the least
-        let down = next_budget(ceiling, 10.5e6, 2.25, 13.3, POSE_SHARE, ceiling);
+        let down = next_budget(ceiling, 10.5e6, 2.25, frame, POSE_SHARE, ceiling);
         assert!((9_200_000..9_400_000).contains(&down), "{down}");
-        assert_eq!(next_budget(ceiling, 10.5e6, 12.0, 13.3, POSE_SHARE, ceiling), ceiling / 2);
-        assert_eq!(next_budget(least, 3.2e6, 12.0, 13.3, POSE_SHARE, ceiling), least);
+        assert_eq!(next_budget(ceiling, 10.5e6, 12.0, frame, POSE_SHARE, ceiling), ceiling / 2);
+        assert_eq!(next_budget(least, 3.2e6, 12.0, frame, POSE_SHARE, ceiling), least);
         // a card slower than the least needs keeps the least
         assert_eq!(next_budget(least, 4.0e6, 9.0, 33.3, POSE_SHARE, ceiling), least);
         // within its share a budget is never taken back, however little
         // was posed
-        assert_eq!(next_budget(ceiling, 3000.0, 0.3, 13.3, POSE_SHARE, ceiling), ceiling);
+        assert_eq!(next_budget(ceiling, 3000.0, 0.3, frame, POSE_SHARE, ceiling), ceiling);
         // a frame that stood still gives the share of POSE_FRAME_MS
-        assert_eq!(next_budget(least, 4.0e6, 12.0, 5000.0, POSE_SHARE, ceiling), least);
-        let slow = next_budget(least, 4.0e6, 6.0, 5000.0, POSE_SHARE, ceiling);
+        assert_eq!(next_budget(least, 4.0e6, POSE_FRAME_MS * POSE_SHARE * 1.6, 5000.0, POSE_SHARE, ceiling), least);
+        let slow = next_budget(least, 4.0e6, POSE_FRAME_MS * POSE_SHARE * 0.8, 5000.0, POSE_SHARE, ceiling);
         assert!((4_900_000..5_100_000).contains(&slow), "{slow}");
         // half the share of a frame twice as long: as much
-        let half = next_budget(least, 3.2e6, 1.06, 26.6, POSE_SHARE / 2.0, ceiling);
+        let half = next_budget(least, 3.2e6, 1.06, frame * 2.0, POSE_SHARE / 2.0, ceiling);
         assert!((5_900_000..6_100_000).contains(&half), "{half}");
         // nothing posed, or no measure: as it was
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
@@ -13282,6 +13289,7 @@ fn rule(v: vec4<f32>) -> f32 {{
     #[test]
     fn rt_shadows_the_pose_budget_counts_the_render_threads_time() {
         let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        let frame = 1.995 / POSE_SHARE;
         let mut paced = Paced::new(std::time::Instant::now());
         // nothing measured yet: no time
         assert_eq!(paced.cpu_ms(3.2e6), 0.0);
@@ -13299,7 +13307,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // the card is the slower of the two: its time decides, as before
         let gpu = 1.06;
         assert_eq!(pose_cost(gpu, paced.cpu_ms(3.2e6)), gpu);
-        let fits = next_budget(least, 3.2e6, pose_cost(gpu, paced.cpu_ms(3.2e6)), 13.3, POSE_SHARE, ceiling);
+        let fits = next_budget(least, 3.2e6, pose_cost(gpu, paced.cpu_ms(3.2e6)), frame, POSE_SHARE, ceiling);
         assert!((5_900_000..6_100_000).contains(&fits), "{fits}");
         // the render thread is the slower: the budget comes down to what it
         // encodes in the share, though the card had the time for more
@@ -13307,7 +13315,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         slow.posed(10_500_000, 2_250);
         let cost = pose_cost(1.0, slow.cpu_ms(10.5e6));
         assert!((cost - 2.25).abs() < 1e-9, "{cost}");
-        let down = next_budget(ceiling, 10.5e6, cost, 13.3, POSE_SHARE, ceiling);
+        let down = next_budget(ceiling, 10.5e6, cost, frame, POSE_SHARE, ceiling);
         assert!((9_200_000..9_400_000).contains(&down), "{down}");
         // a time that is no number leaves the card's
         assert_eq!(pose_cost(gpu, f64::NAN), gpu);

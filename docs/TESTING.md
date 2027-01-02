@@ -17899,7 +17899,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The triangle corners (three a triangle) the ray tracer builds again in a frame held at that count for this launch (`4`: the least) |
-| `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
+| `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 7 by default) |
 | `AURORA_RT_POSE_EVERY=<frames>` | The avatars' traced levels built again one frame in that many only, the nearest avatar's included: on the avatar in view, what a group does to a card with no time to pose it whole |
 | `AURORA_RT_LIFT=skin\|late` | Where a traced ray starts, held for this launch: at the skin whatever waits, or as far off everywhere as where an avatar's level is late |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
@@ -18218,11 +18218,18 @@ What the inventory must show with these scenarios:
     AURORA_FPS_LIMIT=30` and `AURORA_RT_AB=shared,off` then `shared,on`
     (one launch each: the levels are made again at each change, so the
     first seconds of a half are not its pace), the `rt shadows:` line
-    said, on an RTX 4090 (2027-01-01): `26 built last frame: 286 faces,
-    16309020 vertices posed for 5436340 triangles; 108 left waiting at
-    most`, in 1.3 ms of posing and 1.6 ms of builds, taken out; and `122
-    built last frame: 1342 faces, 13007640 vertices posed for 25508980
-    triangles; 0 left waiting at most`, in 0.6 ms and 2.0 ms, with it. A
+    said, on an RTX 4090 (2027-01-01), with `AURORA_RT_POSE_SHARE=15`,
+    the share of a frame the builds had before: `26 built last frame: 286
+    faces, 16309020 vertices posed for 5436340 triangles; 108 left waiting
+    at most`, in 1.3 ms of posing and 1.6 ms of builds, taken out; and
+    `122 built last frame: 1342 faces, 13007640 vertices posed for
+    25508980 triangles; 0 left waiting at most`, in 0.6 ms and 2.0 ms,
+    with it. At the share of today (7 %), with it: `40 built last frame:
+    410 faces, 3945156 vertices posed for 7736438 triangles; 94 left
+    waiting at most, for 5 frames at most`, in 0.4 ms and 1.7 ms; taken
+    out, 13 built a frame and 134 waiting, for 24 frames at most, in
+    0.6 ms and 1.0 ms: to compare with what a frame built before this
+    share, give the 15. A
     skeleton with a vertex that is not a number keeps a triangle a thread
     (rt_pose_guard.wgsl, rt_shadows.rs `Found`), as does a face whose
     mesh has a vertex an index.
@@ -18451,9 +18458,9 @@ What the inventory must show with these scenarios:
   `pose_budget`): the avatars the ray tracer poses and builds again in a
   frame fit in a budget of triangle corners (three a triangle), 4.2
   million at the least and more where the card is measured to pose and
-  build them in 15 % of a frame (`next_budget`, every 240 frames; a card
+  build them in 7 % of a frame (`next_budget`, every 240 frames; a card
   without timestamps keeps the least), and the render thread to encode
-  them in 15 % of one too: the longer of the two times is what counts
+  them in 7 % of one too: the longer of the two times is what counts
   (`pose_cost`), up to six times the vertices the
   posed buffer holds (16.7 million on a card that holds 256 MB in a
   buffer: `budget_most`). The buffer's room is counted apart, in
