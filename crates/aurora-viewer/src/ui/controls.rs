@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
-//   newview/llagentcamera.h, llui/llf32uictrl.cpp, llui/llf32uictrl.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   llui/llf32uictrl.cpp, llui/llf32uictrl.h,
 //   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
 //   newview/llfloatercamerapresets.cpp, newview/llfloatercamerapresets.h,
 //   llui/llfloaterreg.cpp, llui/llfloaterreg.h,
@@ -10,8 +11,18 @@
 //   newview/llmoveview.cpp, llui/llslider.cpp, llui/llslider.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Chanayane (FS:Chanayane, camera roll from Alchemy) and
+//     with changes by Chanayane (FS:Chanayane, camera roll from Alchemy),
 //     Ansariel Hiller (FS:Ansariel, view reset button and small camera window)
+//     and PanteraPolnocy (FS:PP, third person view, FIRE-32595)
+//   [Firestorm] newview/skins/default/xui/en/floater_camera.xml,
+//   newview/skins/default/xui/en/floater_fs_camera_small.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Chanayane (FS:Chanayane, camera roll from Alchemy) and
+//     PanteraPolnocy (third person view, FIRE-32595)
+//   [Firestorm] newview/skins/default/xui/en/floater_moveview.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -102,6 +113,10 @@ const SMALL_ZOOM_TRAVEL: f32 = 200.0;
 /// default increment (LLSlider::handleKeyHere, handleScrollWheel).
 const SMALL_ZOOM_STEP: f32 = 0.1;
 const SMALL_ROLL: f32 = 12.0;
+/// The Aurora compact window's angle between its roll buttons: room for
+/// "-180.0°" at the normal text size.
+const COMPACT_ANGLE_W: f32 = 44.0;
+const ANGLE_FONT: f32 = 11.0;
 /// Room between two items of a row of buttons.
 const ROW_GAP: f32 = 4.0;
 const BUTTON_H: f32 = 26.0;
@@ -473,9 +488,10 @@ impl ControlsUi {
             .auto_height()
             .compact_when_minimized(COMPACT_WIDTH + 20.0)
             .show(ctx, p, &mut open, |ui| {
-                // minimized: the camera's joysticks, zoom and roll (the
-                // mockup's compact window), the movement pad, or the free
-                // camera's joysticks, speed and way back
+                // minimized: the camera's joysticks and zoom (the mockup's
+                // compact window) with the roll, the views and the tools in
+                // one row under them, the movement pad, or the free camera's
+                // joysticks, speed and way back
                 if widgets::floater_minimized(ui.ctx(), WINDOW) {
                     match (view.free, self.tab) {
                         (Some(free), _) => free_compact(ui, p, view, free, &mut out),
@@ -484,7 +500,7 @@ impl ControlsUi {
                         (None, Tab::Movement) => classic_movement(ui, p, view, &mut out),
                         (None, Tab::Camera) => {
                             sticks(ui, p, view, &mut out, COMPACT_WIDTH);
-                            roll_controls(ui, p, view, &mut out);
+                            compact_row(ui, p, view, &mut out);
                         }
                     }
                 } else {
@@ -961,8 +977,7 @@ fn roll_controls(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) 
                 ("rotate-clockwise-2", aurora_i18n::tr!("controls-roll-right"), 1.0),
             ] {
                 if direction > 0.0 {
-                    let degrees = (view.roll.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
-                    let angle = format!("{}°", aurora_i18n::number(f64::from(degrees), 1));
+                    let angle = roll_angle(view.roll);
                     let text = aurora_i18n::tr!("controls-roll-angle", angle = angle.as_str());
                     if widgets::action_button(
                         ui,
@@ -988,6 +1003,12 @@ fn roll_controls(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) 
             }
         });
     });
+}
+
+/// The camera's roll as the window writes it: "-12.5°".
+fn roll_angle(roll: f32) -> String {
+    let degrees = (roll.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+    format!("{}°", aurora_i18n::number(f64::from(degrees), 1))
 }
 
 /// A roll button held: the camera rolls `direction` (-1 left, 1 right),
@@ -1533,34 +1554,7 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     let room = ui.available_size().max(Vec2::new(SMALL_BODY, SMALL_ROW + SMALL_STICK));
     let (body, _) = ui.allocate_exact_size(room, Sense::hover());
     let at = SmallCamera::sized(body.min, body.size());
-    let presets = [
-        (CameraPreset::Front, "user-circle"),
-        (CameraPreset::Side, "user-square"),
-        (CameraPreset::Rear, "user"),
-        (CameraPreset::Shoulder, "user-scan"),
-    ];
-    for (rect, (preset, icon)) in at.views.into_iter().zip(presets) {
-        let button = small_button(ui, p, rect, icon, &view_tip(preset), view.preset == preset);
-        view_menu(&button, p, view, preset, out);
-        if button.clicked() {
-            out.actions.push(ControlAction::Preset(preset));
-        }
-    }
-    let [object, mouselook, reset] = at.tools;
-    if small_button(ui, p, object, "box", aurora_i18n::tr!("controls-object-view-tip"), view.object_view).clicked() {
-        out.actions.push(ControlAction::ObjectView);
-    }
-    let look = match pad_binding(view.keys, Action::Mouselook) {
-        Some(b) => format!("{} ({})", aurora_i18n::tr!("common-mouselook"), b.label()),
-        None => aurora_i18n::tr!("common-mouselook").to_owned(),
-    };
-    if small_button(ui, p, mouselook, "eye-filled", &look, view.mouselook).clicked() {
-        out.actions.push(ControlAction::Mouselook);
-    }
-    // reset_view of floater_fs_camera_small.xml
-    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-rear-view"), false).clicked() {
-        out.actions.push(ControlAction::ResetCamera);
-    }
+    small_views(ui, p, view, at.views, at.tools, false, out);
     let orbit = joystick(ui, p, at.sticks.orbit, "rotate-360", aurora_i18n::tr!("controls-orbit-tip"));
     if orbit.center {
         out.actions.push(ControlAction::ResetOrbit);
@@ -1590,13 +1584,140 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     // after the orbit joystick, so that a press in a corner rolls; greyed
     // in mouselook, as the full window's, still taking the press there
     // rather than letting it orbit
-    for (rect, icon, label, direction) in [
-        (at.roll_left, "rotate-2", aurora_i18n::tr!("controls-roll-left"), -1.0),
-        (at.roll_right, "rotate-clockwise-2", aurora_i18n::tr!("controls-roll-right"), 1.0),
-    ] {
-        let response = small_hold(ui, p, rect, icon, label, !view.mouselook);
-        if !view.mouselook {
-            roll_held(ui, &response, direction, out);
+    small_roll(ui, p, view, at.roll_left, -1.0, false, out);
+    small_roll(ui, p, view, at.roll_right, 1.0, false, out);
+}
+
+/// The seven 18 px buttons of floater_fs_camera_small.xml, in both styles'
+/// compact windows: the four views, a right click saving or restoring them,
+/// then object view, mouselook and reset view. `aurora`: see `small_button`.
+fn small_views(ui: &mut egui::Ui, p: &Palette, view: &View, views: [Rect; 4], tools: [Rect; 3], aurora: bool, out: &mut Output) {
+    let presets = [
+        (CameraPreset::Front, "user-circle"),
+        (CameraPreset::Side, "user-square"),
+        (CameraPreset::Rear, "user"),
+        (CameraPreset::Shoulder, "user-scan"),
+    ];
+    for (rect, (preset, icon)) in views.into_iter().zip(presets) {
+        let button = small_button(ui, p, rect, icon, &view_tip(preset), view.preset == preset, aurora);
+        view_menu(&button, p, view, preset, out);
+        if button.clicked() {
+            out.actions.push(ControlAction::Preset(preset));
+        }
+    }
+    let [object, mouselook, reset] = tools;
+    let tip = aurora_i18n::tr!("controls-object-view-tip");
+    if small_button(ui, p, object, "box", tip, view.object_view, aurora).clicked() {
+        out.actions.push(ControlAction::ObjectView);
+    }
+    let look = match pad_binding(view.keys, Action::Mouselook) {
+        Some(b) => format!("{} ({})", aurora_i18n::tr!("common-mouselook"), b.label()),
+        None => aurora_i18n::tr!("common-mouselook").to_owned(),
+    };
+    if small_button(ui, p, mouselook, "eye-filled", &look, view.mouselook, aurora).clicked() {
+        out.actions.push(ControlAction::Mouselook);
+    }
+    // reset_view of floater_fs_camera_small.xml
+    let tip = aurora_i18n::tr!("controls-reset-rear-view");
+    if small_button(ui, p, reset, "refresh", tip, false, aurora).clicked() {
+        out.actions.push(ControlAction::ResetCamera);
+    }
+}
+
+/// A roll button of the compact windows (`direction`: -1 left, 1 right),
+/// greyed in mouselook. `aurora`: see `small_hold`.
+fn small_roll(ui: &mut egui::Ui, p: &Palette, view: &View, rect: Rect, direction: f32, aurora: bool, out: &mut Output) {
+    let (icon, label) = if direction < 0.0 {
+        ("rotate-2", aurora_i18n::tr!("controls-roll-left"))
+    } else {
+        ("rotate-clockwise-2", aurora_i18n::tr!("controls-roll-right"))
+    };
+    let response = small_hold(ui, p, rect, icon, label, !view.mouselook, aurora);
+    if !view.mouselook {
+        roll_held(ui, &response, direction, out);
+    }
+}
+
+/// The row under the joysticks of the Aurora compact window: the roll on the
+/// left, under the orbit joystick it goes with, then the views and the tools
+/// of Firestorm's small camera window (floater_fs_camera_small.xml). One row
+/// for all, so that they add nothing to the window's size.
+fn compact_row(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
+    let (row, _) = ui.allocate_exact_size(Vec2::new(COMPACT_WIDTH, SMALL_BUTTON), Sense::hover());
+    let at = CompactRow::new(row.min);
+    small_roll(ui, p, view, at.roll_left, -1.0, true, out);
+    if small_angle(ui, p, at.angle, view.roll, !view.mouselook) {
+        out.actions.push(ControlAction::LevelRoll);
+    }
+    small_roll(ui, p, view, at.roll_right, 1.0, true, out);
+    small_views(ui, p, view, at.views, at.tools, true, out);
+}
+
+/// The camera's roll between the compact window's roll buttons; a click
+/// levels it, as the full window's angle button. The number alone, made
+/// smaller where a large text size leaves it no room.
+fn small_angle(ui: &mut egui::Ui, p: &Palette, rect: Rect, roll: f32, enabled: bool) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with("small_angle"), Sense::click());
+    let angle = roll_angle(roll);
+    let hot = enabled && (resp.hovered() || resp.has_focus());
+    let fill = if hot { p.raised.gamma_multiply(1.3) } else { p.raised };
+    let ink = if enabled { p.ink } else { p.muted_dim };
+    let layout = |size: f32| ui.painter().layout_no_wrap(angle.clone(), FontId::proportional(size), ink);
+    let mut galley = layout(ANGLE_FONT);
+    let room = rect.size() - Vec2::new(4.0, 0.0);
+    let fit = (room.x / galley.size().x).min(room.y / galley.size().y);
+    if fit < 1.0 {
+        galley = layout((ANGLE_FONT * fit).floor());
+    }
+    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
+    contrast_edge(ui, p, rect, hot, enabled);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+    let resp = resp.on_hover_text(aurora_i18n::tr!("controls-roll-level"));
+    let label = aurora_i18n::tr!("controls-roll-angle", angle = angle.as_str());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    enabled && resp.clicked()
+}
+
+/// The border of `widgets::action_button` in high contrast, on the compact
+/// row's buttons and angle.
+fn contrast_edge(ui: &egui::Ui, p: &Palette, rect: Rect, hot: bool, enabled: bool) {
+    if p.high_contrast {
+        let edge = if hot { p.ink } else { p.muted_dim };
+        let edge = edge.gamma_multiply(if enabled { 1.0 } else { 0.45 });
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        ui.painter()
+            .rect_stroke(rect, radius, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    }
+}
+
+/// Where the parts of the Aurora compact window's row sit, from its top left
+/// corner: three groups (the roll, the views, the tools) of 18 px buttons,
+/// spread over `COMPACT_WIDTH`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CompactRow {
+    roll_left: Rect,
+    angle: Rect,
+    roll_right: Rect,
+    /// Front, side, rear and over the shoulder.
+    views: [Rect; 4],
+    /// Object view, mouselook and reset view.
+    tools: [Rect; 3],
+}
+
+impl CompactRow {
+    fn new(min: Pos2) -> CompactRow {
+        let step = SMALL_BUTTON + SMALL_BUTTON_GAP;
+        let at = |left: f32, width: f32| Rect::from_min_size(egui::pos2(min.x + left, min.y), Vec2::new(width, SMALL_BUTTON));
+        let roll = 2.0 * step + COMPACT_ANGLE_W;
+        let views = 4.0 * step - SMALL_BUTTON_GAP;
+        let tools = 3.0 * step - SMALL_BUTTON_GAP;
+        let gap = (COMPACT_WIDTH - roll - views - tools) / 2.0;
+        CompactRow {
+            roll_left: at(0.0, SMALL_BUTTON),
+            angle: at(step, COMPACT_ANGLE_W),
+            roll_right: at(roll - SMALL_BUTTON, SMALL_BUTTON),
+            views: std::array::from_fn(|i| at(roll + gap + i as f32 * step, SMALL_BUTTON)),
+            tools: std::array::from_fn(|i| at(COMPACT_WIDTH - tools + i as f32 * step, SMALL_BUTTON)),
         }
     }
 }
@@ -1722,47 +1843,65 @@ impl SmallCamera {
     }
 }
 
-/// One of the small camera window's 18 px buttons: its icon on the field,
+/// One of the compact camera windows' 18 px buttons: its icon on the field,
 /// on the accent while `on` (the view shown, object view, mouselook), named
 /// `tip` for its tooltip and screen readers. Placed at `rect`, unlike
 /// `widgets::icon_toggle_sized`, and its response kept for the views'
-/// right click.
-fn small_button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, tip: &str, on: bool) -> egui::Response {
+/// right click. `aurora`: shows the keyboard focus and is edged in high
+/// contrast, as `small_hold`.
+fn small_button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, tip: &str, on: bool, aurora: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with(("small", icon)), Sense::click());
+    let focused = aurora && resp.has_focus();
+    let hot = resp.hovered() || focused;
     let fill = if on {
         p.violet
-    } else if resp.hovered() {
+    } else if hot {
         p.raised
     } else {
         p.field
     };
-    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rect, radius, fill);
+    if focused && on {
+        // the accent stays that of the button on: an edge says the focus
+        let edge = egui::Stroke::new(1.0, p.on_accent);
+        ui.painter().rect_stroke(rect, radius, edge, egui::StrokeKind::Inside);
+    } else if aurora && !on {
+        contrast_edge(ui, p, rect, hot, true);
+    }
     paint_icon(ui, icon, rect.center(), 14.0, if on { p.on_accent } else { p.ink });
     let resp = resp.on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     resp
 }
 
-/// A roll button in a corner of the small window's orbit joystick: held,
-/// it rolls (`roll_held`); greyed when not `enabled`.
-fn small_hold(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, label: &str, enabled: bool) -> egui::Response {
+/// A roll button of the compact camera windows (in a corner of the small
+/// window's orbit joystick, in the Aurora window's row): held, it rolls
+/// (`roll_held`); greyed when not `enabled`. `aurora`: lit by the keyboard
+/// focus and edged in high contrast, as the full window's roll buttons.
+fn small_hold(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, label: &str, enabled: bool, aurora: bool) -> egui::Response {
     // a sustained press belongs to this control, as `roll_controls` says
     let resp = ui.interact(rect, ui.scope_id().with(("small", icon)), Sense::click_and_drag());
     let held = enabled && resp.is_pointer_button_down_on();
+    let hot = enabled && (resp.hovered() || (aurora && resp.has_focus()));
     let fill = if held {
         p.violet
-    } else if resp.hovered() && enabled {
+    } else if hot {
         p.raised.gamma_multiply(1.3)
     } else {
         p.raised
     };
     ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
+    if aurora && !held {
+        contrast_edge(ui, p, rect, hot, enabled);
+    }
     let ink = match (held, enabled) {
         (true, _) => p.on_accent,
         (false, true) => p.ink,
         (false, false) => p.muted_dim,
     };
-    paint_icon(ui, icon, rect.center(), 10.0, ink);
+    // 10 px on the small window's 12 px buttons, 14 px on the Aurora one's
+    paint_icon(ui, icon, rect.center(), (rect.height() - 2.0).min(14.0), ink);
     let resp = resp.on_hover_text(label);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
@@ -3642,6 +3781,208 @@ mod tests {
         assert_eq!(click(&mut time, at.tools[0]), vec![ControlAction::ObjectView]);
         assert_eq!(click(&mut time, at.tools[1]), vec![ControlAction::Mouselook]);
         assert_eq!(click(&mut time, at.tools[2]), vec![ControlAction::ResetCamera]);
+    }
+
+    /// The row of the Aurora compact camera window, a frame with `events`:
+    /// where it is, its shapes and what it gives.
+    fn compact_frame(
+        ctx: &egui::Context,
+        p: &Palette,
+        time: f64,
+        events: Vec<egui::Event>,
+        roll: f32,
+        mouselook: bool,
+    ) -> (Rect, Vec<egui::epaint::ClippedShape>, Output) {
+        let keys = KeyBindings::default();
+        let views = SavedViews::default();
+        let view = View {
+            zoom: 0.5,
+            roll,
+            preset: CameraPreset::Rear,
+            shots: &[],
+            views: &views,
+            flying: false,
+            always_run: false,
+            seated: false,
+            run_locked: false,
+            fly_locked: false,
+            stand_locked: false,
+            mouselook,
+            object_view: false,
+            keys: &keys,
+            free: None,
+        };
+        let mut out = Output::default();
+        let mut row = Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let min = ui.cursor().min;
+                compact_row(ui, p, &view, &mut out);
+                row = Rect::from_min_size(min, ui.min_rect().max - min);
+            },
+        );
+        output.textures_delta.clear();
+        (row, output.shapes, out)
+    }
+
+    /// The compact row takes the joysticks' width and one 18 px line: its
+    /// parts follow each other from edge to edge, none over another.
+    #[test]
+    fn the_compact_row_fits_under_the_joysticks() {
+        let min = Pos2::new(10.0, 20.0);
+        let at = CompactRow::new(min);
+        let row = Rect::from_min_size(min, Vec2::new(COMPACT_WIDTH, SMALL_BUTTON));
+        let mut parts = vec![at.roll_left, at.angle, at.roll_right];
+        parts.extend(at.views);
+        parts.extend(at.tools);
+        assert_eq!(parts[0].left(), row.left());
+        assert_eq!(parts.last().unwrap().right(), row.right());
+        for part in &parts {
+            assert!(row.contains_rect(*part), "{part:?} out of {row:?}");
+        }
+        for pair in parts.windows(2) {
+            assert!(pair[1].left() - pair[0].right() >= SMALL_BUTTON_GAP, "{pair:?}");
+        }
+        // the roll is the group under the orbit joystick
+        let orbit = SticksRow::new(Rect::from_min_size(min, Vec2::new(COMPACT_WIDTH, STICK))).orbit;
+        assert!(orbit.x_range().contains(at.angle.center().x));
+        // lower than the roll row it replaced: the window is no taller
+        const { assert!(SMALL_BUTTON <= BUTTON_H) }
+    }
+
+    /// The compact row does what the full tab's buttons do, and the roll is
+    /// greyed in mouselook as there.
+    #[test]
+    fn the_compact_row_takes_the_views_the_tools_and_the_roll() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut time = 0.0;
+        let mut frame = |events, mouselook| {
+            time += 0.05;
+            compact_frame(&ctx, &p, time, events, 0.2, mouselook)
+        };
+        let (row, ..) = frame(vec![], false);
+        let at = CompactRow::new(row.min);
+        let press = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let mut click = |rect: Rect, mouselook| {
+            frame(vec![egui::Event::PointerMoved(rect.center())], mouselook);
+            let down = frame(press(rect.center(), true), mouselook).2.actions;
+            let up = frame(press(rect.center(), false), mouselook).2.actions;
+            (down, up)
+        };
+        for (rect, action) in [
+            (at.views[0], ControlAction::Preset(CameraPreset::Front)),
+            (at.views[1], ControlAction::Preset(CameraPreset::Side)),
+            (at.views[2], ControlAction::Preset(CameraPreset::Rear)),
+            (at.views[3], ControlAction::Preset(CameraPreset::Shoulder)),
+            (at.tools[0], ControlAction::ObjectView),
+            (at.tools[1], ControlAction::Mouselook),
+            (at.tools[2], ControlAction::ResetCamera),
+            (at.angle, ControlAction::LevelRoll),
+        ] {
+            assert_eq!(click(rect, false), (vec![], vec![action]));
+        }
+        for (rect, sign) in [(at.roll_left, -1.0), (at.roll_right, 1.0)] {
+            let (down, _) = click(rect, false);
+            assert!(matches!(down.as_slice(), [ControlAction::RollBy(v)] if v * sign > 0.0), "{down:?}");
+        }
+        for rect in [at.roll_left, at.angle, at.roll_right] {
+            assert_eq!(click(rect, true), (vec![], vec![]), "no roll in mouselook");
+        }
+        // still there to leave mouselook
+        assert_eq!(click(at.tools[1], true).1, vec![ControlAction::Mouselook]);
+    }
+
+    /// The keyboard goes through the row from left to right, each button and
+    /// the angle lit in turn, the view shown too, and high contrast edges
+    /// those that are not on, as the full window's buttons.
+    #[test]
+    fn the_compact_row_shows_the_keyboard_focus_and_high_contrast() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut p = theme.palette();
+        let faces = |shapes: &[egui::epaint::ClippedShape], rect: Rect| {
+            shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(face) if face.rect == rect => Some((face.fill, face.stroke.width)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (row, at_rest, _) = compact_frame(&ctx, &p, 0.0, vec![], 0.0, false);
+        let at = CompactRow::new(row.min);
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut parts = vec![at.roll_left, at.angle, at.roll_right];
+        parts.extend(at.views.into_iter().chain(at.tools));
+        for (i, focused) in parts.iter().enumerate() {
+            let time = 0.1 * (i + 1) as f64;
+            compact_frame(&ctx, &p, time, vec![tab.clone()], 0.0, false);
+            let (_, shapes, _) = compact_frame(&ctx, &p, time + 0.05, vec![], 0.0, false);
+            for part in &parts {
+                let lit = faces(&shapes, *part) != faces(&at_rest, *part);
+                assert_eq!(lit, part == focused, "tab {i}: {part:?}");
+            }
+        }
+        p.high_contrast = true;
+        let (_, shapes, _) = compact_frame(&ctx, &p, 2.0, vec![], 0.0, false);
+        for part in parts {
+            let faces = faces(&shapes, part);
+            let on = faces[0].0 == p.violet;
+            assert!(on || faces.iter().any(|face| face.1 > 0.0), "{part:?} has no edge");
+        }
+    }
+
+    /// The widest angle stays between the roll buttons, at every text size,
+    /// and the row keeps its height.
+    #[test]
+    fn the_compact_angle_fits_between_the_roll_buttons() {
+        for scale in [0.5, 1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, scale);
+            let p = theme.palette();
+            let roll = (-179.9_f32).to_radians();
+            compact_frame(&ctx, &p, 0.0, vec![], roll, false);
+            let (row, shapes, _) = compact_frame(&ctx, &p, 0.1, vec![], roll, false);
+            assert_eq!(row.size(), Vec2::new(COMPACT_WIDTH, SMALL_BUTTON), "scale {scale}");
+            let angle = CompactRow::new(row.min).angle;
+            let text = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == roll_angle(roll) => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .expect("the angle is written");
+            assert!(angle.expand(0.5).contains_rect(text), "scale {scale}: {text:?} in {angle:?}");
+        }
     }
 
     #[test]

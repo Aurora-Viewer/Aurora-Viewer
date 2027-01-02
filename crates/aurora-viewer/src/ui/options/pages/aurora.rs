@@ -375,7 +375,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.subs(false, |cx| {
                 cx.toggle(
                     tr!("ui-options-aurora-controls-compact"),
-                    tr!("ui-options-aurora-controls-compact-help"),
+                    tr!("ui-options-aurora-controls-compact-camera-help"),
                     &field!(compact_controls),
                 );
                 cx.greyed(classic_controls);
