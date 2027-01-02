@@ -65,7 +65,7 @@ try {
     if (!$artifact) { throw 'Cargo did not report a catalog_delta executable.' }
 
     $null = New-Item -ItemType Directory -Path $reports -Force
-    # If a catalogue fails, no report of an earlier run may pass for a new one.
+    # If a run fails here, an old report of these catalogues may not pass as new.
     foreach ($catalog in $catalogs) {
         $report = Join-Path $reports ($catalog.BaseName + '.txt')
         if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -Force }
