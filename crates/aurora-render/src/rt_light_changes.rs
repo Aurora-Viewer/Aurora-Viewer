@@ -65,6 +65,10 @@ pub(crate) struct SkyLight {
     pub share: f32,
     /// The reflection gain, which the hits take on what their faces mirror.
     pub mirror: f32,
+    /// The luminance of the three colours before the ambient gain, times the
+    /// reflection gain: what the hits mirror (rt_light.wgsl `sky_mirrored`),
+    /// which the ambient gain leaves alone.
+    pub mirrored: f32,
 }
 
 impl SkyLight {
@@ -82,6 +86,7 @@ impl SkyLight {
             ground: rgb(ground) * ground[3],
             share,
             mirror: horizon[3],
+            mirrored: (rgb(zenith) + rgb(horizon) + rgb(ground)).dot(LUMINANCE).max(0.0) * horizon[3],
         }
     }
 
@@ -171,8 +176,9 @@ fn mattering(light: f32, reach: f32, falloff: f32, sky: f32) -> f32 {
 
 /// Whether the sun's or the sky's light is a quarter from what the history
 /// holds, the sun elsewhere, the hits' share of the ambient a quarter of it
-/// away (another sky's probe ambiance), or the reflection gain a quarter
-/// from it.
+/// away (another sky's probe ambiance), the reflection gain a quarter from
+/// it, or what the hits mirror of the sky, which at an ambient gain of zero
+/// no other of these follows.
 fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
     let turned = match (then.sun, now.sun) {
         (Some(a), Some(b)) => a.angle_between(b) > SUN_TURN,
@@ -183,6 +189,7 @@ fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
         || changed(then.skylight(), now.skylight())
         || (now.share - then.share).abs() > CHANGE
         || changed(then.mirror, now.mirror)
+        || changed(then.mirrored, now.mirrored)
 }
 
 /// `then` a frame's share nearer `now`, as the history takes a frame.
@@ -198,6 +205,7 @@ fn followed(then: &SkyLight, now: &SkyLight, follow: f32) -> SkyLight {
         ground: then.ground.lerp(now.ground, follow),
         share: then.share + (now.share - then.share) * follow,
         mirror: then.mirror + (now.mirror - then.mirror) * follow,
+        mirrored: then.mirrored + (now.mirrored - then.mirrored) * follow,
     }
 }
 
@@ -383,6 +391,7 @@ mod tests {
             ground: Vec3::ZERO,
             share: 1.0,
             mirror: 1.0,
+            mirrored: 0.0,
         }
     }
 
@@ -395,6 +404,7 @@ mod tests {
             ground: Vec3::splat(0.2),
             share: 1.0,
             mirror: 1.0,
+            mirrored: 1.1,
         }
     }
 
@@ -606,6 +616,20 @@ mod tests {
     fn a_jump_of_the_reflection_gain_is_a_change_everywhere() {
         let mut c = started(&[], noon());
         assert!(step(&mut c, &[], SkyLight { mirror: 3.0, ..noon() }).everywhere);
+    }
+
+    #[test]
+    fn at_no_ambient_a_change_of_what_the_hits_mirror_is_still_a_change() {
+        let row = [0.5, 0.5, 0.5, 0.0];
+        let of = |colour: f32, reflection: f32| {
+            let c = [colour, colour, colour, 0.0];
+            SkyLight::of_frame(None, row, [c, [colour, colour, colour, reflection], c], 1.0)
+        };
+        let mut c = started(&[], of(0.5, 1.0));
+        assert!(step(&mut c, &[], of(1.0, 1.0)).everywhere);
+        // with no reflection gain either, the hits take nothing of the sky
+        let mut c = started(&[], of(0.5, 0.0));
+        assert!(!step(&mut c, &[], of(1.0, 0.0)).everywhere);
     }
 
     #[test]
