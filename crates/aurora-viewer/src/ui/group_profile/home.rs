@@ -207,7 +207,9 @@ fn online(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &V
                     st.want_pic(m.id);
                 }
                 widgets::avatar_disc(ui, p, pic, pics, &name, false);
-                let status = match crate::ui::presence::of_in(world, NameScope::Roster, &m.id) {
+                // the group says they are online: the scene only adds away and
+                // do not disturb, so not the friend list's word (`of_in`)
+                let status = match crate::ui::presence::of(world, &m.id) {
                     crate::ui::presence::Status::Away => crate::ui::presence::Status::Away,
                     crate::ui::presence::Status::Busy => crate::ui::presence::Status::Busy,
                     _ => crate::ui::presence::Status::Online,

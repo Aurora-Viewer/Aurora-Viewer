@@ -225,8 +225,9 @@ fn avatar(owner: &mut GroupWindow, ui: &egui::Ui, c: &Ctx, env: &Env, rect: Rect
         owner.want_pic(id);
     }
     widgets::avatar_disc(ui, c.p, rect, pic, name, false);
-    // what the scene or the friend list says, else what the group says
-    let status = match crate::ui::presence::of_in(c.world, NameScope::Roster, &id) {
+    // what the scene or the friend list says, else what the group says (it
+    // has its own word on who is online, so not `of_in`)
+    let status = match crate::ui::presence::of(c.world, &id) {
         crate::ui::presence::Status::Unknown | crate::ui::presence::Status::Offline if online => crate::ui::presence::Status::Online,
         crate::ui::presence::Status::Unknown => crate::ui::presence::Status::Offline,
         s => s,

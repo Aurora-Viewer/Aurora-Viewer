@@ -35,8 +35,8 @@
 //! 4. Anyone else is unknown.
 //!
 //! A list of people known besides the world (friends, contact sets, recent
-//! people) turns the first two around for a friend (`of_in`): one the
-//! friend list says is offline is offline there, even around us.
+//! people) puts the friend list first for a friend (`of_in`): one it says is
+//! offline is offline there, even around us or after an automatic response.
 
 use crate::theme::Palette;
 use crate::world::World;

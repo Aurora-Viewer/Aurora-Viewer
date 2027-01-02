@@ -6,6 +6,7 @@
 //   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, status of a friend who hides it, FIRE-32184)
 //   newview/skins/default/xui/en/panel_profile_classified.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

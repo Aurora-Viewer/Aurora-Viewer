@@ -8,6 +8,7 @@
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, contact sets in profiles)
+//     with changes by Zi Ree (FS:Zi, status of a friend who hides it, FIRE-32184)
 //   [Alchemy] newview/llprofileimagectrl.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -212,9 +213,11 @@ fn names_line(world: &World, scope: NameScope, id: &Uuid, shown: &str) -> Vec<St
 /// profile reply said. A friend the friend list says is offline is never
 /// told online from the scene, even when they stand around us (they went
 /// invisible, #7784): Firestorm's, Alchemy's and the Second Life viewer's
-/// profiles take a friend's status from the friend list alone
-/// (LLPanelProfileSecondLife::updateOnlineStatus,
-/// indra/newview/llpanelprofile.cpp), and so does the classic window.
+/// profiles never look at who is around. They take a friend's status from
+/// the friend list, then from the reply
+/// (LLPanelProfileSecondLife::updateOnlineStatus and
+/// processProfileProperties, indra/newview/llpanelprofile.cpp); here the
+/// friend list wins over the reply, as in the classic window.
 fn status_of(world: &World, id: &Uuid, own: bool, profile: Option<&AvatarProfile>, friend: Option<&Friend>) -> Status {
     if own {
         return Status::Online;
