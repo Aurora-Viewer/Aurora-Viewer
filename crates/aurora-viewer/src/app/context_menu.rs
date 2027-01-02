@@ -604,6 +604,23 @@ impl App {
         f.inventory_hidden = w.rlva.has("showinv");
         f.attachment_item = w.objects.get(root).and_then(|o| o.attachment_item_id());
         f.blocked = w.object_block_entry(&o.full_id).is_some();
+        f.worn_motion = self.scene.worn_motion_info(idx).map(|(item, info)| {
+            use aurora_cloth::classify::Why;
+            let why = match info.why {
+                Why::Empty => aurora_i18n::tr!("worn-motion-why-empty"),
+                Why::Face => aurora_i18n::tr!("worn-motion-why-face"),
+                Why::Fingers => aurora_i18n::tr!("worn-motion-why-fingers"),
+                Why::WholeBody => aurora_i18n::tr!("worn-motion-why-body"),
+                Why::LongHair => aurora_i18n::tr!("worn-motion-why-long-hair"),
+                Why::ShortHang => aurora_i18n::tr!("worn-motion-why-short-hang"),
+                Why::OnHead => aurora_i18n::tr!("worn-motion-why-on-head"),
+                Why::Hangs => aurora_i18n::tr!("worn-motion-why-hangs"),
+                Why::StandsOffLegs => aurora_i18n::tr!("worn-motion-why-stands-off-legs"),
+                Why::StandsOff => aurora_i18n::tr!("worn-motion-why-stands-off"),
+                Why::Clings => aurora_i18n::tr!("worn-motion-why-clings"),
+            };
+            (item, info.moves, why.to_string())
+        });
         f.name = props.map(|p| p.name.clone()).unwrap_or_default();
         if let Some(root) = w.hud_root(idx).and_then(|i| w.objects.get(i)) {
             f.local_hud_scale = Some(w.hud_scales.scale(root.full_id));
@@ -947,6 +964,10 @@ impl App {
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
+            CtxAction::SetWornMotion(item, moves) => {
+                self.settings.worn_motion_items.insert(item, moves);
+                self.settings.save();
+            }
             CtxAction::Detach(key) => {
                 if let Some(source) = self
                     .world

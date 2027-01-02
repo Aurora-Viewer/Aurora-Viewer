@@ -299,6 +299,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ForgetHudScale(..) => "ForgetHudScale",
         CtxAction::SetHudMoveLock(..) => "SetHudMoveLock",
         CtxAction::Detach(..) => "Detach",
+        CtxAction::SetWornMotion(..) => "SetWornMotion",
         CtxAction::DetachDelete(..) => "DetachDelete",
         CtxAction::AttachmentInventory(..) => "AttachmentInventory",
         CtxAction::EditAttachment(..) => "EditAttachment",

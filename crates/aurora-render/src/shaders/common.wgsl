@@ -589,6 +589,7 @@ struct DrawRecord {
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
     identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w spare
+    cloth: vec4<u32>,         // worn motion: x first binding vector, y first offset vector, z first vertex, w vertex count (0: none)
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;

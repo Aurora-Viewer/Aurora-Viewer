@@ -627,7 +627,7 @@ mod tests {
 /// seconds: a little stronger or weaker and turned a little from place to
 /// place and moment to moment (a few metres and seconds apart), so that
 /// flexis side by side do not sway in step.
-fn weather_gusting(w: Vec3, at: Vec3, clock: f32) -> Vec3 {
+pub(super) fn weather_gusting(w: Vec3, at: Vec3, clock: f32) -> Vec3 {
     let speed = w.length();
     if speed < 1e-3 {
         return w;

@@ -1221,6 +1221,11 @@ fn quality(cx: &mut Cx) {
             ],
         );
         cx.toggle(
+            tr!("ui-options-worn-motion"),
+            tr!("ui-options-worn-motion-help"),
+            &field!(worn_motion),
+        );
+        cx.toggle(
             tr!("ui-options-avatar-physics"),
             tr!("ui-options-avatar-physics-help"),
             &field!(avatar_physics),

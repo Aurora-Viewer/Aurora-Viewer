@@ -13803,6 +13803,7 @@ impl App {
             }
             self.scene.tumbleweeds.shift(shift);
             self.scene.light_pillars.shift(shift);
+            self.scene.shift_worn_motion(shift);
             self.worn_complete.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
@@ -13832,6 +13833,14 @@ impl App {
             crate::demo::wear::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::mesh_body::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::worn_motion::tick(&mut self.world, &mut self.scene, self.frame_count);
+            for (key, held) in crate::demo::worn_motion::keys(self.frame_count) {
+                if held {
+                    self.down.insert(Input::key(key));
+                } else {
+                    self.down.remove(&Input::key(key));
+                }
+            }
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::mirror::tick(&mut self.world, self.frame_count);
             crate::demo::deck::tick(&mut self.world, self.frame_count);
@@ -14749,6 +14758,10 @@ impl App {
                 detail: self.settings.avatar_physics_detail,
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
+            self.scene.set_worn_motion(crate::scene::worn_motion::Config {
+                enabled: self.settings.worn_motion || (self.demo && crate::demo::worn_motion::enables()),
+                choices: self.settings.worn_motion_items.clone(),
+            });
             self.scene.lod_factor = self.settings.lod_factor;
             self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);
             let (repair, lighten) = self.lod_options();

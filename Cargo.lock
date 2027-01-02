@@ -577,6 +577,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-cloth"
+version = "0.1.0"
+
+[[package]]
 name = "aurora-editor-sync"
 version = "0.1.0"
 dependencies = [
@@ -787,6 +791,7 @@ dependencies = [
  "aurora-assets",
  "aurora-audio",
  "aurora-child",
+ "aurora-cloth",
  "aurora-editor-sync",
  "aurora-i18n",
  "aurora-j2k",

@@ -562,6 +562,9 @@ pub mod window_size;
 /// A worn object of ours (AURORA_DEMO_WORN).
 #[path = "demo_worn.rs"]
 pub mod worn;
+/// Long hair and a skirt that worn motion moves (AURORA_DEMO_WORN_MOTION).
+#[path = "demo_worn_motion.rs"]
+pub mod worn_motion;
 
 /// The demo's base floor at `(x, y)`: the plaza top inside its disc
 /// (140,130, radius 12 m, boundary included), else the terrain. The

@@ -328,6 +328,11 @@ pub struct DrawRecord {
     /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
+    /// Worn motion (`aurora-cloth`, the viewer's `scene/worn_motion.rs`):
+    /// x first palette vector of the face's per-vertex bindings, y first
+    /// palette vector of the net's offsets, z first vertex, w vertex count
+    /// (0: the face is drawn as skinned).
+    pub cloth: [u32; 4],
 }
 
 /// The identity of a face for the order-independent transparency
@@ -391,6 +396,7 @@ impl Default for DrawRecord {
             anim_xf: [0.0; 4],
             rez: [0; 4],
             portal_clip: [0.0; 4],
+            cloth: [0; 4],
         }
     }
 }
@@ -4823,12 +4829,13 @@ mod tests {
     /// matrix, then one 16-byte vector per field).
     #[test]
     fn draw_record_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<DrawRecord>(), 64 + 15 * 16);
+        assert_eq!(std::mem::size_of::<DrawRecord>(), 64 + 16 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, anim), 64 + 10 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, anim_xf), 64 + 11 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, rez), 64 + 12 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, portal_clip), 64 + 13 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, identity), 64 + 14 * 16);
+        assert_eq!(std::mem::offset_of!(DrawRecord, cloth), 64 + 15 * 16);
         let wgsl = crate::common_wgsl();
         let start = wgsl.find("struct DrawRecord {").expect("DrawRecord in common.wgsl");
         let body = &wgsl[start..start + wgsl[start..].find("};").expect("end of DrawRecord")];
@@ -4856,7 +4863,8 @@ mod tests {
                 "anim_xf",
                 "rez",
                 "portal_clip",
-                "identity"
+                "identity",
+                "cloth"
             ]
         );
     }

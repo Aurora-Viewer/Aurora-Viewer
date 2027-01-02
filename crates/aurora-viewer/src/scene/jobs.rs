@@ -265,11 +265,23 @@ impl PreparedGeom {
                     skin_slots.push((face_index, table));
                 }
             }
+            // in the GPU's numbering, so after the renumbering above
+            let worn = (mesh && super::worn_motion::keep_sources())
+                .then_some(f.skin.as_ref())
+                .flatten()
+                .map(|skin| {
+                    Box::new(super::worn_motion::WornSource {
+                        positions: f.vertices.iter().map(|v| v.pos).collect(),
+                        skin: skin.clone(),
+                        indices: f.indices.clone(),
+                    })
+                });
             if let Some((positions, uvs)) = pick_vertices {
                 // In the usual case the picker can take the index vector
                 // after the GPU copy. Only a renumbered face has two lists.
                 pick_faces.push(Some(PickFace {
                     own_normals,
+                    worn,
                     ..PickFace::new(positions, uvs, original.unwrap_or_default())
                 }));
             }

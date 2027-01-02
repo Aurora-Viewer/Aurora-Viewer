@@ -438,6 +438,53 @@ fn from_eye(m: mat4x4<f32>, eye: vec3<f32>) -> mat4x4<f32> {
     return r;
 }
 
+// Worn motion (aurora-cloth): what the solver moved a vertex of a marked face
+// away from its skinned place, in region axes. A vertex follows three points
+// of a coarse net: its binding names them and packs two of the weights in an
+// exact float (never negative, so never the weather's header mark); the
+// points' offsets come each frame. Both live in the palette buffer, whose copy
+// of the last frame gives the motion vectors.
+fn cloth_blend(b: vec4<f32>) -> vec3<f32> {
+    let p = u32(b.w);
+    let a = f32(p & 4095u) / 4095.0;
+    let c = f32(p >> 12u) / 4095.0;
+    return vec3<f32>(a, c, max(1.0 - a - c, 0.0));
+}
+
+fn cloth_offset(rec: DrawRecord, v: u32) -> vec3<f32> {
+    let k = v - rec.cloth.z;
+    // unsigned: a vertex before the face's first wraps past the count
+    if (k >= rec.cloth.w) {
+        return vec3<f32>(0.0);
+    }
+    let b = palette_vector(rec.cloth.x + k);
+    let w = cloth_blend(b);
+    let at = vec3<u32>(b.xyz) + vec3<u32>(rec.cloth.y);
+    return palette_vector(at.x).xyz * w.x + palette_vector(at.y).xyz * w.y + palette_vector(at.z).xyz * w.z;
+}
+
+fn prev_palette_vector(i: u32) -> vec4<f32> { return prev_palettes[i >> 2u][i & 3u]; }
+
+fn prev_cloth_offset(rec: DrawRecord, v: u32) -> vec3<f32> {
+    let k = v - rec.cloth.z;
+    if (k >= rec.cloth.w) {
+        return vec3<f32>(0.0);
+    }
+    let b = palette_vector(rec.cloth.x + k);
+    let w = cloth_blend(b);
+    let at = vec3<u32>(b.xyz) + vec3<u32>(rec.cloth.y);
+    return prev_palette_vector(at.x).xyz * w.x
+        + prev_palette_vector(at.y).xyz * w.y
+        + prev_palette_vector(at.z).xyz * w.z;
+}
+
+// `m` moved by `d`.
+fn moved_by(m: mat4x4<f32>, d: vec3<f32>) -> mat4x4<f32> {
+    var r = m;
+    r[3] = vec4<f32>(r[3].xyz + d, r[3].w);
+    return r;
+}
+
 // Matrix of a vertex, placed relative to `eye`. What an avatar wears
 // follows it without its records being written again: the scene keeps,
 // beside each joint palette, the matrix that places the skeleton and the
@@ -449,9 +496,9 @@ fn placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>, invariant_position: b
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
         let skin = skin_matrix(rec, in.joints, in.weights, invariant_position);
         if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
-            return from_eye(palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin;
+            return moved_by(from_eye(palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin, cloth_offset(rec, in.vertex));
         }
-        return from_eye(rec.model, eye) * skin;
+        return moved_by(from_eye(rec.model, eye) * skin, cloth_offset(rec, in.vertex));
     }
     if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
         return from_eye(palettes[rec.flags.y], eye) * rec.model;
@@ -484,9 +531,9 @@ fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
         let skin = prev_skin_matrix(rec, in.joints, in.weights);
         if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
-            return from_eye(prev_palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin;
+            return moved_by(from_eye(prev_palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin, prev_cloth_offset(rec, in.vertex));
         }
-        return from_eye(model, eye) * skin;
+        return moved_by(from_eye(model, eye) * skin, prev_cloth_offset(rec, in.vertex));
     }
     if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
         return from_eye(prev_palettes[rec.flags.y], eye) * model;

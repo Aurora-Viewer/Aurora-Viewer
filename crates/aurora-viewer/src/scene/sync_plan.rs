@@ -369,6 +369,8 @@ pub(super) struct SyncCtx<'a> {
     lod_lighten: bool,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
+    /// Hair and clothes that move keep their finest version.
+    worn_motion: &'a super::worn_motion::WornMotion,
     geometry_pressure: u8,
     draw_distance: f32,
     focused_wearer: Option<usize>,
@@ -501,6 +503,9 @@ impl SyncCtx<'_> {
     }
 
     pub(super) fn band_for(&self, idx: usize, frame: LodFrame) -> u8 {
+        if self.worn_motion.holds(idx) {
+            return 0;
+        }
         let shown = self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin);
         frame.band(self.lod_factor, self.fov_y, self.worn_near, self.geometry_pressure, shown)
     }
@@ -941,6 +946,7 @@ impl Scene {
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
             worn_near: self.worn_near,
+            worn_motion: &self.worn_motion,
             geometry_pressure: self.geometry_pressure,
             draw_distance: self.draw_distance,
             focused_wearer: self.impostors.focus,

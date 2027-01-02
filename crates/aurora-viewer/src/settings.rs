@@ -2428,6 +2428,11 @@ pub struct Settings {
     /// RenderAvatarPhysicsLODFactor, 0 to 1: at 1 every avatar moves; below,
     /// avatars small on screen keep their shape; 0 stops the physics.
     pub avatar_physics_detail: f32,
+    /// Hair and hanging clothes of the own avatar move on top of their pose,
+    /// drawn on this viewer only (scene/worn_motion.rs).
+    pub worn_motion: bool,
+    /// The wearer's say on worn items: item id -> moves or stays still.
+    pub worn_motion_items: std::collections::HashMap<uuid::Uuid, bool>,
     /// Per-avatar exceptions (LLRenderMuteList): avatar id -> 1 never render
     /// fully (silhouette), 2 always render fully.
     pub render_exceptions: Vec<(String, u8)>,
@@ -3655,6 +3660,8 @@ impl Default for Settings {
             complexity_mode: 0,
             avatar_physics: saved.avatar_physics,
             avatar_physics_detail: saved.quality.avatar_physics_detail,
+            worn_motion: false,
+            worn_motion_items: Default::default(),
             render_exceptions: Vec::new(),
             tag_complexity: true,
             tag_complexity_too_complex_only: true,

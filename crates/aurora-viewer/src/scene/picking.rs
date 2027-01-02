@@ -44,6 +44,8 @@ pub struct PickFace {
     pub own_normals: bool,
     /// Hierarchy of the triangles, for the hover search (built on demand).
     pub accel: PickAccel,
+    /// What worn motion needs of a skinned face (worn_motion.rs).
+    pub worn: Option<Box<super::worn_motion::WornSource>>,
 }
 
 /// Guard of `Scene::linear_reference` (below): while it lives, the
@@ -144,6 +146,7 @@ pub(super) enum FacePick {
 impl PickFace {
     pub fn new(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u16>) -> PickFace {
         PickFace {
+            worn: None,
             bounds: super::blend_order::FaceBounds::of(&positions),
             positions,
             uvs,

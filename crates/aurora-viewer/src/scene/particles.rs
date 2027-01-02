@@ -89,7 +89,7 @@ impl Source {
 /// LLViewerPartGroup::getRegion / updateParticles: use the region containing
 /// the particle, even after it drifts away from its source or the source dies.
 /// LLWind::getVelocity's interpolation and factor of two are in WindGrid.
-fn wind_at(world: &World, position: Vec3) -> Vec3 {
+pub(super) fn wind_at(world: &World, position: Vec3) -> Vec3 {
     for region in world.regions.values() {
         let Some(offset) = world.region_offset(region.handle) else {
             continue;
