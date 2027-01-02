@@ -2255,15 +2255,20 @@ fn water_scene_lit(col:vec3<f32>,own:vec3<f32>,world_pos:vec3<f32>)->vec3<f32> {
 }
 
 fn apply_air_fog(col:vec3<f32>,world_pos:vec3<f32>)->vec3<f32> {
+    return weather_fog(air_haze(col, world_pos), world_pos);
+}
+
+// The haze of the air, before the weather's fog.
+fn air_haze(col:vec3<f32>,world_pos:vec3<f32>)->vec3<f32> {
     if (frame_sky_ll().x < 0.5) {
         // a sky with a reflection probe ambiance: hazeF.glsl, as its surfaces
         // are lit by softenLightF's non-classic branch (env.rs)
-        return weather_fog(ll_haze(col, ll_atmos(world_pos - frame.camera_pos.xyz)), world_pos);
+        return ll_haze(col, ll_atmos(world_pos - frame.camera_pos.xyz));
     }
     let dist = distance(world_pos, frame.camera_pos.xyz);
     let height_factor = exp(-max(world_pos.z - frame.params.y, 0.0) * 0.004);
     let f = 1.0 - exp(-dist * frame.fog.w * height_factor);
-    return weather_fog(mix(col, frame.fog.rgb, clamp(f, 0.0, 1.0)), world_pos);
+    return mix(col, frame.fog.rgb, clamp(f, 0.0, 1.0));
 }
 
 // ------------------------------------------------- Aurora Weather's fog
@@ -2501,31 +2506,41 @@ fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     // would come out darker than the fog in front of it)
     let col = max(col_in, vec3<f32>(0.0));
     let cam = frame.camera_pos.xyz;
-    if (mode == FOG_MODE_HEIGHT) { return fog_segment(col, cam, world_pos, fog_cover(world_pos)); }
-    let uvw = fog_volume_uvw(world_pos);
-    let slices = frame.fog_look[2].z;
-    // the slice's far side holds what it integrated: a point inside the
-    // first slice takes its share of it. Read up to half a slice nearer or
-    // farther, by the pixel and the frame (the anti-aliasing averages it):
-    // the steps from one slice to the next showed as bands across the
-    // ground at a low angle
-    let pixel = uvw.xy * frame.screen.xy + vec2<f32>(f32((frame.anim_clock.x / 16u) % 64u) * 5.588238);
-    let k = uvw.z * slices + fog_ign(pixel) - 0.5;
-    let at = vec3<f32>(clamp(uvw.xy, vec2<f32>(0.0), vec2<f32>(1.0)), clamp((k - 0.5) / slices, 0.5 / slices, 1.0 - 0.5 / slices));
-    var v = textureSampleLevel(fog_volume, lin_clamp, at, 0.0);
-    if (k < 1.0) { v = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), v, max(k, 0.0)); }
-    if (uvw.z <= 1.0) {
-        // a surface seen from sealed air through sealed air (a closed room's
-        // walls from inside it) takes none: the volume's froxels, metres
-        // deep, reach past the walls and brought the fog outside in
-        let air = max(max(fog_air(cam), fog_air(mix(cam, world_pos, 0.5))), fog_air(world_pos));
-        return mix(col, col * v.a + v.rgb, smoothstep(0.0, 0.3, air));
+    // the height fog from the camera, or from the volume's far end behind
+    // what it holds: `fog_segment` called from one place (the driver inlines
+    // every call)
+    var start = cam;
+    var cover = 0.0;
+    var v = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (mode == FOG_MODE_HEIGHT) {
+        cover = fog_cover(world_pos);
+    } else {
+        let uvw = fog_volume_uvw(world_pos);
+        let slices = frame.fog_look[2].z;
+        // the slice's far side holds what it integrated: a point inside the
+        // first slice takes its share of it. Read up to half a slice nearer or
+        // farther, by the pixel and the frame (the anti-aliasing averages it):
+        // the steps from one slice to the next showed as bands across the
+        // ground at a low angle
+        let pixel = uvw.xy * frame.screen.xy + vec2<f32>(f32((frame.anim_clock.x / 16u) % 64u) * 5.588238);
+        let k = uvw.z * slices + fog_ign(pixel) - 0.5;
+        let at = vec3<f32>(clamp(uvw.xy, vec2<f32>(0.0), vec2<f32>(1.0)), clamp((k - 0.5) / slices, 0.5 / slices, 1.0 - 0.5 / slices));
+        v = textureSampleLevel(fog_volume, lin_clamp, at, 0.0);
+        if (k < 1.0) { v = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), v, max(k, 0.0)); }
+        if (uvw.z <= 1.0) {
+            // a surface seen from sealed air through sealed air (a closed room's
+            // walls from inside it) takes none: the volume's froxels, metres
+            // deep, reach past the walls and brought the fog outside in
+            let air = max(max(fog_air(cam), fog_air(mix(cam, world_pos, 0.5))), fog_air(world_pos));
+            return mix(col, col * v.a + v.rgb, smoothstep(0.0, 0.3, air));
+        }
+        // past its far end: the height fog from there on, behind the volume
+        let rel = world_pos - cam;
+        let depth = dot(rel, frame.fog_look[3].yzw);
+        start = cam + rel * (frame.fog_look[2].y / max(depth, 1e-3));
     }
-    // past its far end: the height fog from there on, behind the volume
-    let rel = world_pos - cam;
-    let depth = dot(rel, frame.fog_look[3].yzw);
-    let edge = cam + rel * (frame.fog_look[2].y / max(depth, 1e-3));
-    return fog_segment(col, edge, world_pos, 0.0) * v.a + v.rgb;
+    // (the height fog alone: times 1, plus 0)
+    return fog_segment(col, start, world_pos, cover) * v.a + v.rgb;
 }
 
 // Whether a surface takes the water's fog in its own shading (apply_fog):
@@ -2573,12 +2588,24 @@ fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // the compiled shader, which the drivers' compilers pay for (an Apple GPU's
 // gave up on the impostors' cards, which asked twice).
 fn apply_fog_known(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
-    if (in_water) {
-        if(!camera_underwater() && water_excluded(world_pos)){return apply_air_fog(col,world_pos);}
+    return apply_fog_hazed(col, world_pos, in_water, false);
+}
+
+// `apply_fog_known` for a colour that may hold the air's haze already
+// (`hazed`, `ll_haze`'s): out of the water's fog it then takes the weather's
+// fog alone. A surface in the water's fog that the water excludes takes the
+// haze and the weather's fog, `hazed` or not. One `weather_fog` call for all
+// of these: the driver inlines every call.
+fn apply_fog_hazed(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool, hazed: bool) -> vec3<f32> {
+    if (in_water && (camera_underwater() || !water_excluded(world_pos))) {
         let wf=water_fog_view(world_pos-frame.camera_pos.xyz,water_source_density());
         return col*wf.transmission+wf.color;
     }
-    return apply_air_fog(col,world_pos);
+    var c = col;
+    if (!hazed || in_water) {
+        c = air_haze(col, world_pos);
+    }
+    return weather_fog(c, world_pos);
 }
 
 // `apply_fog` for an additive layer (additive particles). What it lands on
@@ -2877,6 +2904,22 @@ fn screen_motion(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
 // occluded (and everywhere when the effect is off), whatever the exposure
 // of the sky; cubed, the occlusion being too faint to read as it is.
 fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> vec3<f32> {
+    var shadow = 1.0;
+    if (debug_view_shadows()) {
+        shadow = sun_shadow(world_pos, n, vertex_depth, frag);
+    }
+    return debug_view_with(col, world_pos, vertex_depth, frag, shadow);
+}
+
+// Whether the view shown is the one that reads the sun's shadow (1).
+fn debug_view_shadows() -> bool {
+    let view = frame_light_mode_z() & 0xffu;
+    return DEBUG_PATH && view != 0u && view != 2u;
+}
+
+// `debug_view` with the sun's shadow its caller already has (`sun_shadow` at
+// `world_pos`, read when `debug_view_shadows`).
+fn debug_view_with(col: vec3<f32>, world_pos: vec3<f32>, vertex_depth: f32, frag: vec2<f32>, shadow: f32) -> vec3<f32> {
     let view = frame_light_mode_z() & 0xffu;
     if (!DEBUG_PATH || view == 0u) {
         return col;
@@ -2905,7 +2948,7 @@ fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: 
             w[k + 1u] = t;
         }
     }
-    return w * (0.12 + 0.88 * sun_shadow(world_pos, n, vertex_depth, frag));
+    return w * (0.12 + 0.88 * shadow);
 }
 
 // How much of the contact shadows' mask the fragment being shaded takes: 1
@@ -3367,16 +3410,31 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
     // (what the path below gives without the shadows: nothing traced, no
     // mask, `shadow_factor` 1)
     if (!SHADOW_PATH) { return 1.0; }
-    if (TRACE_PATH && fiber_direct) {
+    // `shadow_factor` called from one place, for whichever of the three ways
+    // below needs it (the driver inlines every call)
+    let fiber = TRACE_PATH && fiber_direct;
+    // the traced mask holds where the surface is the prepass's
+    let traced_mask = TRACE_PATH && !fiber && frame_contact().z > 0.5 && frame_params_z() > 0.5
+        && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass();
+    var soft = -1.0;
+    if (!fiber && !traced_mask) {
+        soft = soft_shadow(world_pos, frag);
+    }
+    var mapped = 1.0;
+    if ((fiber && layer_confidence < 1.0)
+        || (traced_mask && !has_layer_direct && contact_share < 1.0)
+        || (!fiber && !traced_mask && soft < 0.0)) {
+        mapped = shadow_factor(world_pos, n, vertex_depth);
+    }
+    if (fiber) {
         var visibility = layer_sun.w;
         if (layer_confidence < 1.0) {
-            visibility = mix(shadow_factor(world_pos, n, vertex_depth), visibility, layer_confidence);
+            visibility = mix(mapped, visibility, layer_confidence);
         }
         sun_glass = mix(vec3<f32>(1.0), layer_sun.rgb, layer_confidence);
         return select(visibility, shadow_lift(visibility), frame_sky_ll().x < 0.5);
     }
-    // the traced mask holds where the surface is the prepass's
-    if (TRACE_PATH && frame_contact().z > 0.5 && frame_params_z() > 0.5 && (contact_share > 0.0 || has_layer_direct) && !in_reflection_pass()) {
+    if (traced_mask) {
         let p = vec2<i32>(frag);
         let size = vec2<i32>(textureDimensions(sun_glass_tex));
         if (has_layer_direct) { sun_glass = layer_sun.rgb; }
@@ -3387,14 +3445,14 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
         if (has_layer_direct) {
             traced = mix(layer_sun.w, traced, contact_share);
         } else if (contact_share < 1.0) {
-            traced = mix(shadow_factor(world_pos, n, vertex_depth), traced, contact_share);
+            traced = mix(mapped, traced, contact_share);
         }
         // (as below: a classic sky lifts it in `classic_shadowed`)
         return select(traced, shadow_lift(traced), frame_sky_ll().x < 0.5);
     }
-    var s = soft_shadow(world_pos, frag);
+    var s = soft;
     if (s < 0.0) {
-        s = shadow_factor(world_pos, n, vertex_depth);
+        s = mapped;
     }
     if (frame_params_z() < 0.5) {
         return s;
@@ -3456,28 +3514,39 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
     if (view_depth > splits.z) {
         return 1.0;
     }
-    var s = cascade_shadow(world_pos, n, cascade);
     // blend into the next cascade over the last 15 % of this one: no visible
     // border between cascades
+    var t = 0.0;
     if (cascade < 2u) {
         let start = select(0.0, splits.x, cascade == 1u);
         let end = select(splits.x, splits.y, cascade == 1u);
         let band = (end - start) * 0.15;
-        let t = clamp((view_depth - (end - band)) / max(band, 1e-4), 0.0, 1.0);
-        if (t > 0.0) {
-            let next = cascade_shadow(world_pos, n, cascade + 1u);
-            if (s < 0.0) {
-                s = next;
-            } else if (next >= 0.0) {
-                s = mix(s, next, t);
-            }
-        }
+        t = clamp((view_depth - (end - band)) / max(band, 1e-4), 0.0, 1.0);
     }
-    // the mirror also sees behind the main camera, where the near cascades
-    // do not reach: a coarser one that does
-    if (planar) {
-        for (var k = cascade + 1u; k < 3u && s < 0.0; k++) {
-            s = cascade_shadow(world_pos, n, k);
+    // The pixel's cascade, the next one it blends into, then (the mirror,
+    // which also sees behind the main camera, where the near cascades do not
+    // reach) a coarser one that does while none holds it: one
+    // `cascade_shadow` call for them all (the driver inlines every call).
+    var s = -1.0;
+    for (var k = cascade; k < 3u; k++) {
+        let got = cascade_shadow(world_pos, n, k);
+        if (k == cascade) {
+            s = got;
+        } else if (k == cascade + 1u && t > 0.0) {
+            if (s < 0.0) {
+                s = got;
+            } else if (got >= 0.0) {
+                s = mix(s, got, t);
+            }
+        } else {
+            s = got;
+        }
+        let blend_next = k == cascade && t > 0.0;
+        // (a next one that the blend left empty is not read again: the
+        // mirror's search goes on from the one after it)
+        let mirror_next = planar && s < 0.0;
+        if (!blend_next && !mirror_next) {
+            break;
         }
     }
     if (s < 0.0) {
