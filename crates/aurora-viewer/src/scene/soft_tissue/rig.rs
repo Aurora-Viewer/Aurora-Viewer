@@ -443,7 +443,7 @@ pub(super) fn groin_segment_closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (
     (a0 + d1 * s, b0 + d2 * t)
 }
 
-pub(super) fn extract_colliders(
+pub(crate) fn extract_colliders(
     palette: &[[[f32; 4]; 4]],
     soft_rig: &SoftTissueRig,
     clearance: f32,

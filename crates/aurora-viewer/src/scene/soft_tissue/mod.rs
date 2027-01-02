@@ -43,7 +43,7 @@ mod face;
 mod gpu;
 mod groin;
 mod interact;
-mod rig;
+pub(crate) mod rig;
 mod settings;
 mod solver;
 

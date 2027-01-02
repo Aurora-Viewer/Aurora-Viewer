@@ -143,7 +143,9 @@ mod shown_bakes;
 mod skin_binds;
 pub mod snow_detail;
 pub mod snow_trail;
+pub mod collider_bank;
 pub mod soft_tissue;
+pub mod tail_physics;
 pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
@@ -1673,8 +1675,10 @@ pub struct Scene {
     pub soft_tissue: soft_tissue::SoftTissueSettings,
     physics_rig: Option<Arc<body_physics::PhysicsRig>>,
     soft_tissue_rig: Option<Arc<soft_tissue::SoftTissueRig>>,
+    tail_rig: Option<Arc<tail_physics::TailRig>>,
     physics: FastMap<Uuid, body_physics::BodyPhysics>,
     soft_tissue_states: FastMap<Uuid, soft_tissue::SoftTissueState>,
+    tail_states: FastMap<Uuid, tail_physics::TailState>,
     soft_tissue_active_frame: usize,
     soft_tissue_world_colliders: Vec<(Uuid, Vec3, Vec<soft_tissue::LimbCapsule>)>,
     soft_tissue_world_colliders_t: Option<Instant>,
@@ -2608,6 +2612,7 @@ impl Scene {
         default_motions::register(&mut anims, &avatar_lib.rig);
         let physics_rig = body_physics::PhysicsRig::new(&avatar_lib.shape_params, &avatar_lib.rig).map(Arc::new);
         let soft_tissue_rig = soft_tissue::SoftTissueRig::new(&avatar_lib.rig).map(Arc::new);
+        let tail_rig = tail_physics::TailRig::new(&avatar_lib.rig).map(Arc::new);
         Scene {
             snow_detail: Default::default(),
             water_foam: Default::default(),
@@ -2841,8 +2846,10 @@ impl Scene {
             soft_tissue: soft_tissue::SoftTissueSettings::default(),
             physics_rig,
             soft_tissue_rig,
+            tail_rig,
             physics: Default::default(),
             soft_tissue_states: Default::default(),
+            tail_states: Default::default(),
             soft_tissue_active_frame: 0,
             soft_tissue_world_colliders: Vec::new(),
             soft_tissue_world_colliders_t: None,
@@ -9045,6 +9052,7 @@ impl Scene {
             .map(|model| (model, model.transform_point3(world.avatar_lib.pelvis).z + self.studio_floor_offset));
         let physics_rig = self.physics_rig.clone();
         let soft_tissue_rig = self.soft_tissue_rig.clone();
+        let tail_rig = self.tail_rig.clone();
         let soft_tissue_settings = self.soft_tissue.clone();
         let world_colliders = &self.soft_tissue_world_colliders;
         // the animation editor's couple partner drawn where it moved them
@@ -9075,40 +9083,36 @@ impl Scene {
                     |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now, &support_rays)),
                     |point| native_frame.and_then(|frame| self.legacy_ground_surface(world, frame, point)),
                 );
-                if let (Some(job), Some(physics_rig)) = (physics, physics_rig.as_deref()) {
-                    if motions.poser.is_none() {
-                        job.set_in_poser(false);
-                        job.set_locked_zones(0);
-                        job.run(
-                            physics_rig,
-                            soft_tissue_rig.as_deref(),
-                            &soft_tissue_settings,
-                            &rig,
-                            now,
-                            *owner,
-                            world_colliders,
-                            |origin, dir, back, reach| self.soft_tissue_world_hit(world, origin, dir, back, reach, now, &support_rays),
-                            chunk,
-                        );
-                    } else if soft_tissue_settings.active() && soft_tissue_settings.active_in_poser && job.is_enhanced() {
-                        let locked = self.poser_locked_zones.get(owner).copied().unwrap_or(0);
-                        job.set_in_poser(true);
+                if let Some(job) = physics {
+                    let in_poser = motions.poser.is_some();
+                    let run_body = !in_poser
+                        || (soft_tissue_settings.active() && soft_tissue_settings.active_in_poser && job.is_enhanced());
+                    let run_tail = !in_poser || soft_tissue_settings.tail.active_in_poser;
+                    if run_body {
+                        let locked = if in_poser {
+                            self.poser_locked_zones.get(owner).copied().unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        job.set_in_poser(in_poser);
                         job.set_locked_zones(locked);
-                        job.run(
-                            physics_rig,
-                            soft_tissue_rig.as_deref(),
-                            &soft_tissue_settings,
-                            &rig,
-                            now,
-                            *owner,
-                            world_colliders,
-                            |origin, dir, back, reach| self.soft_tissue_world_hit(world, origin, dir, back, reach, now, &support_rays),
-                            chunk,
-                        );
                     } else {
-                        // Clear GPU mask when Poser is active without opt-in.
                         job.clear_poser_gpu_output();
                     }
+                    job.run(
+                        run_body,
+                        run_tail,
+                        physics_rig.as_deref(),
+                        soft_tissue_rig.as_deref(),
+                        tail_rig.as_deref(),
+                        &soft_tissue_settings,
+                        &rig,
+                        now,
+                        *owner,
+                        world_colliders,
+                        |origin, dir, back, reach| self.soft_tissue_world_hit(world, origin, dir, back, reach, now, &support_rays),
+                        chunk,
+                    );
                 }
                 if neutral_owner == Some(*owner) {
                     let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
@@ -9146,12 +9150,16 @@ impl Scene {
             self.motions.insert(owner, motions);
             if let Some(job) = physics {
                 match job.state {
+                    PhysicsState::None => {}
                     PhysicsState::Legacy(state) => {
                         self.physics.insert(owner, state);
                     }
                     PhysicsState::Enhanced(state) => {
                         self.soft_tissue_states.insert(owner, state);
                     }
+                }
+                if let Some(tail_state) = job.tail {
+                    self.tail_states.insert(owner, tail_state);
                 }
             }
         }
@@ -9162,9 +9170,11 @@ impl Scene {
             .replace(now)
             .map(|t| now.saturating_duration_since(t).as_secs_f32())
             .filter(|dt| (0.002..=0.15).contains(dt));
-        if self.soft_tissue.active()
+        let need_world_colliders = (self.soft_tissue.active()
             && self.soft_tissue.collisions_enabled
-            && self.soft_tissue.other_avatar_collisions
+            && self.soft_tissue.other_avatar_collisions)
+            || (self.soft_tissue.tail.enabled && self.soft_tissue.tail.other_avatar_collision);
+        if need_world_colliders
             && let Some(soft_rig) = self.soft_tissue_rig.as_deref()
         {
             let snap = self.soft_tissue.snap_guard_m;
@@ -9250,6 +9260,7 @@ impl Scene {
         self.motions.retain(|id, _| slots.contains_key(id));
         self.physics.retain(|id, _| slots.contains_key(id));
         self.soft_tissue_states.retain(|id, _| slots.contains_key(id));
+        self.tail_states.retain(|id, _| slots.contains_key(id));
         self.object_signals.retain(|id, _| slots.contains_key(id));
         // joint matrices for the attachments (rest -> posed, skeleton space)
         world.avatar_shape_dz.clear();
@@ -9812,19 +9823,16 @@ impl Scene {
     /// is enabled) or the physics are off. An avatar too small on screen for the
     /// detail setting keeps its last shape.
     fn physics_job(&mut self, world: &World, owner: Uuid, idx: usize, control: bool, eye: Vec3, now: Instant) -> Option<PhysicsJob> {
-        if control || !self.body_physics.on() || self.physics_rig.is_none() {
+        if control {
             self.physics.remove(&owner);
             self.soft_tissue_states.remove(&owner);
+            self.tail_states.remove(&owner);
             return None;
         }
-        let (worn_params, male) = self
-            .skeletons
-            .get(&owner)
-            .map(|s| (s.physics.clone(), s.male))
-            .unwrap_or((None, false));
         let Some((position, rotation, _)) = Self::object_transform(world, idx, now, 0) else {
             self.physics.remove(&owner);
             self.soft_tissue_states.remove(&owner);
+            self.tail_states.remove(&owner);
             return None;
         };
         let skel_root = {
@@ -9840,6 +9848,40 @@ impl Scene {
         let prioritized = is_self || self.watched.contains(&owner);
         let distance = position.distance(eye);
         let is_impostor = !prioritized && self.far_avatars.contains_key(&idx);
+
+        let use_tail = self.tail_rig.is_some()
+            && !is_impostor
+            && self.soft_tissue.tail.active_for(is_self)
+            && (is_self || distance <= self.soft_tissue.max_distance);
+        let tail = if use_tail {
+            Some(
+                self.tail_states
+                    .remove(&owner)
+                    .unwrap_or_else(|| tail_physics::TailState::new(now)),
+            )
+        } else {
+            self.tail_states.remove(&owner);
+            None
+        };
+
+        if !self.body_physics.on() || self.physics_rig.is_none() {
+            self.physics.remove(&owner);
+            self.soft_tissue_states.remove(&owner);
+            return tail.map(|tail| PhysicsJob {
+                state: PhysicsState::None,
+                tail: Some(tail),
+                params: None,
+                legacy_root: (position, rotation),
+                skel_root,
+                update: false,
+            });
+        }
+
+        let (worn_params, male) = self
+            .skeletons
+            .get(&owner)
+            .map(|s| (s.physics.clone(), s.male))
+            .unwrap_or((None, false));
         let use_enhanced =
             self.soft_tissue_rig.is_some() && !is_impostor && self.soft_tissue.applies_to(is_self, distance, self.soft_tissue_active_frame);
         let params = worn_params.or_else(|| {
@@ -9848,7 +9890,14 @@ impl Scene {
         let Some(params) = params else {
             self.physics.remove(&owner);
             self.soft_tissue_states.remove(&owner);
-            return None;
+            return tail.map(|tail| PhysicsJob {
+                state: PhysicsState::None,
+                tail: Some(tail),
+                params: None,
+                legacy_root: (position, rotation),
+                skel_root,
+                update: false,
+            });
         };
         let update = self.body_physics.updates(prioritized, distance);
         if use_enhanced {
@@ -9869,8 +9918,10 @@ impl Scene {
             }
             Some(PhysicsJob {
                 state: PhysicsState::Enhanced(state),
-                params,
-                root: skel_root,
+                tail,
+                params: Some(params),
+                legacy_root: (position, rotation),
+                skel_root,
                 update,
             })
         } else {
@@ -9881,8 +9932,10 @@ impl Scene {
             }
             Some(PhysicsJob {
                 state: PhysicsState::Legacy(state),
-                params,
-                root: (position, rotation),
+                tail,
+                params: Some(params),
+                legacy_root: (position, rotation),
+                skel_root,
                 update,
             })
         }
@@ -9995,66 +10048,134 @@ type PoseWork = (
 );
 
 enum PhysicsState {
+    None,
     Legacy(body_physics::BodyPhysics),
     Enhanced(soft_tissue::SoftTissueState),
 }
 
-/// One avatar's body physics, run with its pose.
+/// One avatar's body + Bento tail physics, run with its pose.
 struct PhysicsJob {
     state: PhysicsState,
-    params: Arc<body_physics::Params>,
-    /// The avatar's place in the world (its skeleton's origin).
-    root: (Vec3, Quat),
+    tail: Option<tail_physics::TailState>,
+    params: Option<Arc<body_physics::Params>>,
+    /// Object transform used by legacy body physics.
+    legacy_root: (Vec3, Quat),
+    /// Rendered skeleton origin (with shape/sit offsets) used by soft-tissue and tail collision.
+    skel_root: (Vec3, Quat),
     update: bool,
 }
 
 impl PhysicsJob {
-    /// Advance the motions with the joints just posed, then move the
-    /// collision volumes of the pose.
+    /// Advance body physics and Bento tail constraints on the freshly posed skeleton palette.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
-        physics_rig: &body_physics::PhysicsRig,
+        run_body: bool,
+        run_tail: bool,
+        physics_rig: Option<&body_physics::PhysicsRig>,
         soft_rig: Option<&soft_tissue::SoftTissueRig>,
+        tail_rig: Option<&tail_physics::TailRig>,
         soft_settings: &soft_tissue::SoftTissueSettings,
         rig: &anim::Rig,
         now: Instant,
         owner: Uuid,
         world_colliders: &[(Uuid, Vec3, Vec<soft_tissue::LimbCapsule>)],
-        world_probe: impl FnMut(Vec3, Vec3, f32, f32) -> Option<(Vec3, Vec3, Vec3)>,
+        mut world_probe: impl FnMut(Vec3, Vec3, f32, f32) -> Option<(Vec3, Vec3, Vec3)>,
         palette: &mut [[[f32; 4]; 4]],
     ) {
-        match &mut self.state {
-            PhysicsState::Legacy(state) => {
-                if self.update {
-                    let [chest, pelvis] = physics_rig.joints();
-                    if let (Some(chest), Some(pelvis)) = (
-                        body_physics::joint_world(palette, chest, self.root),
-                        body_physics::joint_world(palette, pelvis, self.root),
-                    ) {
-                        state.update(physics_rig, &self.params, now, [chest, pelvis]);
+        let mut enhanced_colliders_ready = false;
+        let mut enhanced_ext_ready = false;
+        let mut enhanced_planes_ready = false;
+
+        if run_body {
+            match (&mut self.state, physics_rig, self.params.as_deref()) {
+                (PhysicsState::None, _, _) | (_, None, _) | (_, _, None) => {}
+                (PhysicsState::Legacy(state), Some(physics_rig), Some(params)) => {
+                    if self.update {
+                        let [chest, pelvis] = physics_rig.joints();
+                        if let (Some(chest), Some(pelvis)) = (
+                            body_physics::joint_world(palette, chest, self.legacy_root),
+                            body_physics::joint_world(palette, pelvis, self.legacy_root),
+                        ) {
+                            state.update(physics_rig, params, now, [chest, pelvis]);
+                        }
+                    }
+                    // Reuse the collision volume scratch on the worker that poses
+                    // this avatar. A nested evaluation gets its own empty buffer.
+                    thread_local! {
+                        static OFFSETS: std::cell::Cell<Vec<(usize, Vec3)>> = const { std::cell::Cell::new(Vec::new()) };
+                    }
+                    let mut offsets = OFFSETS.take();
+                    state.offsets(physics_rig, params, &mut offsets);
+                    body_physics::apply(rig, &offsets, palette);
+                    OFFSETS.set(offsets);
+                }
+                (PhysicsState::Enhanced(state), Some(physics_rig), Some(params)) => {
+                    if let Some(soft_rig) = soft_rig {
+                        let effective = soft_settings.for_avatar(state.is_own());
+                        if self.update {
+                            state.update(physics_rig, soft_rig, params, &effective, now, self.skel_root, palette);
+                            enhanced_colliders_ready = true;
+                        }
+                        state.collect_external_colliders(
+                            soft_rig,
+                            &effective,
+                            self.skel_root,
+                            owner,
+                            world_colliders,
+                            &mut world_probe,
+                            palette,
+                        );
+                        enhanced_ext_ready = effective.collisions_enabled && effective.other_avatar_collisions;
+                        enhanced_planes_ready = effective.collisions_enabled && effective.world_collisions;
+                        state.apply_to_palette(rig, physics_rig, soft_rig, params, &effective, palette);
                     }
                 }
-                // Reuse the collision volume scratch on the worker that poses
-                // this avatar. A nested evaluation gets its own empty buffer.
-                thread_local! {
-                    static OFFSETS: std::cell::Cell<Vec<(usize, Vec3)>> = const { std::cell::Cell::new(Vec::new()) };
-                }
-                let mut offsets = OFFSETS.take();
-                state.offsets(physics_rig, &self.params, &mut offsets);
-                body_physics::apply(rig, &offsets, palette);
-                OFFSETS.set(offsets);
             }
-            PhysicsState::Enhanced(state) => {
-                let Some(soft_rig) = soft_rig else {
-                    return;
+        }
+
+        if let Some(tail_state) = &mut self.tail {
+            if !run_tail {
+                tail_state.reset(now);
+            } else if let Some(tail_rig) = tail_rig {
+                let mut bank = match &self.state {
+                    PhysicsState::Enhanced(state) if enhanced_colliders_ready => {
+                        let ext = if enhanced_ext_ready { state.external_capsules() } else { &[] };
+                        let planes = if enhanced_planes_ready { state.world_planes() } else { &[] };
+                        collider_bank::AvatarColliderBank::from_palette(
+                            rig,
+                            soft_rig,
+                            palette,
+                            Some(state.colliders()),
+                            ext,
+                            planes,
+                            soft_settings.collision_clearance,
+                        )
+                    }
+                    _ => collider_bank::AvatarColliderBank::from_palette(
+                        rig,
+                        soft_rig,
+                        palette,
+                        None,
+                        &[],
+                        &[],
+                        soft_settings.collision_clearance,
+                    ),
                 };
-                let effective = soft_settings.for_avatar(state.is_own());
-                if self.update {
-                    state.update(physics_rig, soft_rig, &self.params, &effective, now, self.root, palette);
+
+                if soft_settings.tail.other_avatar_collision && !enhanced_ext_ready {
+                    bank.append_world_avatars(owner, self.skel_root, world_colliders);
                 }
-                state.collect_external_colliders(soft_rig, &effective, self.root, owner, world_colliders, world_probe, palette);
-                state.apply_to_palette(rig, physics_rig, soft_rig, &self.params, &effective, palette);
+                if soft_settings.tail.world_collision {
+                    tail_physics::TailState::probe_world_surfaces(
+                        tail_rig,
+                        self.skel_root,
+                        palette,
+                        &mut bank,
+                        &mut world_probe,
+                    );
+                }
+                tail_state.step_and_apply(tail_rig, &soft_settings.tail, now, self.skel_root, &bank, palette);
             }
         }
     }

@@ -125,6 +125,7 @@ pub fn show(
                             s.tier = keep_tier;
                             s.profiles = keep_profiles;
                             s.copy_fit_from(&prev_fit);
+                            s.tail = prev_fit.tail;
                             changed = true;
                         }
 
@@ -243,12 +244,15 @@ pub fn show(
             .max_height(available)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_enabled_ui(s.active(), |ui| {
-                    if !advanced {
+                if !advanced {
+                    ui.add_enabled_ui(s.active(), |ui| {
                         let (c, e) = show_simple(ui, p, s, &defaults, &mut preview);
                         changed |= c;
                         edited_tuning |= e;
-                    } else {
+                    });
+                    changed |= show_tail_card(ui, p, s, &defaults, false);
+                } else {
+                    ui.add_enabled_ui(s.active(), |ui| {
                         let (c, e) = match active_tab {
                             0 => show_tab_general(ui, p, s, &defaults),
                             1 => show_tab_contact(ui, p, s, &defaults),
@@ -258,8 +262,11 @@ pub fn show(
                         };
                         changed |= c;
                         edited_tuning |= e;
+                    });
+                    if active_tab == 1 {
+                        changed |= show_tail_card(ui, p, s, &defaults, true);
                     }
-                });
+                }
             });
 
         if edited_tuning {
@@ -865,6 +872,158 @@ fn show_tab_general(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
     );
 
     (changed, edited)
+}
+
+fn show_tail_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut SoftTissueSettings,
+    d: &SoftTissueSettings,
+    advanced: bool,
+) -> bool {
+    let mut changed = false;
+    section_card(
+        ui,
+        p,
+        tr!("soft-tissue-card-tail"),
+        Some(tr!("soft-tissue-card-tail-sub")),
+        |ui| {
+            changed |= switch_row(
+                ui,
+                p,
+                "st_tail_on",
+                tr!("soft-tissue-tail-enabled"),
+                tr!("soft-tissue-tip-tail-enabled"),
+                &mut s.tail.enabled,
+                d.tail.enabled,
+                0.0,
+            );
+            ui.add_enabled_ui(s.tail.enabled, |ui| {
+                changed |= switch_row(
+                    ui,
+                    p,
+                    "st_tail_self",
+                    tr!("soft-tissue-tail-self"),
+                    tr!("soft-tissue-tip-tail-self"),
+                    &mut s.tail.self_body_collision,
+                    d.tail.self_body_collision,
+                    SUB_INDENT,
+                );
+                changed |= switch_row(
+                    ui,
+                    p,
+                    "st_tail_world",
+                    tr!("soft-tissue-tail-world"),
+                    tr!("soft-tissue-tip-tail-world"),
+                    &mut s.tail.world_collision,
+                    d.tail.world_collision,
+                    SUB_INDENT,
+                );
+                if advanced {
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_tail_oth",
+                        tr!("soft-tissue-tail-others"),
+                        tr!("soft-tissue-tip-tail-others"),
+                        &mut s.tail.other_avatar_collision,
+                        d.tail.other_avatar_collision,
+                        SUB_INDENT,
+                    );
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_tail_all",
+                        tr!("soft-tissue-tail-all-avatars"),
+                        tr!("soft-tissue-tip-tail-all-avatars"),
+                        &mut s.tail.all_avatars,
+                        d.tail.all_avatars,
+                        SUB_INDENT,
+                    );
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_tail_poser",
+                        tr!("soft-tissue-tail-poser"),
+                        tr!("soft-tissue-tip-tail-poser"),
+                        &mut s.tail.active_in_poser,
+                        d.tail.active_in_poser,
+                        SUB_INDENT,
+                    );
+                }
+                changed |= slider_row(
+                    ui,
+                    p,
+                    "st_tail_stf",
+                    tr!("soft-tissue-tail-stiffness"),
+                    tr!("soft-tissue-tip-tail-stiffness"),
+                    &mut s.tail.stiffness,
+                    d.tail.stiffness,
+                    0.10..=1.0,
+                    0.02,
+                    2,
+                    "",
+                );
+                if advanced {
+                    changed |= slider_row(
+                        ui,
+                        p,
+                        "st_tail_dmp",
+                        tr!("soft-tissue-tail-damping"),
+                        tr!("soft-tissue-tip-tail-damping"),
+                        &mut s.tail.damping,
+                        d.tail.damping,
+                        0.20..=0.98,
+                        0.02,
+                        2,
+                        "",
+                    );
+                }
+                changed |= slider_row(
+                    ui,
+                    p,
+                    "st_tail_rad",
+                    tr!("soft-tissue-tail-radius"),
+                    tr!("soft-tissue-tip-tail-radius"),
+                    &mut s.tail.radius_scale,
+                    d.tail.radius_scale,
+                    0.40..=2.20,
+                    0.05,
+                    2,
+                    "",
+                );
+                if advanced {
+                    changed |= slider_row(
+                        ui,
+                        p,
+                        "st_tail_drp",
+                        tr!("soft-tissue-tail-drape"),
+                        tr!("soft-tissue-tip-tail-drape"),
+                        &mut s.tail.gravity_drape,
+                        d.tail.gravity_drape,
+                        0.0..=1.0,
+                        0.02,
+                        2,
+                        "",
+                    );
+                    changed |= slider_row(
+                        ui,
+                        p,
+                        "st_tail_bnd",
+                        tr!("soft-tissue-tail-max-bend"),
+                        tr!("soft-tissue-tip-tail-max-bend"),
+                        &mut s.tail.max_bend_deg,
+                        d.tail.max_bend_deg,
+                        20.0..=85.0,
+                        1.0,
+                        0,
+                        tr!("soft-tissue-unit-deg-suffix"),
+                    );
+                }
+            });
+        },
+    );
+    changed
 }
 
 fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, d: &SoftTissueSettings) -> (bool, bool) {

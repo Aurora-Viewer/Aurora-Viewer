@@ -277,6 +277,9 @@ pub struct SoftTissueSettings {
     pub groin_base_pendulum: f32,
     /// Inter-cheek coupling across the midline (0 = independent, 1 = move together).
     pub glute_bridge: f32,
+    /// Bento mTail1..mTail6 collision and target-tracking dynamics settings.
+    #[serde(default)]
+    pub tail: crate::scene::tail_physics::TailCollisionSettings,
     /// User-saved named body/outfit profiles (feel + Fit calibration), Arc-shared for zero-alloc per-frame clones.
     #[serde(default, with = "arc_profiles", skip_serializing_if = "arc_profiles::is_empty")]
     pub profiles: std::sync::Arc<Vec<SoftTissueProfile>>,
@@ -402,6 +405,7 @@ impl Default for SoftTissueSettings {
             groin_pose_stiffness: 1.0,
             groin_base_pendulum: 1.0,
             glute_bridge: 0.25,
+            tail: crate::scene::tail_physics::TailCollisionSettings::default(),
             profiles: std::sync::Arc::default(),
         }
     }
@@ -416,6 +420,7 @@ impl SoftTissueSettings {
         self.pose_anticlip_margin = src.pose_anticlip_margin;
         self.face_eye_shield_scale = src.face_eye_shield_scale;
         self.groin_length_scale = src.groin_length_scale;
+        self.tail.radius_scale = src.tail.radius_scale;
         for (dst, s) in [
             (&mut self.chest, &src.chest),
             (&mut self.butt, &src.butt),
@@ -443,6 +448,7 @@ impl SoftTissueSettings {
         self.pose_anticlip_margin = 0.60;
         self.face_eye_shield_scale = 1.0;
         self.groin_length_scale = 1.0;
+        self.tail.radius_scale = 1.0;
         for dst in [
             &mut self.chest,
             &mut self.butt,
@@ -498,6 +504,7 @@ impl SoftTissueSettings {
         let keep_max_avatars = self.max_avatars;
         let keep_max_distance = self.max_distance;
         let keep_fallback = (self.fallback_unworn, self.others_extra_zones);
+        let keep_tail_host = (self.tail.all_avatars, self.tail.active_in_poser);
         let keep_profiles = self.profiles.clone();
         *self = *found.settings;
         self.scope = keep_scope;
@@ -506,6 +513,7 @@ impl SoftTissueSettings {
         self.max_avatars = keep_max_avatars;
         self.max_distance = keep_max_distance;
         (self.fallback_unworn, self.others_extra_zones) = keep_fallback;
+        (self.tail.all_avatars, self.tail.active_in_poser) = keep_tail_host;
         self.profiles = keep_profiles;
         self.sanitize();
         true
@@ -598,6 +606,7 @@ impl SoftTissueSettings {
             dst.contact_strength = s.contact_strength;
         }
         self.copy_fit_from(&prev_fit);
+        self.tail = prev_fit.tail;
         self.profiles = keep_profiles;
         self.preset = preset;
 
@@ -666,6 +675,7 @@ impl SoftTissueSettings {
     pub const COLLISION_SOFTNESS_RANGE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
 
     pub fn sanitize(&mut self) {
+        self.tail.sanitize();
         self.max_avatars = self.max_avatars.clamp(1, 64);
         self.max_distance = finite_clamp(
             self.max_distance,
