@@ -551,11 +551,11 @@ fn text_anchor(pos: Vec3, scale: Vec3, eye: Vec3) -> Vec3 {
 }
 
 /// Whether the object `idx` (`id`) has a label in the world at all: shown
-/// by its parcel (`parcel_object_visible`), by the snapshot's isolation, and
+/// by its parcel and its height (`object_shown`), by the snapshot's isolation, and
 /// not the animation editor's local copy. The name tags, the floating texts
 /// and the bubbles above objects all ask it.
 fn label_visible(world: &World, idx: usize, id: &uuid::Uuid) -> bool {
-    world.parcel_object_visible(idx) && crate::snapshot::isolate::object_visible(world, idx) && !world.is_local_copy(id)
+    world.object_shown(idx) && crate::snapshot::isolate::object_visible(world, idx) && !world.is_local_copy(id)
 }
 
 /// How opaque a floating text is `distance` metres from the camera

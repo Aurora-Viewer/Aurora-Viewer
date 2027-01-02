@@ -260,6 +260,7 @@ pub mod search;
 pub mod sent_copies;
 pub mod session_echo;
 pub mod sim_console;
+pub mod sky_visibility;
 pub mod social;
 pub mod social_history;
 pub mod sound_parcels;
@@ -1091,8 +1092,11 @@ pub struct World {
     pub parcel_visibility: parcel_visibility::Visibility,
     /// Environments saved for parcels.
     pub parcel_env: parcel_env::ParcelEnv,
+    /// Skyboxes hidden from other heights (`sky_visibility`), read with the
+    /// parcel filter by `object_shown`.
+    pub sky_visibility: sky_visibility::SkyVisibility,
     /// The photo's isolation (`snapshot::isolate`): read with the parcel
-    /// filter by `parcel_object_visibility`.
+    /// filter by `object_shown`.
     pub photo_isolation: crate::snapshot::isolate::Isolation,
     /// Where the avatars of a strobe's recording are drawn in the frame, in
     /// render space (`scene::replay`).
@@ -1656,6 +1660,7 @@ impl World {
             parcel_name: String::new(),
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),
+            sky_visibility: Default::default(),
             photo_isolation: Default::default(),
             replayed: HashMap::new(),
             concealed_attachment: Uuid::nil(),

@@ -895,7 +895,7 @@ impl Scene {
             return;
         }
         for idx in objects.drain(..) {
-            if !world.parcel_object_visible(idx) {
+            if !world.object_shown(idx) {
                 continue;
             }
             let Some(o) = world.objects.get(idx) else {

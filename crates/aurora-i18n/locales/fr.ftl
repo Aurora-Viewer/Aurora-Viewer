@@ -17896,6 +17896,8 @@ ui-options-attached-particles-hint = Affiche les particules de ce que portent le
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = Distance d'affichage progressive
 ui-options-draw-distance-stepping-hint = Après la connexion et après une téléportation vers une autre région, la distance d'affichage part de 32 m et double jusqu'à la vôtre, pour que ce qui est proche se charge d'abord.
+ui-options-hide-skyboxes = Masquer les skyboxes à d'autres hauteurs
+ui-options-hide-skyboxes-hint = Les constructions qui flottent haut au-dessus du sol, et les personnes qui s'y trouvent, sont masquées tant que votre caméra est loin au-dessus ou au-dessous d'elles. Amenez la caméra à leur hauteur, ou ouvrez les outils de construction, pour les voir.
 ui-options-lod-repair = Réparer les niveaux de détail mal faits
 ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres), n'ont pas la forme de la version proche ou sont aussi lourdes qu'elle reçoit à la place des versions générées par Aurora, à un pixel près de l'original. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
 lod-repair-bar-show = { $count ->
