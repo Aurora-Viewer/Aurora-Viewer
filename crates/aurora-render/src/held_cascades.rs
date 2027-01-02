@@ -54,14 +54,17 @@ pub(crate) const CASCADES: usize = 3;
 /// the layer is drawn whole again: the casters within that of the limits of
 /// the shadows are drawn every frame instead.
 pub(crate) const DRIFT: f32 = 8.0;
-/// The share of [`DRIFT`] from which a cascade is drawn again if no other
-/// is in that frame: the three do not come due together.
+/// The share of [`DRIFT`], and of [`LIGHT_TURN`], from which a cascade is
+/// drawn again if no other is in that frame: the three do not come due
+/// together, as they would about once a second under a sun that crosses
+/// the sky in four hours.
 const EARLY: [f32; CASCADES] = [0.6, 0.75, 0.9];
 /// Step of a cascade's depths along the light, in metres: a frame's depths
 /// are its layer's plus a whole number of steps ([`Map::lift`]).
 const DEPTH_STEP: f64 = 16.0;
-/// How far the sun may turn from the direction the layers were made along,
-/// in radians: a shadow 10 m long then lags by 5 mm.
+/// How far the sun may turn from the direction a layer was made along, in
+/// radians: a shadow 10 m long then lags by 5 mm. Each layer keeps its own
+/// direction ([`Held::sun`]).
 const LIGHT_TURN: f32 = 5e-4;
 /// `AURORA_KEPT_SUN=check`: how old a layer is drawn whole again as it
 /// stands, to be compared, where [`REFRESH`] would leave a layer that
@@ -205,6 +208,8 @@ pub(crate) struct Map {
     /// it held must be what is drawn, but for these parts, which this frame
     /// was to draw again (`AURORA_KEPT_SUN=check`).
     pub aged: Option<Vec<Rect>>,
+    /// The way the light goes, as the layer was made (`CullFrame::kept_light`).
+    pub light: Vec3,
     /// `CullFrame::kept_eye` and `kept_rule` of the cascade.
     pub eye: [f32; 4],
     pub rule: [f32; 4],
@@ -214,8 +219,6 @@ pub(crate) struct Map {
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
     pub maps: [Map; CASCADES],
-    /// The way the light goes, as the layers were made.
-    pub light: Vec3,
     /// `CullFrame::unsettled`.
     pub unsettled: Vec<[f32; 4]>,
 }
@@ -240,7 +243,7 @@ pub(crate) struct Inputs<'a> {
     pub now: Instant,
 }
 
-/// The light's axes the layers were made along: across, up and along it, as
+/// The light's axes a layer was made along: across, up and along it, as
 /// `look_at_mat4` towards the light's way gives them.
 #[derive(Debug, Clone, Copy)]
 struct Sun {
@@ -264,9 +267,21 @@ impl Sun {
     }
 }
 
+/// The angle between two ways of the light, in radians, for the small ones
+/// that count here: by its sine, since `angle_between` goes through a cosine
+/// that f32 holds to 0.35 mrad at best near 1.
+fn turn(a: Vec3, b: Vec3) -> f32 {
+    if a.dot(b) <= 0.0 {
+        return f32::INFINITY;
+    }
+    a.cross(b).length() / (a.length() * b.length())
+}
+
 /// A cascade's layer: what it was made with.
 #[derive(Debug, Clone, Copy)]
 struct Held {
+    /// The light it was made along.
+    sun: Sun,
     radius: f32,
     /// World point its grid of texels goes through (`anchor_of`).
     anchor: DVec3,
@@ -429,7 +444,6 @@ fn gather(strips: Vec<Rect>, others: Vec<Rect>, side: u32) -> Option<Vec<Rect>> 
 /// is tested without a GPU.
 #[derive(Debug, Default)]
 pub(crate) struct HeldSun {
-    sun: Option<Sun>,
     held: [Option<Held>; CASCADES],
     /// When each layer was last drawn whole for another reason than its age.
     forced: [Option<Instant>; CASCADES],
@@ -448,7 +462,6 @@ pub(crate) struct HeldSun {
 impl HeldSun {
     /// Nothing is kept: the next frame that keeps draws every layer whole.
     pub fn forget(&mut self) {
-        self.sun = None;
         self.held = [None; CASCADES];
     }
 
@@ -529,8 +542,7 @@ impl HeldSun {
             return None;
         }
         // what every layer was made under
-        let turned = self.sun.is_none_or(|s| s.light.angle_between(i.light) > LIGHT_TURN);
-        if turned || (i.side, i.key, i.changes.lost) != (self.side, self.key, self.lost) {
+        if (i.side, i.key, i.changes.lost) != (self.side, self.key, self.lost) {
             self.forget();
             (self.side, self.key, self.lost) = (i.side, i.key, i.changes.lost);
         }
@@ -543,7 +555,6 @@ impl HeldSun {
             // frame's is)
             self.resting = None;
         }
-        let sun = *self.sun.get_or_insert_with(|| Sun::new(i.light));
         let age = if logged() { CHECK_AGE } else { REFRESH };
         let mut drawn_whole = false;
         let mut maps = Vec::with_capacity(CASCADES);
@@ -556,20 +567,22 @@ impl HeldSun {
                     && i.reach <= h.reach * REACH_MOST
                     && i.scale >= h.scale
                     && i.scale <= h.scale / SCALE_HELD * SCALE_MOST;
-                let drift = h.eye.distance(i.eye);
-                if !stands || drift >= DRIFT {
+                // how far gone it is, of what it may be: by the eye's way
+                // or by the sun's turn
+                let gone = (h.eye.distance(i.eye) / DRIFT).max(turn(h.sun.light, i.light) / LIGHT_TURN);
+                if !stands || gone >= 1.0 {
                     return None;
                 }
-                let window = window_of(&sun, h.anchor, fit.center, h.radius, i.side);
-                let vp = matrix(&sun, h.anchor, h.radius, i.side, window, depth_of(&sun, h.anchor, fit.center));
+                let window = window_of(&h.sun, h.anchor, fit.center, h.radius, i.side);
+                let vp = matrix(&h.sun, h.anchor, h.radius, i.side, window, depth_of(&h.sun, h.anchor, fit.center));
                 let strips = strips(h.window, window, i.side)?;
                 let changed = i.changes.bounds.iter().chain(&settled);
                 let parts = gather(strips, changed.filter_map(|s| rect_of(&vp, i.side, *s)).collect(), i.side)?;
-                Some((parts, drift))
+                Some((parts, gone))
             });
             let (whole, due) = match &parts {
                 None => (true, false),
-                Some((_, drift)) if !drawn_whole && *drift >= DRIFT * EARLY[k] => (true, false),
+                Some((_, gone)) if !drawn_whole && *gone >= EARLY[k] => (true, false),
                 Some(_) if !drawn_whole && self.held[k].is_some_and(|h| now.duration_since(h.made) >= age) => (true, true),
                 Some(_) => (false, false),
             };
@@ -589,7 +602,9 @@ impl HeldSun {
                     return None;
                 }
                 let anchor = anchor_of(fit);
+                let sun = Sun::new(i.light);
                 self.held[k] = Some(Held {
+                    sun,
                     radius: fit.radius,
                     anchor,
                     eye: i.eye,
@@ -601,6 +616,7 @@ impl HeldSun {
                 });
             }
             let h = self.held[k].as_mut()?;
+            let sun = h.sun;
             let window = window_of(&sun, h.anchor, fit.center, h.radius, i.side);
             let depth = depth_of(&sun, h.anchor, fit.center);
             h.window = window;
@@ -617,6 +633,7 @@ impl HeldSun {
                     _ => Again::Nothing,
                 },
                 aged,
+                light: sun.light,
                 eye: [h.eye.x, h.eye.y, h.eye.z, DRIFT],
                 // (a step of depth and the near plane short of the layer's
                 // depths, and a little more for the roundings)
@@ -625,7 +642,6 @@ impl HeldSun {
         }
         Some(Plan {
             maps: maps.try_into().ok()?,
-            light: sun.light,
             unsettled: self.unsettled.iter().map(|u| u.0).collect(),
         })
     }
@@ -1494,24 +1510,34 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_sun_and_an_old_layer_draw_whole_without_resting() {
+    fn a_slow_sun_draws_one_layer_whole_a_frame_without_resting() {
         let mut sun = HeldSun::default();
         let changes = StillChanges::default();
         let t0 = Instant::now();
         let eye = Vec3::new(120.0, 80.0, 25.0);
         sun.plan(&inputs(eye, &changes, t0)).expect("kept");
-        let mut wholes = 0;
+        let mut wholes = [0usize; CASCADES];
         // a day of four hours: 0.44 mrad a second, for twenty seconds
         for frame in 1..1200u64 {
             let mut i = inputs(eye, &changes, t0 + Duration::from_millis(16 * frame));
-            let turn = frame as f32 * 0.016 * 4.4e-4;
-            i.light = (light() + Vec3::X * turn).normalize();
+            let swing = frame as f32 * 0.016 * 4.4e-4;
+            i.light = (light() + Vec3::X * swing).normalize();
             let plan = sun.plan(&i).expect("kept");
-            wholes += plan.maps.iter().filter(|m| m.again == Again::Whole).count();
+            let mut now = 0;
+            for (k, map) in plan.maps.iter().enumerate() {
+                // (a layer never serves further from the light than it may)
+                assert!(turn(map.light, i.light) <= LIGHT_TURN, "frame {frame} cascade {k}");
+                if map.again == Again::Whole {
+                    wholes[k] += 1;
+                    now += 1;
+                }
+            }
+            assert!(now <= 1, "frame {frame}: {now} layers drawn whole");
         }
-        // (the light left its direction some fifteen times, and each layer
-        // grew old between two of those at most a few times)
-        assert!((30..90).contains(&wholes), "{wholes}");
+        // (each layer left its light's direction before the next one did:
+        // the finest some twenty-five times, the coarsest some sixteen)
+        assert!(wholes[0] > wholes[1] && wholes[1] > wholes[2], "{wholes:?}");
+        assert!((12..40).contains(&wholes[2]), "{wholes:?}");
     }
 
     #[test]

@@ -260,8 +260,8 @@ struct CullFrame {
     // layer holds its still casters this frame, y how many of `unsettled`
     // count
     kept: vec4<u32>,
-    // xyz the way the light goes, as the layers were made
-    kept_light: vec4<f32>,
+    // per cascade: xyz the way the light goes, as its layer was made
+    kept_light: array<vec4<f32>, 3>,
     // per cascade: xyz the eye its layer was made for, w how far from it the
     // eye may be by now (`kept_near`)
     kept_eye: array<vec4<f32>, 3>,
@@ -800,7 +800,7 @@ fn kept_near(k: u32, c: vec3<f32>, r: f32) -> bool {
     let rule = frame.kept_rule[k];
     let away = c - eye.xyz;
     let far = length(away) + eye.w;
-    return far - r < rule.x && r * rule.y / max(far, 0.1) >= 1.5 && abs(dot(away, frame.kept_light.xyz)) + r <= rule.z;
+    return far - r < rule.x && r * rule.y / max(far, 0.1) >= 1.5 && abs(dot(away, frame.kept_light[k].xyz)) + r <= rule.z;
 }
 
 // The kept caster touches a part of the layer of cascade `k` to make again.

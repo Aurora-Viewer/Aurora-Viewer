@@ -21069,8 +21069,8 @@ impl Backend {
             }
             if let Some(plan) = &kept_sun {
                 frame.kept = [(1 << CASCADES) - 1, plan.unsettled.len() as u32, 0, 0];
-                frame.kept_light = plan.light.extend(0.0).to_array();
                 for (k, map) in plan.maps.iter().enumerate() {
+                    frame.kept_light[k] = map.light.extend(0.0).to_array();
                     frame.kept_eye[k] = map.eye;
                     frame.kept_rule[k] = map.rule;
                     for (rect, part) in frame.kept_rects[k].iter_mut().zip(map.again.parts(self.shadow_size)) {

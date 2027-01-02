@@ -709,8 +709,8 @@ pub struct CullFrame {
     /// whose layer holds its still casters this frame, `[1]` how many of
     /// `unsettled` count.
     pub kept: [u32; 4],
-    /// The way the light goes, as the layers were made.
-    pub kept_light: [f32; 4],
+    /// Per cascade: the way the light goes, as its layer was made.
+    pub kept_light: [[f32; 4]; 3],
     /// Per cascade: the eye its layer was made for, and how far from it the
     /// eye may be by now ([`kept_near`]).
     pub kept_eye: [[f32; 4]; 3],
@@ -811,7 +811,7 @@ impl CullFrame {
             shadow_reach: [0.0; 4],
             held: [0; 4],
             kept: [0; 4],
-            kept_light: [0.0; 4],
+            kept_light: [[0.0; 4]; 3],
             kept_eye: [[0.0; 4]; 3],
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
@@ -1014,7 +1014,7 @@ pub fn kept_near(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
     if frame.kept[0] >> k & 1 == 0 {
         return false;
     }
-    let (eye, rule, light) = (frame.kept_eye[k], frame.kept_rule[k], frame.kept_light);
+    let (eye, rule, light) = (frame.kept_eye[k], frame.kept_rule[k], frame.kept_light[k]);
     let away = c - Vec3::new(eye[0], eye[1], eye[2]);
     let far = away.length() + eye[3];
     far - r < rule[0] && r * rule[1] / far.max(0.1) >= 1.5 && away.dot(Vec3::new(light[0], light[1], light[2])).abs() + r <= rule[2]
@@ -2528,11 +2528,11 @@ mod tests {
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
         // the capture's origin; then 4 matrices, 3 x 12 shadow planes, 11
-        // vectors and the kept cascades' (two, two per cascade, their parts
-        // to make again and the unsettled casters).
+        // vectors and the kept cascades' (one, three per cascade, their
+        // parts to make again and the unsettled casters).
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 11 * 16 + (8 + 3 * KEPT_RECTS + UNSETTLED) * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 11 * 16 + (10 + 3 * KEPT_RECTS + UNSETTLED) * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -3218,7 +3218,7 @@ mod tests {
         // every cascade kept, with nothing to make again: the layers hold
         // the still casters, the frame draws the others as ever
         frame.kept = [7, 1, 0, 0];
-        frame.kept_light = [0.0, 0.0, -1.0, 0.0];
+        frame.kept_light = [[0.0, 0.0, -1.0, 0.0]; 3];
         frame.kept_eye = [[0.0, 0.0, 0.0, 8.0]; 3];
         frame.kept_rule = [[64.0, frame.dist[2], 20.0, 0.0]; 3];
         frame.unsettled[0] = objects[3].sphere;
@@ -3294,7 +3294,7 @@ mod tests {
             shadow_reach: [0.0; 4],
             held: [0; 4],
             kept: [0; 4],
-            kept_light: [0.0; 4],
+            kept_light: [[0.0; 4]; 3],
             kept_eye: [[0.0; 4]; 3],
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
@@ -4386,7 +4386,7 @@ mod tests {
         frame.kept_eye = [[3.3, -2.1, 0.7, 4.5], [0.0; 4], [-11.7, 6.3, 1.9, 16.5]];
         // (within the shadow distance and twice the fade inside the draw
         // distance, as held_cascades.rs keeps them)
-        frame.kept_light = [0.36, 0.48, -0.8, 0.0];
+        frame.kept_light = [[0.36, 0.48, -0.8, 0.0]; 3];
         frame.kept_rule = [[36.3, frame.dist[2] * 0.9, 21.7, 0.0], [0.0; 4], [30.1, frame.dist[2], 400.0, 0.0]];
         frame.kept_rects[0][0] = [-0.913, -0.871, 0.107, 0.643];
         frame.kept_rects[0][5] = [0.351, -0.427, 0.933, 0.911];
