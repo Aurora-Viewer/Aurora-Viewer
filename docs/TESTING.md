@@ -7516,7 +7516,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_STAGING_OOM_SECONDS=<s>` | With `AURORA_STAGING_OOM`: the refusals end that many seconds after the first staging buffer asked for |
 | `AURORA_GPU_OOM_START=<seconds>` | Video memory full while the renderer is made, that long after the start |
 | `AURORA_GPU_OOM_UI=1` | Video memory too full even for the interface's buffers at the start |
-| `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
+| `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, the fine sea, TAA history), that long |
 | `AURORA_GPU_OOM_NEEDED=<times>[,<after>]` | Video memory full for that many of the targets made on first use that a frame cannot go without, from the first one or `after` seconds later |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
@@ -8314,13 +8314,18 @@ both open states and the selection count. Capture at frame 620.
   30 s: the selection outline (`AURORA_DEMO_BUILD`), the depth of field
   (`AURORA_DEMO_DOF`), a photo look, the volumetric clouds (the Legacy
   layer stays; `AURORA_DEMO_CLOUDS`); the log says once `<what>: out of
-  video memory, drawn without it for now`. One the frame cannot go without
+  video memory, drawn without it for now`. The fine sea retries separately
+  so it cannot delay film capture. After a required target is refused,
+  the fine sea waits at least 60 seconds from the latest refusal before
+  trying again. If its maps or their bindings fail,
+  the CPU waves keep drawing (`AURORA_DEMO_WATER=medium:sea`).
+  One the frame cannot go without
   shows the interface alone, as `AURORA_GPU_OOM_TARGETS` does: RLVa's
   vision spheres and reduced scene (`AURORA_DEMO_RLVA`), the TAA history
-  remade by an anti-aliasing, shadow, probe or water effects change; the
-  log says `<what>: out of video memory, the interface alone until it can
-  be made`, then `render targets: made again` once the time is over. What
-  the order of transparent surfaces draws into (`AURORA_BLEND_ORDER=4`,
+  remade by an anti-aliasing, shadow or probe change, and the water atlas
+  or its frame groups after a resize; the log says `<what>: out of video
+  memory, the interface alone until it can be made`, then `render targets:
+  made again` once the time is over. What the order of transparent surfaces draws into (`AURORA_BLEND_ORDER=4`,
   the exact order's fronts, or `0`, the copy of the depth) is neither: the
   world is drawn (#7166: it was a required one, and the window stayed
   black for as long as the memory was full). Without the fronts the
@@ -8347,8 +8352,8 @@ both open states and the selection count. Capture at frame 620.
   window size changed.
 - **`AURORA_GPU_OOM_NEEDED=<times>[,<after>]`** (demo or grid): of the
   targets made on first use that a frame cannot go without (RLVa's, the TAA
-  history, and a photo's own for its transparent surfaces), the first
-  `<times>` count as refused, or the first ones asked for from `after`
+  history, the water atlas and its frame groups, and a photo's own for its
+  transparent surfaces), the first `<times>` count as refused, or the first ones asked for from `after`
   seconds after the first of all; the next ones are made. The target counts
   as refused but is there, so no frame is lost as on a full card: read the
   log. With ray tracing on and RLVa's vision spheres

@@ -941,6 +941,8 @@ pub struct Refusals {
     /// of its own: a full-size texture, tried before the others in a
     /// frame, it would keep them waiting on its refusals while they fit.
     water_copy: Backoff,
+    /// Optional fine waves must not delay the film shutter or the scene copy.
+    fine_ocean: Backoff,
     /// The shadow atlas and the reflection probes asked again after a
     /// refusal, each with a wait of its own: they are tried first in a
     /// frame, and one that stays refused would keep the other and the
@@ -1099,6 +1101,16 @@ impl Refusals {
     /// is refused (to say so).
     pub fn extra(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.extras, refused, now)
+    }
+
+    /// The fine waves can retry once their own wait and the required targets' quiet period have passed.
+    pub fn fine_ocean_ready(&self, now: Instant, quiet: std::time::Duration) -> bool {
+        self.fine_ocean.ready(now) && self.required_quiet(now, quiet)
+    }
+
+    /// Record a fine wave allocation and report the first refusal in a run.
+    pub fn fine_ocean(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.fine_ocean, refused, now)
     }
 
     /// The water's scene copy may be made now (`Self::water_copy`).
@@ -1718,6 +1730,42 @@ pub(crate) mod tests {
         assert_eq!(parse_needed(" 2 , 20 "), Some((2, Duration::from_secs(20))));
         assert_eq!(parse_needed(""), None);
         assert_eq!(parse_needed("2,soon"), None);
+    }
+
+    #[test]
+    fn fine_ocean_refusal_leaves_the_world_and_film_shutter_available() {
+        let now = Instant::now();
+        let mut r = Refusals::default();
+        assert!(r.fine_ocean(true, now));
+        assert!(!r.targets);
+        assert!(!r.fine_ocean_ready(now, Duration::from_secs(60)));
+        assert!(r.extras_ready(now));
+        assert!(r.water_copy_ready(now));
+        let retry = now + Duration::from_secs(2);
+        assert!(r.extra(true, retry));
+        assert!(r.fine_ocean_ready(retry, Duration::from_secs(60)));
+        assert!(!r.fine_ocean(false, retry));
+        assert!(!r.extras_ready(retry));
+    }
+
+    #[test]
+    fn fine_ocean_waits_after_required_targets_recover() {
+        let now = Instant::now();
+        let quiet = Duration::from_secs(60);
+        let mut r = Refusals::default();
+        r.fine_ocean(true, now);
+        let retry = now + Duration::from_secs(2);
+        assert!(r.fine_ocean_ready(retry, quiet));
+        r.targets_failed(retry);
+        r.targets_made();
+        r.settle();
+        assert!(!r.fine_ocean_ready(retry, quiet));
+        let later = retry + Duration::from_secs(5);
+        r.first_use(true, later);
+        r.targets_made();
+        r.settle();
+        assert!(!r.fine_ocean_ready(retry + quiet, quiet));
+        assert!(r.fine_ocean_ready(later + quiet, quiet));
     }
 
     #[test]

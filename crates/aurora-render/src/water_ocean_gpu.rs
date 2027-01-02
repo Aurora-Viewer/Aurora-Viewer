@@ -10,7 +10,8 @@
 
 use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
-use crate::water_fft::{FINE_N, FINE_TILE, OCEAN_TILES, OceanMaps};
+use crate::water_fft::{FINE_N, FINE_TILE, FineSpectrum, OCEAN_TILES, OceanMaps};
+use std::sync::Arc;
 
 /// Map layers: per cascade its displacement and its slopes. (The foam the
 /// crests leave is the CPU's alone, `water_fft::Ocean::linger`: a fifth
@@ -39,7 +40,9 @@ pub(crate) struct OceanGpu {
     mip: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     mip_groups: Vec<wgpu::BindGroup>,
-    generation: Option<u64>,
+    /// The spectrum `h0` holds. Kept, so that no later one can take its
+    /// address (`needs_upload`).
+    uploaded: Option<Arc<FineSpectrum>>,
     /// Whether the maps hold this frame's sea (`encode` runs).
     pub ready: bool,
 }
@@ -238,7 +241,7 @@ impl OceanGpu {
             mip,
             group,
             mip_groups,
-            generation: None,
+            uploaded: None,
             ready: false,
         }
     }
@@ -247,12 +250,12 @@ impl OceanGpu {
     /// it was laid out again, and their time, chop, scale and wind. Without
     /// a spectrum nothing runs and the surface keeps the CPU's maps alone.
     pub fn prepare(&mut self, queue: &wgpu::Queue, maps: &OceanMaps) {
-        let Some(fine) = maps.fine.as_ref().filter(|f| f.texels.len() == 2 * FINE_N * FINE_N) else {
+        let Some(fine) = valid_spectrum(maps) else {
             self.ready = false;
             return;
         };
-        if self.generation != Some(fine.generation) {
-            self.generation = Some(fine.generation);
+        if needs_upload(self.uploaded.as_ref(), fine) {
+            self.uploaded = Some(fine.clone());
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.h0,
@@ -306,6 +309,18 @@ impl OceanGpu {
             pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 1);
         }
     }
+}
+
+pub(crate) fn valid_spectrum(maps: &OceanMaps) -> Option<&Arc<FineSpectrum>> {
+    maps.fine.as_ref().filter(|f| f.texels.len() == 2 * FINE_N * FINE_N)
+}
+
+/// Whether `fine` is another spectrum than the one uploaded. By identity:
+/// a new `Ocean` (the waves' style changed, its worker replaced) lays its
+/// first spectrum out like the one before did, so a count of the layouts
+/// would take the two for the same.
+fn needs_upload(uploaded: Option<&Arc<FineSpectrum>>, fine: &Arc<FineSpectrum>) -> bool {
+    uploaded.is_none_or(|old| !Arc::ptr_eq(old, fine))
 }
 
 /// What the frame groups bind in place of the maps until the waves are first
@@ -363,6 +378,20 @@ mod tests {
             31 => f32::INFINITY,
             _ => (1.0 + frac / 1024.0) * 2f32.powi(exp - 15),
         }
+    }
+
+    /// The first spectrum of a new `Ocean` replaces the first one of the
+    /// `Ocean` before it; the same one is uploaded once.
+    #[test]
+    fn a_new_ocean_s_first_spectrum_is_uploaded() {
+        let first = |speed: f32| {
+            let maps = Ocean::new().update(1.0, Vec2::X, speed, Spectrum::Jonswap, 0.9, FETCH, 1.0, false);
+            valid_spectrum(&maps).expect("a laid out spectrum").clone()
+        };
+        let (old, new) = (first(12.0), first(5.0));
+        assert!(needs_upload(None, &old));
+        assert!(!needs_upload(Some(&old), &old.clone()));
+        assert!(needs_upload(Some(&old), &new));
     }
 
     /// The GPU's short cascade is the CPU's, sampled twice as finely:
