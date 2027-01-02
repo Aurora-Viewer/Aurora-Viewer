@@ -26,7 +26,7 @@
 //! - Same texts as the classic lines (`draw_line`): links, mentions, emoji,
 //!   find highlights, history greyed and looked up for nothing.
 
-use super::{LineEnv, Mark, chat_text_bracketed, chat_text_marked, hhmm, history_tone, line_name_menu, presence, view};
+use super::{LineEnv, Mark, chat_text_bracketed, hhmm, history_tone, line_name_menu, presence, view};
 use crate::theme::Palette;
 use crate::ui::fonts::chat_size;
 use crate::world::chat_log::format::Slt;
@@ -325,7 +325,8 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         let size = env.emoji.message_size(&visible, chat_size(ui.ctx(), TEXT_SIZE));
         // as wide as its widest card, within the bubble's share of the row
         let cards = env.previews.as_ref().map_or(0.0, |pv| pv.width(line, &text));
-        let width = text_width(ui, &visible, size, max_bubble).max(cards.min(max_bubble - 20.0));
+        let width = super::quote::width(line.kind, &visible, max_bubble, |text, max| text_width(ui, text, size, max))
+            .max(cards.min(max_bubble - 20.0));
         let bubble = egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
             // the width of the text, on the bubble's side of the row
             ui.set_max_width(width);
@@ -360,19 +361,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                             mark,
                         );
                     } else {
-                        chat_text_marked(
-                            ui,
-                            p,
-                            env.emoji,
-                            world,
-                            line.wording(env.names),
-                            env.want_names,
-                            &visible,
-                            size,
-                            text_color,
-                            emphasis,
-                            mark,
-                        );
+                        super::quote::message(ui, env, line, &visible, size, text_color, emphasis, mark);
                     }
                 }
                 super::previews::cards(ui, env, line, &text);

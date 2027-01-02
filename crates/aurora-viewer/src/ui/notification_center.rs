@@ -33,6 +33,10 @@ use egui::{Rangef, Rect, RichText, Vec2};
 /// Width of the panel under the bell (the mockup's 360 px), with
 /// Firestorm's bars; the islands give it theirs (`NotifUi::column`).
 pub const WIDTH: f32 = 360.0;
+/// The least it narrows to in the room a panel of the photo viewfinder leaves
+/// (`ToastEnv::room`), which fits beside one in the smallest window
+/// (800 x 560): the panel would cover a column of an llDialog's buttons.
+const NARROWEST: f32 = 240.0;
 /// What the panel's overlay adds around its content: 6 px of margin and the
 /// 1 px border on each side.
 const PANEL_FRAME: f32 = 14.0;
@@ -41,6 +45,8 @@ const PANEL_FRAME: f32 = 14.0;
 const BELL_INSET: f32 = 8.0;
 /// The room the panel keeps from the screen's sides, widened or not.
 const SCREEN_INSET: f32 = 6.0;
+/// The least room (`ToastEnv::room`) the cards fit in.
+pub const ROOM_NARROWEST: f32 = NARROWEST + 2.0 * SCREEN_INSET;
 /// The width of the grip along the panel's left edge (inside it: a press
 /// just outside would close the list).
 const GRIP: f32 = 5.0;
@@ -76,6 +82,9 @@ pub struct Peek {
     /// it stays out until answered, like the Legacy Viewer's script
     /// floaters (no time left, no fold).
     pub pinned: bool,
+    /// The bell rings when it folds in (`Notification::counts`: not for a
+    /// song of the radio).
+    pub counts: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,9 +130,12 @@ pub struct Moment {
     pub dnd: bool,
     /// Mouselook or the photo's full frame: nothing over the view...
     pub hidden: bool,
-    /// ...but what awaits an answer, in mouselook
-    /// (`notifications::clear_view_shows`, #4363).
+    /// ...but what awaits an answer, in mouselook and over the photo
+    /// viewfinder (`notifications::clear_view_shows`, #4363).
     pub scripts_in_view: bool,
+    /// The photo mode: what does not show waits, new, for its end
+    /// (`ToastEnv::held`).
+    pub held: bool,
     /// The full list is open.
     pub open: bool,
     /// The friends' toasts stand at the top right, where the cards unroll:
@@ -168,7 +180,7 @@ fn card(n: &Notification) -> bool {
 /// The count on the bell: what waits in "To do", without the cards still
 /// rolled out (they are counted when they fold in).
 pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
-    list.listed().filter(|n| !n.read && !c.peek.iter().any(|p| p.id == n.id)).count()
+    list.listed().filter(|n| n.counts() && !c.peek.iter().any(|p| p.id == n.id)).count()
 }
 
 /// Advance the cards: new arrivals unroll (unless the bell is paused, a
@@ -180,11 +192,13 @@ pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
 pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds: f64) -> bool {
     let dt = c.last_time.map_or(0.0, |t| (m.now - t).max(0.0));
     c.last_time = Some(m.now);
+    // over the photo mode nothing arrives: it all does, new, as that ends
+    let seen = if m.held { u64::MAX } else { c.last_seen };
     // a friend online: its own small toast, never a card nor a count
     for n in list
         .list
         .iter()
-        .filter(|n| n.id > c.last_seen && n.transient && matches!(n.data, Data::Presence { .. }))
+        .filter(|n| n.id > seen && n.transient && matches!(n.data, Data::Presence { .. }))
     {
         if !m.hidden {
             c.presence.push(presence::Toast {
@@ -194,7 +208,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
             });
         }
     }
-    for n in list.list.iter().filter(|n| n.id > c.last_seen && card(n)) {
+    for n in list.list.iter().filter(|n| n.id > seen && card(n)) {
         if !n.stays_until_answered() && !n.read && !n.quiet && may_show(n, &m) {
             let total = show_seconds(n, message_seconds);
             c.peek.push(Peek {
@@ -203,17 +217,25 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 left: total,
                 folding: None,
                 pinned: false,
+                counts: n.counts(),
             });
         }
     }
-    if let Some(last) = list.list.iter().map(|n| n.id).max() {
+    if !m.held
+        && let Some(last) = list.list.iter().map(|n| n.id).max()
+    {
         c.last_seen = c.last_seen.max(last);
     }
-    if m.open || (m.hidden && !m.scripts_in_view) {
+    if m.open || (m.hidden && !m.scripts_in_view && !m.held) {
         // the list shows everything / the view stays clear: no card stays out
         c.peek.clear();
     } else {
-        if m.hidden {
+        if m.held {
+            // the photo mode: a card that was out waits, out of sight, with
+            // the time it had left (`visible`); a scripted window goes in
+            // with the display Hidden and comes back after
+            c.peek.retain(|p| !p.pinned || m.scripts_in_view);
+        } else if m.hidden {
             // mouselook: only what awaits an answer stays out (#4363)
             c.peek.retain(|p| p.pinned);
         }
@@ -235,6 +257,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 left: SHOW_ANSWER,
                 folding: None,
                 pinned: true,
+                counts: true,
             });
             back = true;
         }
@@ -245,7 +268,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     for p in c.peek.iter_mut() {
         let gone = !list.list.iter().any(|n| n.id == p.id && (p.pinned || !n.read) && card(n));
         if p.folding.is_none() {
-            if !m.hovered && !p.pinned {
+            if !m.hovered && !p.pinned && !m.held {
                 p.left -= dt;
             }
             if (p.left <= 0.0 && !p.pinned) || gone {
@@ -253,14 +276,22 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
             }
         }
     }
-    let before = c.peek.len();
-    c.peek.retain(|p| p.folding.is_none_or(|t| m.now - t < FOLD));
-    let folded = before != c.peek.len();
+    let out = |p: &Peek| p.folding.is_none_or(|t| m.now - t < FOLD);
+    let folded = c.peek.iter().any(|p| p.counts && !out(p));
+    c.peek.retain(out);
     // the friends' toasts, once the cards of this frame are known
-    presence::advance(&mut c.presence, m.now, m.under_bell && (m.open || !c.peek.is_empty()));
+    if m.held {
+        presence::hold(&mut c.presence, dt);
+    } else {
+        presence::advance(&mut c.presence, m.now, m.under_bell && (m.open || !c.peek.is_empty()));
+    }
     c.presence.retain(|t| list.list.iter().any(|n| n.id == t.id));
     let kept: Vec<u64> = c.presence.iter().map(|t| t.id).collect();
     c.presence_sizes.retain(|id, _| kept.contains(id));
+    if m.held {
+        // (the bell is not drawn: it rings for what came once it is)
+        return c.in_view(true);
+    }
     let count = bell_count(list, c);
     if count > c.shown_count || (folded && count > 0) {
         c.bump_at = Some(m.now);
@@ -287,16 +318,26 @@ pub fn bell_anchor(bell: Option<Rect>, screen: Rect) -> Rect {
     })
 }
 
+impl CenterUi {
+    /// A card is to be drawn: over the photo mode (`held`) a scripted
+    /// window's only, the others wait for its end.
+    fn in_view(&self, held: bool) -> bool {
+        self.peek.iter().any(|p| p.pinned || !held)
+    }
+}
+
 /// The cards shown rolled out (the newest three) and how many wait behind.
-pub fn visible(c: &CenterUi) -> (Vec<Peek>, usize) {
+/// Over the photo mode (`held`) the scripted windows alone.
+pub fn visible(c: &CenterUi, held: bool) -> (Vec<Peek>, usize) {
+    let peek: Vec<&Peek> = c.peek.iter().filter(|p| p.pinned || !held).collect();
     // the script menus waiting for an answer first (the newest three), the
     // newest other cards in the room left; the rest waits behind "+ N more"
-    let mut keep: Vec<usize> = (0..c.peek.len()).rev().filter(|i| c.peek[*i].pinned).take(MAX_PEEK).collect();
+    let mut keep: Vec<usize> = (0..peek.len()).rev().filter(|i| peek[*i].pinned).take(MAX_PEEK).collect();
     let room = MAX_PEEK - keep.len();
-    keep.extend((0..c.peek.len()).rev().filter(|i| !c.peek[*i].pinned).take(room));
+    keep.extend((0..peek.len()).rev().filter(|i| !peek[*i].pinned).take(room));
     keep.sort_unstable();
-    let shown: Vec<Peek> = keep.iter().map(|i| c.peek[*i].clone()).collect();
-    let behind = c.peek.len() - shown.len();
+    let shown: Vec<Peek> = keep.iter().map(|i| peek[*i].clone()).collect();
+    let behind = peek.len() - shown.len();
     (shown, behind)
 }
 
@@ -424,23 +465,30 @@ pub fn show(
             dnd,
             hidden: env.hidden,
             scripts_in_view: env.scripts_in_view,
+            held: env.held,
             open: nui.open,
             under_bell: env.presence_at == PresencePosition::TopRight,
         },
         env.message_seconds,
     );
     // a friend's notice leaves the list with its toast, a message kept out
-    // of the bell with its card
+    // of the bell with its card; over the photo mode those not seen yet wait
     let (presence, peek) = (&nui.center.presence, &nui.center.peek);
+    let seen = if env.held { nui.center.last_seen } else { u64::MAX };
     list.list
-        .retain(|n| !n.transient || presence.iter().any(|t| t.id == n.id) || peek.iter().any(|p| p.id == n.id));
+        .retain(|n| !n.transient || n.id > seen || presence.iter().any(|t| t.id == n.id) || peek.iter().any(|p| p.id == n.id));
     let listed_now = list.listed().next().is_some();
     if nui.open && super::notifications::list_emptied(nui.was_listed, listed_now, nui.center.tab) {
         nui.open = false;
     }
     nui.was_listed = listed_now;
-    let screen = ctx.content_rect();
-    let bell = bell_anchor(nui.bell, screen);
+    // over the photo viewfinder, the room its controls leave: the cards
+    // from its top right corner (the bars' bell is not drawn there)
+    let (screen, bell) = match env.room {
+        Some(room) => (room, Rect::from_min_max(room.right_top(), room.right_top())),
+        None => (ctx.content_rect(), bell_anchor(nui.bell, ctx.content_rect())),
+    };
+    let column = column.filter(|_| env.room.is_none());
     // with the islands, exactly under the system and bell islands, the
     // overlay's margins and border within that width; with Firestorm's bars
     // its own width, ending under the bell. Either widens to the left to the
@@ -449,8 +497,12 @@ pub fn show(
     let (base, frame) = match column {
         Some(c) => (c.x_range(), PANEL_FRAME),
         None => {
-            let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - WIDTH).max(screen.left() + SCREEN_INSET);
-            (Rangef::new(left, left + WIDTH), 12.0)
+            let width = match env.room {
+                Some(room) => WIDTH.min(room.width() - 2.0 * SCREEN_INSET).max(NARROWEST),
+                None => WIDTH,
+            };
+            let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - width).max(screen.left() + SCREEN_INSET);
+            (Rangef::new(left, left + width), 12.0)
         }
     };
     let span = widened(base, nui.width, screen.x_range(), SCREEN_INSET);
@@ -460,10 +512,12 @@ pub fn show(
     nui.center.inner_width = inner;
     let (anchor_y, above, available) = super::widgets::popup_vertical(screen, bell, screen.height() * 0.65 + 80.0, 6.0);
     let pos = egui::pos2(x, anchor_y);
+    let out = nui.open || nui.center.in_view(env.held);
     let unroll = ctx.animate_bool_with_time_and_easing(
         egui::Id::unique("notification_center_unroll"),
-        nui.open || !nui.center.peek.is_empty(),
-        UNROLL,
+        out,
+        // (the cards held back leave the picture clear at once)
+        if env.held && !out { 0.0 } else { UNROLL },
         egui::emath::easing::cubic_out,
     );
     if unroll <= 0.0 {
@@ -615,7 +669,7 @@ fn rolled_out(
 ) {
     // ToastGap, as between the Legacy toasts
     ui.spacing_mut().item_spacing.y = env.toast_gap;
-    let (shown, behind) = visible(&nui.center);
+    let (shown, behind) = visible(&nui.center, env.held);
     // newest on top
     for peek in shown.iter().rev() {
         let Some(n) = list.list.iter_mut().find(|n| n.id == peek.id) else {
@@ -930,7 +984,7 @@ pub(super) fn history_list(
         });
 }
 
-/// A card of the center; unread, it has the violet edge.
+/// A card of the center; counted on the bell, it has the violet edge.
 fn center_card(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -950,7 +1004,7 @@ fn center_card(
     {
         return super::region_restart::bell_card(ui, p, info);
     }
-    let read = n.read;
+    let counts = n.counts();
     let inner = ui.scope(|ui| {
         if matches!(n.data, Data::Message { .. }) {
             cards::person_card(ui, p, icons, world, env, wanted, n, false)
@@ -964,7 +1018,7 @@ fn center_card(
     // a new version of Aurora: the aurora's edge, read or not
     if matches!(n.data, Data::Update { .. }) {
         aurora::paint_edge(ui, p, inner.response.rect);
-    } else if !read {
+    } else if counts {
         let r = inner.response.rect;
         ui.painter().rect_filled(
             Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),

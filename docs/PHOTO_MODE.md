@@ -29,7 +29,9 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
 resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
-and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all. The
+arrows beside a custom size swap its width and its height, to go from a
+landscape to a portrait and back; locked proportions turn with it.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
@@ -111,6 +113,12 @@ listed by name with a cross each. With a transparent background (the
 default) the photo has no sky, ground or water and is saved as a PNG whose
 transparency follows the real edges, soft hair included.
 
+A large photo is drawn in several parts and can take a few seconds. It keeps
+what was isolated when you pressed the shutter, so you can go on and change
+the choice for the next one. Leave photo mode meanwhile and it closes once the
+photo is finished (a photo with light painting, strobe or the true lens stops
+instead).
+
 **My choice** also takes the HUDs you wear: they all show while you choose,
 and a click on one adds or removes it without pressing its buttons. Once you
 have chosen a HUD, only the HUDs you chose are on the screen and in the photo,
@@ -123,6 +131,18 @@ object, for a picture of the HUD itself:
 
 The buttons of a HUD still work once you have stopped choosing, to open the
 page you want in the picture.
+
+## Menus and messages
+
+**Ctrl + click** a pose ball, a piece of furniture or any scripted object: its
+menu opens over the picture, left of the dock, and your choice is made without
+leaving the shot. The menus of the HUDs you wear open there too. In a small
+window the **Filters** panel steps aside for them, and comes back after. They
+are never in the photo. With the display on **Hidden** they wait until the
+interface shows again.
+
+Messages and the other notices wait too, and come out when you leave the photo
+mode.
 
 ## Free camera
 

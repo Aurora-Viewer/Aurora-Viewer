@@ -15,6 +15,7 @@ fn teleport_history_hides_old_destinations_and_actions_under_showloc() {
         follow: Follow::Place("secondlife://Test%20Destination/12/34/56".into()),
         named: false,
         room: None,
+        song: false,
     };
     let mut shown = original.clone();
     hide_teleport_history_location(&mut shown, false);
@@ -65,6 +66,42 @@ fn a_card_unrolls_then_folds_into_the_bell() {
     assert_eq!(bell_count(&list, &c), 1);
     assert_eq!(c.bump_at, Some(t));
     assert_eq!(c.ring_at, Some(t));
+}
+
+/// A song of the radio unrolls and folds like any card, but the bell
+/// neither counts it nor rings for it, even with something else waiting.
+#[test]
+fn a_song_folds_without_a_count_nor_a_ring() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    let first = list.play_song("Now playing", "Low Tide - Lanterns");
+    update(&list, &mut c, at(0.0), 30.0);
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![first]);
+    update(&list, &mut c, at(SHOW_INFO + 0.01), 30.0);
+    update(&list, &mut c, at(SHOW_INFO + 0.02 + FOLD), 30.0);
+    assert!(c.peek.is_empty());
+    assert_eq!((bell_count(&list, &c), c.bump_at, c.ring_at), (0, None, None));
+    // something else waits: counted, rung for once
+    info(&mut list, "Lune paid you L$50");
+    update(&list, &mut c, at(10.0), 30.0);
+    update(&list, &mut c, at(20.0), 30.0);
+    update(&list, &mut c, at(21.0), 30.0);
+    assert_eq!((bell_count(&list, &c), c.ring_at), (1, Some(21.0)));
+    // the next songs take the card's place, and the bell stays still
+    update(&list, &mut c, at(29.9), 30.0);
+    let second = list.play_song("Now playing", "Kite Season - Open Skies");
+    update(&list, &mut c, at(30.0), 30.0);
+    let third = list.play_song("Now playing", "Velvet Static - Night Drive");
+    update(&list, &mut c, at(31.0), 30.0);
+    assert_eq!(
+        c.peek.iter().map(|p| (p.id, p.folding.is_some())).collect::<Vec<_>>(),
+        vec![(second, true), (third, false)]
+    );
+    update(&list, &mut c, at(32.0), 30.0);
+    update(&list, &mut c, at(40.0), 30.0);
+    update(&list, &mut c, at(41.0), 30.0);
+    assert!(c.peek.is_empty());
+    assert_eq!((bell_count(&list, &c), c.ring_at), (1, Some(21.0)));
 }
 
 /// The region restart's card (show_toast="false") waits under the bell
@@ -141,7 +178,7 @@ fn a_burst_shows_three_and_counts_the_rest() {
     let mut c = CenterUi::default();
     let ids: Vec<u64> = (0..5).map(|i| info(&mut list, &format!("n{i}"))).collect();
     update(&list, &mut c, at(0.0), 30.0);
-    let (shown, behind) = visible(&c);
+    let (shown, behind) = visible(&c, false);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), ids[2..].to_vec());
     assert_eq!(behind, 2);
 }
@@ -315,7 +352,7 @@ fn a_script_menu_stays_out_until_answered() {
     );
     let others: Vec<u64> = (0..4).map(|i| info(&mut list, &format!("n{i}"))).collect();
     update(&list, &mut c, at(0.0), 30.0);
-    let (shown, behind) = visible(&c);
+    let (shown, behind) = visible(&c, false);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), vec![menu, others[2], others[3]]);
     assert_eq!(behind, 2);
     // long after the others folded in, the menu is still out
@@ -465,7 +502,7 @@ fn every_scripted_window_stays_out_until_answered() {
     assert_eq!(pinned(&c), windows);
     // the newest three shown, the fourth waits behind "+ N more", the
     // information after them too
-    let (shown, _) = visible(&c);
+    let (shown, _) = visible(&c, false);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), windows[1..].to_vec());
     // long after: still out
     update(&list, &mut c, at(SHOW_ANSWER * 5.0), 30.0);

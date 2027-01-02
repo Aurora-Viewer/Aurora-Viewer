@@ -435,6 +435,81 @@ fn a_sub_menu_entered_with_the_keyboard_ignores_a_resting_pointer() {
     }
 }
 
+/// A sub-menu of the wolf menu starts with a heading, which stands above
+/// the row pointed at: its first entry is level with that row, a short
+/// sub-menu's too, at every scale. A click on the heading asks for a window
+/// there, from the first entry on.
+#[test]
+fn the_first_entry_of_a_sub_menu_with_a_heading_is_level_with_its_row() {
+    let p = crate::theme::Theme::default().palette();
+    for ratio in [0.75, 1.0, 1.5, 2.0] {
+        for entries in [1, 2, 8] {
+            let ctx = Context::default();
+            // (the rows on the screen, where the entries of the sub-menu start)
+            let draw = |events: Vec<Event>| {
+                set_ratio(&ctx, ratio);
+                let (mut rows, mut first) = (Vec::new(), None);
+                let _ = test_output(ctx.run_ui(input(events), |ui| {
+                    rows.clear();
+                    first = None;
+                    scope(ui.ctx(), || {
+                        let at = local_pos(&ctx, pos2(100.0, 60.0));
+                        crate::ui::menu::popup_at(ui.ctx(), Id::unique("test_menu"), at, &mut true, &p, |ui| {
+                            crate::ui::menu::tearable(ui, |ui| {
+                                for i in 0..5 {
+                                    let row = crate::ui::menu::command_submenu(ui, &p, "copy", &format!("Menu {i}"), true, |ui| {
+                                        let top = Rect::from_min_size(ui.cursor().min, vec2(1.0, 0.0));
+                                        first = Some(layer_rect_on_screen(ui.ctx(), ui.layer_id(), top).min);
+                                        for entry in 0..entries {
+                                            crate::ui::menu::item(ui, &p, "copy", &format!("Entry {entry}"));
+                                        }
+                                    });
+                                    rows.push(layer_rect_on_screen(ui.ctx(), row.layer_id, row.rect));
+                                }
+                            });
+                        });
+                    });
+                    end_frame(ui.ctx());
+                }));
+                (rows, first)
+            };
+            for _ in 0..4 {
+                draw(vec![Event::PointerMoved(pos2(90.0, 50.0))]);
+            }
+            let row = draw(Vec::new()).0[3];
+            draw(vec![Event::PointerMoved(pos2(row.left() + 12.0, row.center().y))]);
+            let mut first = None;
+            for _ in 0..20 {
+                first = draw(Vec::new()).1;
+            }
+            let first = first.expect("the sub-menu opened");
+            assert!(
+                (first.y - row.top()).abs() < 1.0,
+                "{entries} entries from {} for a row at {} at {ratio}",
+                first.y,
+                row.top()
+            );
+            let heading = pos2(first.x + 40.0, first.y - 8.0);
+            let click = |pressed| Event::PointerButton {
+                pos: heading,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(vec![Event::PointerMoved(heading)]);
+            draw(vec![click(true)]);
+            draw(vec![click(false)]);
+            let request = crate::ui::menu::take_tear_request(&ctx).expect("the heading detaches the sub-menu");
+            assert_eq!(request.path, vec!["Menu 3".to_owned()]);
+            assert!(
+                (request.rect.min - first).length() < 1.0,
+                "{:?} for {first:?} at {ratio}",
+                request.rect
+            );
+        }
+    }
+}
+
 /// The ratios the reports and the settings give: smaller bars, bars barely
 /// larger (the smallest step), larger ones; and the same scale.
 const RATIOS: [f32; 4] = [0.8, 1.0, 1.01, 1.25];

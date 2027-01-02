@@ -5297,7 +5297,6 @@ ui-profile-instant-message = Direktemelding
 ui-people-instant-message-im = Direktemelding (IM)
 world-groups-message-not-sent = Meldingen ble ikke sendt
 world-groups-message-not-sent-reason = Meldingen ble ikke sendt. { $reason }
-world-groups-message-still-processed = Meldingen behandles fortsatt. Hvis den ikke vises i løpet av de neste minuttene, kan serveren ha forkastet den: lukk og åpne samtalen på nytt, eller logg inn på nytt og prøv igjen.
 world-groups-action-denied-reason = Handlingen ble avvist. { $reason }
 world-groups-could-not-join-the-session-reason = Kunne ikke bli med i økten. { $reason }
 world-groups-the-session-was-closed-reason = Økten ble lukket. { $reason }

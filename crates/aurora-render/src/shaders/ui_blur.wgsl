@@ -1,6 +1,7 @@
 // Separable Gaussian with paired linear samples. No tint or dimming.
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear: sampler;
+// (w: 1 for an opaque blur, whatever the alpha of its source)
 @group(0) @binding(2) var<uniform> direction: vec4<f32>;
 
 struct Vertex {
@@ -23,5 +24,5 @@ struct Vertex {
     color += textureSample(source, linear, v.uv - d * 1.3846153846) * 0.3162162162;
     color += textureSample(source, linear, v.uv + d * 3.2307692308) * 0.0702702703;
     color += textureSample(source, linear, v.uv - d * 3.2307692308) * 0.0702702703;
-    return color;
+    return vec4<f32>(color.rgb, max(color.a, direction.w));
 }

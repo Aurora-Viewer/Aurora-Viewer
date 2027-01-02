@@ -5387,7 +5387,6 @@ ui-profile-instant-message = Особисте повідомлення
 ui-people-instant-message-im = Особисте повідомлення (ОП)
 world-groups-message-not-sent = Повідомлення не надіслано
 world-groups-message-not-sent-reason = Повідомлення не надіслано. { $reason }
-world-groups-message-still-processed = Повідомлення ще обробляється. Якщо воно не з'явиться протягом кількох хвилин, можливо, сервер його відкинув: закрийте й знову відкрийте розмову або перезайдіть і спробуйте ще раз.
 world-groups-action-denied-reason = Дію заборонено. { $reason }
 world-groups-could-not-join-the-session-reason = Не вдалося приєднатися до сеансу. { $reason }
 world-groups-the-session-was-closed-reason = Сеанс закрито. { $reason }

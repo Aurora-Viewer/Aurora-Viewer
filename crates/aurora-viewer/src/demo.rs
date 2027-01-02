@@ -244,6 +244,9 @@ pub mod grounding;
 /// The demo group server (AURORA_DEMO_GROUP_PROFILE).
 #[path = "demo_group.rs"]
 pub mod group;
+/// The group chat service failing on our messages (AURORA_DEMO_GROUP_ERROR).
+#[path = "demo_group_error.rs"]
+pub mod group_error;
 /// The Group titles window and the title worn by region
 /// (AURORA_DEMO_GROUP_REGION).
 #[path = "demo_group_region.rs"]
@@ -1139,6 +1142,25 @@ fn track_particles(accel: Vec3) -> Vec<u8> {
     out[part + 4..part + 6].copy_from_slice(&(((3.5 * 256.0) as u16).to_le_bytes())); // max age
     out[part + 6..part + 14].copy_from_slice(&[94, 234, 212, 255, 94, 234, 212, 0]);
     out[part + 14..part + 18].copy_from_slice(&[(0.4 * 32.0) as u8, (2.5 * 32.0) as u8, (0.4 * 32.0) as u8, (2.5 * 32.0) as u8]);
+    out
+}
+
+/// Skid mark script (legacy block): `track_particles` with the settings of a
+/// car's tire marks, dark, 20 cm wide and fading, in long links (four a
+/// second), and the picture `texture`: "Blank" is an unbroken line, no
+/// picture at all a soft dot per link, the transparent one nothing.
+fn skid_particles(texture: Uuid) -> Vec<u8> {
+    use aurora_prim::particles::*;
+    let mut out = track_particles(Vec3::new(0.0, -1.5, 0.0));
+    out[0..4].copy_from_slice(&(0xA0E0_0005u32 ^ texture.as_u128() as u32).to_le_bytes()); // crc
+    out[15..17].copy_from_slice(&64u16.to_le_bytes()); // burst rate: 0.25 s
+    out[36..52].copy_from_slice(texture.as_bytes());
+    let part = PS_SYS_DATA_BLOCK_SIZE;
+    let flags = LL_PART_RIBBON_MASK | LL_PART_INTERP_COLOR_MASK;
+    out[part..part + 4].copy_from_slice(&flags.to_le_bytes());
+    out[part + 6..part + 14].copy_from_slice(&[5, 5, 5, 178, 5, 5, 5, 0]);
+    let width = (0.2 * 32.0) as u8;
+    out[part + 14..part + 18].copy_from_slice(&[width, 32, width, 32]);
     out
 }
 
@@ -2212,6 +2234,12 @@ pub fn bubbles_lines(world: &mut crate::world::World, view: Bubbles) {
                 line(ago(2), &me, Uuid::nil(), ChatKind::OWN, aurora_i18n::tr!("demo-bubbles-coming")),
                 line(ago(1), &me, Uuid::nil(), ChatKind::OWN, aurora_i18n::tr!("demo-bubbles-send-tp")),
             ];
+            // AURORA_DEMO_CONV_QUOTE=1: Nova quotes the two messages of the
+            // day before, and we quote her last one (`ui/chat/quote.rs`)
+            if std::env::var("AURORA_DEMO_CONV_QUOTE").is_ok() {
+                lines[2].text = format!("> {}\n> {}\n{}", lines[0].text, lines[1].text, lines[2].text);
+                lines[4].text = format!("> {}\n{}", lines[3].text, lines[4].text);
+            }
             if let Some(extra) = emoji_lines {
                 lines.splice(4..4, extra);
             }
@@ -4808,6 +4836,10 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
         aurora_net::NetCommand::SendImDialog {
             dialog: 16, id, bucket, ..
         } => calls::legacy_conference(*id, bucket),
+        // a line of ours in a group chat (AURORA_DEMO_GROUP_ERROR)
+        aurora_net::NetCommand::SendImDialog {
+            dialog: 17, id, message, ..
+        } => group_error::reply(*id, message),
         // opening a group chat ourselves
         aurora_net::NetCommand::SendImDialog { dialog: 15, id, .. } => vec![NetEvent::SessionStarted {
             temp_session: *id,
@@ -7374,6 +7406,7 @@ pub fn events() -> Vec<NetEvent> {
                 || (mode == "legacy" && !wind)
                 || mode == "leash"
                 || mode == "track"
+                || mode == "skid"
                 || (mode == "worn" && wind)
                 || mode == "aura"
                 || mode == "crowd"
@@ -7476,6 +7509,29 @@ pub fn events() -> Vec<NetEvent> {
                     "",
                 );
                 emitter.particles = aurora_net::objects::ParticleUpdate::Set(track_particles(Vec3::new(0.0, -1.5, 0.0)));
+                add(emitter);
+                id += 1;
+            }
+        }
+        if mode == "skid" {
+            // three tire marks flat on the ground, by their picture: "Blank",
+            // none (the default soft dot), transparent (nothing to see)
+            for (x, texture) in [
+                (135.5, BLANK_TEXTURE),
+                (136.5, Uuid::nil()),
+                (137.5, aurora_prim::te::TRANSPARENT_TEXTURE),
+            ] {
+                let mut emitter = prim(
+                    id,
+                    Vec3::new(x, 129.0, ground + 0.05),
+                    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+                    Vec3::splat(0.1),
+                    boxp,
+                    te(teal, 0, true, 0.0),
+                    ExtraParams::default(),
+                    "",
+                );
+                emitter.particles = aurora_net::objects::ParticleUpdate::Set(skid_particles(texture));
                 add(emitter);
                 id += 1;
             }
@@ -8604,6 +8660,16 @@ fn land_beside_events() -> Vec<NetEvent> {
     }]
 }
 
+/// AURORA_DEMO_DIALOG=url: the link's button, pressed at frame 650.
+pub fn dialog_press(frame: u64, list: &crate::world::notifications::Notifications) -> Option<(u64, crate::world::notifications::Response)> {
+    use crate::world::notifications::{Data, Response};
+    if frame != 650 || !std::env::var("AURORA_DEMO_DIALOG").is_ok_and(|mode| mode == "url") {
+        return None;
+    }
+    let link = list.list.iter().find(|n| matches!(n.data, Data::Url(_)))?;
+    Some((link.id, Response::OpenUrl))
+}
+
 /// Unrelated demos stay quiet; each explicit scenario gets only its fixtures.
 fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option<&str>) -> Vec<NetEvent> {
     let mut ev = Vec::new();
@@ -8742,6 +8808,19 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
         }
         ev.push(dialog(0xF0, fountain, -4243, 4));
         ev.push(dialog(0xF7, aurora_i18n::tr!("demo-game-table"), -4242, 5));
+        return ev;
+    }
+    // `url`: a shop's llLoadURL alone, its button pressed by the demo
+    // (`dialog_press`)
+    if menu == "url" {
+        ev.push(NetEvent::LoadUrl {
+            object_name: aurora_i18n::tr!("demo-shop").into(),
+            object_id: Uuid::from_u128(0xF5),
+            owner_id: DEMO_GIVER,
+            owner_is_group: false,
+            message: aurora_i18n::tr!("demo-scripted-url").into(),
+            url: "https://example.invalid/shop".into(),
+        });
         return ev;
     }
     // `scripted`: every window a scripted object sends (llDialog, llTextBox,
@@ -13066,6 +13145,20 @@ mod particle_tests {
         assert_eq!(d.part.max_age, 3.5);
         assert_eq!(d.part.start_scale.x, 0.375);
         assert_eq!((d.part.start_color[3], d.part.end_color[3]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn demo_skid_marks_are_dark_ribbons_with_the_picture_asked() {
+        use aurora_prim::particles as ps;
+        for texture in [BLANK_TEXTURE, Uuid::nil(), aurora_prim::te::TRANSPARENT_TEXTURE] {
+            let d = ps::parse(&skid_particles(texture)).expect("skid particle data");
+            assert_eq!(d.part_image_id, texture);
+            assert_eq!((d.burst_rate, d.burst_part_count), (0.25, 1));
+            let wanted = ps::LL_PART_RIBBON_MASK | ps::LL_PART_INTERP_COLOR_MASK;
+            assert_eq!(d.part.flags & (wanted | ps::LL_PART_EMISSIVE_MASK), wanted);
+            assert_eq!(d.part.start_scale.x, 0.1875);
+            assert_eq!(d.part.end_color[3], 0.0);
+        }
     }
 
     #[test]

@@ -227,8 +227,8 @@ fn row(
     }
     let pic = egui::Rect::from_min_size(egui::pos2(rect.left() + 4.0, rect.center().y - PIC * 0.5), egui::Vec2::splat(PIC));
     crate::ui::widgets::avatar_disc(ui, p, pic, pics.get(&m.id), &m.name, dim);
-    if m.status != presence::Status::Unknown {
-        presence::paint_dot(ui.painter(), p, pic, m.status, p.bar);
+    if let Some((shape, color)) = mark(p, world, m) {
+        presence::paint_dot_mark(ui.painter(), pic, shape, color, p.bar);
     }
     let mut right = rect.right() - 4.0;
     let icon = if m.muted {
@@ -280,6 +280,18 @@ fn row(
     }
 }
 
+/// The status mark of a member's picture, none when nothing is known. Ours is
+/// the top bar's, for the status we chose: online to ourselves while Invisible
+/// would say that the others still see us so (#7760). Firestorm's list
+/// (FSParticipantList, indra/newview/fsparticipantlist.cpp) draws no mark.
+fn mark(p: &Palette, world: &World, m: &Member) -> Option<(presence::Shape, egui::Color32)> {
+    if m.id == world.agent_id {
+        let modes = world.status.modes();
+        return Some((crate::ui::bars::status_shape(&modes), crate::ui::bars::status_color(p, &modes)));
+    }
+    (m.status != presence::Status::Unknown).then(|| (m.status.shape(), m.status.color(p)))
+}
+
 /// The offline members of a conference: those it was started with who are
 /// not in it (and not still being asked), and those who left; never us.
 fn offline_ids(world: &World, conversation: Uuid, pending: &[Uuid]) -> Vec<Uuid> {
@@ -303,4 +315,43 @@ fn offline_ids(world: &World, conversation: Uuid, pending: &[Uuid]) -> Vec<Uuid>
 /// The id of a member's row.
 pub(super) fn member_id(id: Uuid) -> egui::Id {
     super::sidebar::control_id(&format!("member-{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Our own row shows the status we chose, as the top bar does; the
+    /// others' rows what we know of them.
+    #[test]
+    fn our_own_mark_is_the_status_we_chose() {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = Uuid::from_u128(1);
+        let p = crate::theme::Theme::default().palette();
+        let member = |id: u128, status: presence::Status| Member {
+            id: Uuid::from_u128(id),
+            name: String::new(),
+            status,
+            speaking: false,
+            muted: false,
+        };
+        let own = member(1, presence::Status::Online);
+        let shape = |w: &World| mark(&p, w, &own).map(|(shape, _)| shape);
+        assert_eq!(shape(&w), Some(presence::Shape::Disc));
+        // an automatic reply: still a disc, in the top bar's amber
+        w.status.cfg.autorespond = true;
+        assert_eq!(mark(&p, &w, &own), Some((presence::Shape::Disc, p.amber)));
+        w.status.cfg.autorespond = false;
+        w.status.away = true;
+        assert_eq!(shape(&w), Some(presence::Shape::Crescent));
+        w.status.dnd = true;
+        assert_eq!(shape(&w), Some(presence::Shape::Bar));
+        w.status.invisible.on = true;
+        assert_eq!(shape(&w), Some(presence::Shape::Ring));
+        assert_ne!(mark(&p, &w, &own).map(|(_, c)| c), Some(presence::Status::Online.color(&p)));
+        // ours alone: another resident's mark does not follow our status
+        let online = member(2, presence::Status::Online);
+        assert_eq!(mark(&p, &w, &online).map(|(shape, _)| shape), Some(presence::Shape::Disc));
+        assert!(mark(&p, &w, &member(3, presence::Status::Unknown)).is_none());
+    }
 }
