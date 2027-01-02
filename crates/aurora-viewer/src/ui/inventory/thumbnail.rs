@@ -651,13 +651,7 @@ fn picker_folder(
         return;
     }
     super::tree_spacing(ui);
-    let name = if id == inv.root {
-        aurora_i18n::tr!("common-my-inventory").to_owned()
-    } else if id == inv.lib_root {
-        aurora_i18n::tr!("common-library").to_owned()
-    } else {
-        folder.info.name.clone()
-    };
+    let name = super::folder_name(inv, id);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
         ui.ctx(),
         ui.make_persistent_id(("thumbnail_folder", id)),
