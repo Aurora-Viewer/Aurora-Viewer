@@ -368,7 +368,7 @@ fn name_label(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, col
 }
 
 /// "today at 10:30", "yesterday at 22:41", "3 October 2026 at 09:12".
-fn when(line: &ChatLine) -> String {
+pub(super) fn when(line: &ChatLine) -> String {
     let time = hhmm(line.time);
     if time.is_empty() {
         return time;
@@ -414,7 +414,11 @@ fn roomy_row(
             ui.set_width(text_w);
             ui.spacing_mut().item_spacing.y = 1.0;
             if head {
-                ui.horizontal(|ui| {
+                // what does not fit goes on the next row, whole: a head past
+                // the message's width widened the message, whose text was
+                // then cut (the time is a date on older lines, itself wider
+                // than a narrow window at a large chat text size)
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     let color = name_color(env, th, line, who);
                     name_label(ui, env, line, name, color, who, text_w * 0.6);
@@ -422,7 +426,8 @@ fn roomy_row(
                     let time = when(line);
                     if th.times && !time.is_empty() {
                         let behind = super::select::head_begin(ui);
-                        let r = ui.label(RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+                        let time = RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim);
+                        let r = ui.add(crate::ui::widgets::elided_label(ui, time, text_w));
                         super::select::head_end(ui, behind, r.rect);
                     }
                 });

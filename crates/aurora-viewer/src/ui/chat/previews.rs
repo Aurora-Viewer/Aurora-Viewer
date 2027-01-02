@@ -68,6 +68,9 @@ const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 /// A card never narrower than this under an upright video: its title and
 /// buttons keep room.
 const MIN_VIDEO_CARD: f32 = 200.0;
+/// The least width of a compact card that holds its icon, 60 points of text
+/// and its button side by side.
+const COMPACT_CARD_ROW: f32 = 232.0;
 /// The player window's id (its place and size are remembered).
 const PLAYER_WINDOW: &str = "link_preview_player";
 /// The key of a video the viewer plays itself (`Previews::play_video`): no
@@ -845,13 +848,17 @@ pub(super) fn cards(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, text:
 
 fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, target: &Target, start: Start) {
     let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
-    let width = pv.settings.size.width().min(ui.available_width().max(80.0));
+    let room = ui.available_width().max(80.0);
+    let width = pv.settings.size.width().min(room);
+    // a video's card, and the small ones, in the same room: a card past it
+    // is cut, and widens the message for the cards after it
+    let video_width = (pv.settings.size.width() + VIDEO_EXTRA).min(room);
     if pv.hidden.contains(&k) {
         hidden_line(ui, p, pv, k);
         return;
     }
     if start == Start::Ask && !pv.asked.contains(&k) {
-        if ask_card(ui, p, url, target, width + VIDEO_EXTRA) {
+        if ask_card(ui, p, url, target, video_width) {
             pv.asked.insert(k);
         }
         return;
@@ -872,8 +879,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
     let resp = match (&cached.entry, target) {
         (Entry::Queued | Entry::Loading, Target::Picture | Target::Page(_)) => placeholder(ui, p, Vec2::new(width, (width * 0.75).round())),
         (Entry::Queued | Entry::Loading, Target::Video(_) | Target::Clip(_)) => {
-            let w = width + VIDEO_EXTRA;
-            placeholder(ui, p, Vec2::new(w, (w * 9.0 / 16.0).round()))
+            placeholder(ui, p, Vec2::new(video_width, (video_width * 9.0 / 16.0).round()))
         }
         (Entry::Picture(shown), _) => {
             let out = picture(ui, p, shown, url, width, blur);
@@ -927,12 +933,12 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
                 Target::Video(video) => Some(video.clone()),
                 _ => None,
             };
-            video_card(ui, p, pv, k, url, video.as_ref(), width + VIDEO_EXTRA);
+            video_card(ui, p, pv, k, url, video.as_ref(), video_width);
             return;
         }
         (Entry::Failed(Failure::TooLarge(size)), _) => {
             let size = *size;
-            too_large(ui, p, url, size, width + VIDEO_EXTRA);
+            too_large(ui, p, url, size, video_width);
             return;
         }
         // not a picture, unavailable: the link stays a link
@@ -1179,8 +1185,16 @@ fn hidden_line(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64) {
     });
 }
 
+/// The title of a compact card and the line under it.
+fn compact_text(ui: &mut egui::Ui, p: &Palette, title: &str, note: &str) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.ink)).truncate());
+    ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).wrap());
+}
+
 /// A compact card: an icon, a title and a line under it, and what goes at
-/// its end.
+/// its end; in a card too narrow for them side by side, the text alone with
+/// its end under it.
 fn compact_card<R>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1196,6 +1210,11 @@ fn compact_card<R>(
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(width - 24.0);
+            if width < COMPACT_CARD_ROW {
+                compact_text(ui, p, title, note);
+                ui.add_space(6.0);
+                return end(ui);
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
@@ -1209,9 +1228,7 @@ fn compact_card<R>(
                 let end_w = 96.0;
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - end_w).max(60.0));
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.ink)).truncate());
-                    ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).wrap());
+                    compact_text(ui, p, title, note);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), end).inner
             })
@@ -1659,6 +1676,80 @@ mod tests {
             link_tip(&urls[0], false),
             format!("{}\n{}", aurora_i18n::tr!("ui-chat-preview-open"), urls[0])
         );
+    }
+
+    /// No card runs past the room of its message, whatever it shows: a
+    /// video's card, wider than a picture's by `VIDEO_EXTRA`, was cut beside
+    /// the members' panel, and it pushed the card after it further out
+    /// (#7773). From the least message of the workspace to a wide one.
+    #[test]
+    fn cards_stay_in_the_room_of_their_message() {
+        let video = "https://youtu.be/DemoVideo01";
+        let clip = "https://i.imgur.com/demo.mp4";
+        let picture = "https://i.imgur.com/demo.png";
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut past = Vec::new();
+        for size in [lp::Size::Small, lp::Size::Medium, lp::Size::Large] {
+            for room in [160.0, 200.0, 250.0, 290.0, 330.0, 410.0, 900.0] {
+                for state in ["ready", "loading", "ask", "too large", "hidden"] {
+                    let mut pv = Previews::default();
+                    pv.settings.size = size;
+                    pv.settings.load = lp::Load::All;
+                    for url in [video, clip, picture] {
+                        let entry = match state {
+                            "loading" => Entry::Loading,
+                            "too large" => Entry::Failed(Failure::TooLarge(Some(99_000_000))),
+                            _ if url == picture => Entry::Picture(Shown::new(
+                                &frames.ctx,
+                                url,
+                                lp::Picture {
+                                    frames: vec![(egui::ColorImage::filled([1, 1], Color32::GRAY), Duration::ZERO)],
+                                    size: [1920, 1080],
+                                    blurred: egui::ColorImage::filled([1, 1], Color32::GRAY),
+                                },
+                            )),
+                            _ => Entry::Video {
+                                title: "A video with a title far longer than its card is wide".into(),
+                                channel: "A channel".into(),
+                                thumbnail: None,
+                                aspect: DEFAULT_ASPECT,
+                                clip: lp::Clip::of(url),
+                            },
+                        };
+                        pv.cache.insert(url.into(), Cached { entry, used: 0 });
+                    }
+                    let start = if state == "ask" { Start::Ask } else { Start::Load };
+                    let mut used = 0.0;
+                    for _ in 0..2 {
+                        frames.run(Vec::new(), |ui| {
+                            let at = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(room, 800.0));
+                            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::Min)));
+                            for (k, url) in (0..).zip([video, video, clip, picture]) {
+                                let (target, _) = lp::decide(&pv.settings, Place::Im, lp::Sender::Resident, url)
+                                    .unwrap_or_else(|| panic!("{url} gets a card"));
+                                if state == "hidden" {
+                                    pv.hidden.insert(k);
+                                }
+                                card(&mut ui, &p, &mut pv, k, url, &target, start);
+                            }
+                            used = ui.min_rect().width();
+                        });
+                    }
+                    if used > room + 0.5 {
+                        past.push(format!("{size:?}, {state}: {used} in a room of {room}"));
+                    }
+                    if room == 900.0 && matches!(state, "ready" | "loading") {
+                        assert_eq!(
+                            used,
+                            size.width() + VIDEO_EXTRA,
+                            "{size:?}, {state}: its full size where there is room"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(past.is_empty(), "{past:#?}");
     }
 
     #[test]

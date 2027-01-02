@@ -1517,6 +1517,95 @@ fn legacy_link_previews_respect_privacy_and_transcript_history() {
     }
 }
 
+/// A head wider than its message (a long name, its tags, the day and time)
+/// stays in the messages' room, and the text under it wraps there: the head
+/// widened the whole message, whose text went on under the members' panel
+/// (#7773). Beside the panel in the narrowest room that keeps it open, and
+/// in the least window, without it; at the usual chat text size and at the
+/// largest, where a date alone is wider than the message.
+#[test]
+fn a_wide_head_leaves_the_text_in_the_messages_room() {
+    const MEETING: Uuid = Uuid::from_u128(0xC0);
+    const TEXT: &str = "a message long enough to take several rows of any narrow window, whatever the width of its author's head";
+    let moderators = format!("{} — ", aurora_i18n::upper(aurora_i18n::tr!("ui-chat-members-moderators")));
+    let mut past = Vec::new();
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for (scale, width, panel) in [1.0, 2.0]
+            .into_iter()
+            .flat_map(|scale| [(960.0, true), (770.0, true), (300.0, false)].map(|(width, panel)| (scale, width, panel)))
+        {
+            let mut h = Harness::new(style);
+            crate::ui::fonts::set_chat_scale(&h.frames.ctx, scale, 1.0);
+            // tall enough for both messages whole at the largest text size
+            h.frames.screen_size.y = 1800.0;
+            let mut info = crate::world::groups::SessionInfo::default();
+            info.name = "Meeting".into();
+            info.participants = [JANE, BOB].into_iter().collect();
+            info.moderators = [JANE].into_iter().collect();
+            h.world.groups.sessions.insert(MEETING, info);
+            let mut old = line("Jane Of The Very Long Display Name", JANE, ChatKind::Im, TEXT);
+            old.time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+            let date = super::super::thread::when(&old);
+            h.world.conversation_line(MEETING, old);
+            h.world
+                .conversation_line(MEETING, line("Jane Of The Very Long Display Name", JANE, ChatKind::Im, TEXT));
+            h.st.selected = Some(MEETING);
+            h.st.timestamps_im = true;
+            h.st.members_open = true;
+            resize_to(&mut h, egui::vec2(960.0, 1700.0));
+            resize_to(&mut h, egui::vec2(width, 1700.0));
+            let texts = h.settle();
+            assert_eq!(
+                texts.iter().any(|t| t.source.starts_with(&moderators)),
+                panel,
+                "{style:?}, {width}, x{scale}"
+            );
+            let window = h
+                .frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("conversations")))
+                .expect("the window");
+            // less the margin the messages keep at their right
+            let right = window.right() - if panel { super::members::WIDTH } else { 0.0 } - 14.0;
+            let new = aurora_i18n::upper(aurora_i18n::tr!("ui-chat-new-messages"));
+            // the thread's own texts (the column's are at the left, the
+            // panel's past `right`, where the date is still the thread's)
+            let left = h.rect(entry_id(Pinned::Local)).right();
+            let thread: Vec<_> = texts
+                .iter()
+                .filter(|t| {
+                    t.rect.left() > left && (t.rect.left() < right || !panel || t.source == date) && t.rect.top() > window.top() + 60.0
+                })
+                // the "New" line goes to the edge
+                .filter(|t| t.source != new)
+                .collect();
+            // (Compact's times are hours alone, in a column of their own)
+            let dates = usize::from(style == ChatStyle::Aurora);
+            for (part, count, what) in [
+                ("Jane Of", 2, "the heads"),
+                ("long enough", 2, "the messages"),
+                (date.as_str(), dates, "the date"),
+            ] {
+                assert!(
+                    thread.iter().filter(|t| t.source.contains(part)).count() >= count,
+                    "{style:?}, {width}, x{scale}: {what} in {:?}",
+                    thread.iter().map(|t| &t.source).collect::<Vec<_>>()
+                );
+            }
+            for t in thread {
+                if t.rect.right() > right {
+                    past.push(format!(
+                        "{style:?}, {width}, x{scale}: {:?} ends at {}, not {right}",
+                        t.source,
+                        t.rect.right()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(past.is_empty(), "{past:#?}");
+}
+
 /// A conference lists who is not in it: those it started with who never
 /// joined and those who left; a role group's chat lists only who is in it.
 #[test]
@@ -1604,7 +1693,11 @@ fn the_column_eases_to_the_rail() {
 
 /// The window at `width`, then the frames of the column's easing.
 fn resize(h: &mut Harness, width: f32) {
-    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 560.0));
+    resize_to(h, egui::vec2(width, 560.0));
+}
+
+fn resize_to(h: &mut Harness, size: egui::Vec2) {
+    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), size);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
