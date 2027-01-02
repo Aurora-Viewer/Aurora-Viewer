@@ -106,8 +106,9 @@ impl World {
     /// send_do_not_disturb_message after a declined offer: our do not
     /// disturb response, when we are in do not disturb.
     pub(super) fn calling_card_declined(&mut self, from: Uuid) {
-        if self.status.dnd {
-            let text = self.dnd_response_to(&from);
+        if self.status.dnd
+            && let Some(text) = self.dnd_response_to(&from)
+        {
             self.auto_im(from, Uuid::nil(), &text);
         }
     }
