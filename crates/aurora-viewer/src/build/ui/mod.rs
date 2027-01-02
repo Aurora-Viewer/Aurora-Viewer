@@ -606,7 +606,10 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         }
         return;
     }
-    if contents_selection::shortcuts(ctx, tool, world) {
+    // Tool chords (Ctrl+1 to Ctrl+5, Ctrl+B) still run while the Contents
+    // list keeps the keyboard. Delete, F2 and Ctrl+A stay with the list.
+    let contents_keys = contents_selection::shortcuts(ctx, tool, world);
+    if contents_keys == contents_selection::ListKeys::Taken {
         return;
     }
     // Over the photo mode, an open texture picker's Escape is its Cancel; its
@@ -621,7 +624,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         tool.ui.picker.ask_cancel();
         return;
     }
-    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+    if contents_keys == contents_selection::ListKeys::Idle && (ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx)) {
         return;
     }
     if tool.replacement_active() {
@@ -693,6 +696,9 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 return;
             }
         }
+    }
+    if contents_keys == contents_selection::ListKeys::ToolChord {
+        contents_selection::restore_focus_after_tool_shortcut(ctx, tool, world);
     }
 }
 
