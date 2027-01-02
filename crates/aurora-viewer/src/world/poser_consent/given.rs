@@ -195,6 +195,8 @@ impl Given {
     /// The bridge of `owner` showed us a dialog with its Stop button alone:
     /// they may pose us.
     fn told(&mut self, world: &World, owner: Uuid, dialog_name: &str, now: Instant) {
+        // whatever became of a Stop before: this button is good
+        self.stopping.remove(&owner);
         let recent = |at: Instant| now.duration_since(at) < REPLY;
         let asked = self.asked.remove(&owner);
         let answered = asked.as_ref().and_then(|a| a.answered).filter(|(_, at)| recent(*at));
@@ -220,7 +222,6 @@ impl Given {
             self.saved.remove(owner);
             self.here.insert(owner, name);
         }
-        self.stopping.remove(&owner);
     }
 
     /// What leaves for the grid: our answer to a posing request, and our

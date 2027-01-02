@@ -1017,6 +1017,27 @@ mod given {
         assert!(given.is_empty() && given.saved.people().is_empty());
     }
     #[test]
+    fn a_new_stop_button_after_an_unanswered_stop_can_be_pressed() {
+        // their bridge was off; worn again, it tells us that they use the
+        // permission, with a button that is heard farther than chat
+        let (mut world, peer, mut given) = fixture();
+        let now = Instant::now();
+        accept(&mut given, &world, peer, "Oui, toujours", now);
+        let since = only(&given, &world, now).since;
+        assert!(given.stop(&world, peer, now).is_some());
+        let index = world.objects.index_of_uuid(&peer).unwrap();
+        world.objects.get_mut(index).unwrap().position += glam::Vec3::splat(30.0);
+        let later = now + Duration::from_secs(60);
+        assert_eq!(only(&given, &world, later).standing, Standing::NoAnswer { near: false });
+        given.heard(&world, &dialog(peer, &["Arrêter"]), later);
+        let row = only(&given, &world, later);
+        assert!(row.standing == Standing::Here && row.since == since, "{row:?}");
+        assert!(matches!(
+            given.stop(&world, peer, later),
+            Some(NetCommand::ScriptDialogReply { .. })
+        ));
+    }
+    #[test]
     fn a_teleport_inside_the_region_or_one_that_fails_takes_nobody_off_the_list() {
         // the poser did not move: their bridge holds our consent all along
         let (mut world, peer, mut given) = fixture();
