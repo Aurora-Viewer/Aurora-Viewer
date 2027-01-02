@@ -532,58 +532,68 @@ fn section_dyn(
     ui.vertical(|ui| section(ui, p, id_salt, title, default_open, open, body)).inner
 }
 
-fn section(
+/// A collapsible section header whose open state is owned by the caller
+/// (for lists such as Aurora Places History that store folded sections
+/// externally and optionally display a trailing count).
+pub fn collapsing_header(
     ui: &mut egui::Ui,
     p: &Palette,
-    id_salt: egui::IdSalt,
+    id: egui::Id,
+    title: impl Into<egui::WidgetText>,
+    trailing: Option<&str>,
+    open: bool,
+    interactive: bool,
+) -> egui::Response {
+    collapsing_header_with(ui, p, id, title.into(), trailing, interactive, |_, _| open)
+}
+
+fn collapsing_header_with(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: egui::Id,
     title: egui::WidgetText,
-    default_open: bool,
-    open: Option<bool>,
-    body: &mut dyn FnMut(&mut egui::Ui),
+    trailing: Option<&str>,
+    interactive: bool,
+    resolve_open: impl FnOnce(&mut egui::Ui, &mut egui::Response) -> bool,
 ) -> egui::Response {
     const CARET: f32 = 12.0;
-    let id = ui.make_persistent_id(id_salt);
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
     // a plain title takes the style of the section titles; a caller's own
     // rich text or galley (an outfit's name with its suffix) is kept
     let title = match title {
         egui::WidgetText::Text(text) => RichText::new(text).font(super::control_font(ui, 12.5)).strong().color(p.ink).into(),
         styled => styled,
     };
+    let trailing_galley = trailing.filter(|t| !t.is_empty()).map(|t| {
+        egui::WidgetText::from(RichText::new(t).font(super::control_font(ui, 11.0)).color(p.muted_dim)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        )
+    });
     let indent = ui.spacing().indent;
     let width = ui.available_width();
+    let reserve_right = trailing_galley.as_ref().map_or(4.0, |g| g.size().x + 14.0);
     let galley = title.into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
-        (width - indent - 4.0).max(0.0),
+        (width - indent - reserve_right).max(0.0),
         egui::TextStyle::Button,
     );
-    let height = ui.spacing().interact_size.y.max(galley.size().y + 4.0);
+    let text_h = trailing_galley
+        .as_ref()
+        .map_or(galley.size().y, |g| galley.size().y.max(g.size().y));
+    let height = ui.spacing().interact_size.y.max(text_h + 4.0);
     let (_, rect) = ui.allocate_space(Vec2::new(width, height));
     let mut header = ui.interact(rect, id, Sense::click());
-    if let Some(open) = open {
-        if open != state.is_open() {
-            state.toggle(ui);
-            header.mark_changed();
-        }
-        if super::search_cleared(ui) {
-            ui.ctx().animate_bool_with_time(id, open, 0.0);
-        }
-    } else if header.clicked() {
-        state.toggle(ui);
-        header.mark_changed();
-    }
-    header.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), galley.text()));
+    let open = resolve_open(ui, &mut header);
+    header.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled() && interactive, galley.text()));
     if ui.is_rect_visible(rect) {
-        let hot = header.hovered() || header.has_focus();
+        let hot = interactive && (header.hovered() || header.has_focus());
         if hot {
             ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         }
-        let caret = if state.is_open() {
-            "caret-down-filled"
-        } else {
-            "caret-right-filled"
-        };
+        let caret = if open { "caret-down-filled" } else { "caret-right-filled" };
         if let Some(icon) = crate::ui::icons::global(caret) {
             ui.painter().image(
                 icon.id(),
@@ -594,7 +604,40 @@ fn section(
         }
         let text = super::row_text_origin(ui.painter(), &galley, rect.left() + indent, rect.center().y);
         ui.painter().galley(text, galley, p.ink);
+        if let Some(trailing) = trailing_galley {
+            let pos = super::row_text_origin(ui.painter(), &trailing, rect.right() - 10.0 - trailing.size().x, rect.center().y);
+            ui.painter().galley(pos, trailing, p.muted_dim);
+        }
     }
+    header
+}
+
+fn section(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: egui::IdSalt,
+    title: egui::WidgetText,
+    default_open: bool,
+    open: Option<bool>,
+    body: &mut dyn FnMut(&mut egui::Ui),
+) -> egui::Response {
+    let id = ui.make_persistent_id(id_salt);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let header = collapsing_header_with(ui, p, id, title, None, true, |ui, header| {
+        if let Some(open) = open {
+            if open != state.is_open() {
+                state.toggle(ui);
+                header.mark_changed();
+            }
+            if super::search_cleared(ui) {
+                ui.ctx().animate_bool_with_time(id, open, 0.0);
+            }
+        } else if header.clicked() {
+            state.toggle(ui);
+            header.mark_changed();
+        }
+        state.is_open()
+    });
     state.show_body_indented(&header, ui, body);
     header
 }
