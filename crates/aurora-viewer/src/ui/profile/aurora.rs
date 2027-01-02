@@ -209,13 +209,18 @@ fn names_line(world: &World, scope: NameScope, id: &Uuid, shown: &str) -> Vec<St
 
 /// What the header shows of the resident's status: the scene and the friend
 /// list first (the dots of the plates and the conversations), then what the
-/// profile reply said.
+/// profile reply said. A friend the friend list says is offline is never
+/// told online from the scene, even when they stand around us (they went
+/// invisible, #7784): Firestorm's, Alchemy's and the Second Life viewer's
+/// profiles take a friend's status from the friend list alone
+/// (LLPanelProfileSecondLife::updateOnlineStatus,
+/// indra/newview/llpanelprofile.cpp), and so does the classic window.
 fn status_of(world: &World, id: &Uuid, own: bool, profile: Option<&AvatarProfile>, friend: Option<&Friend>) -> Status {
     if own {
         return Status::Online;
     }
     let seen = presence::of(world, id);
-    if seen != Status::Unknown {
+    if seen != Status::Unknown && friend.is_none_or(|f| f.online) {
         return seen;
     }
     match profiles::online_status(
@@ -2364,5 +2369,34 @@ mod privacy_tests {
         assert!(region_of(&world, &own, true).is_some(), "our own region is not nearby information");
         world.rlva_console_input("@shownearby=y");
         assert!(region_of(&world, &near, false).is_some());
+    }
+
+    /// #7784: a friend who went invisible beside us reads as offline on
+    /// their profile; anyone else around us keeps the status of their avatar.
+    #[test]
+    fn a_friend_offline_around_us_is_offline_on_their_profile() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let near = Uuid::from_u128(0x5eed);
+        world.coarse.entry(1).or_default().push((near, glam::Vec3::ONE));
+        let friend = |online, rights_has| Friend {
+            id: near,
+            online,
+            rights_given: 0,
+            rights_has,
+        };
+        let shown = |f: Option<&Friend>, server: Option<bool>| {
+            let profile = AvatarProfile {
+                id: near,
+                online: server,
+                ..Default::default()
+            };
+            status_of(&world, &near, false, Some(&profile), f)
+        };
+        assert_eq!(shown(Some(&friend(false, rights::ONLINE_STATUS)), Some(true)), Status::Offline);
+        assert_eq!(shown(Some(&friend(true, rights::ONLINE_STATUS)), None), Status::Online);
+        // one who never shared their status: as in the classic window
+        assert_eq!(shown(Some(&friend(false, 0)), None), Status::Offline);
+        assert_eq!(shown(Some(&friend(false, 0)), Some(true)), Status::Unknown);
+        assert_eq!(shown(None, None), Status::Online, "a stranger around us");
     }
 }
