@@ -182,6 +182,9 @@ pub struct ListingsUi {
     pub message: String,
     root_requested: bool,
     reconciled: u64,
+    /// The last `reconcile` left a listing out, or sent a correction: done
+    /// again once the answers are in.
+    reconcile_again: bool,
     demo_audited: bool,
     demo_menu: Option<Uuid>,
 }
@@ -327,13 +330,12 @@ impl ListingsUi {
     /// Every frame, open or not: the listings follow the inventory
     /// (update_marketplace_category), once the listings are known.
     pub fn reconcile(&mut self, inv: &Inventory) {
-        if inv.generation == self.reconciled || self.data.fetch() != Fetch::Done {
+        let again = self.reconcile_again && !self.data.waiting();
+        if inv.generation == self.reconciled && !again || self.data.fetch() != Fetch::Done {
             return;
         }
         self.reconciled = inv.generation;
-        if let Some(root) = mp::root(inv) {
-            self.data.reconcile(inv, root);
-        }
+        self.reconcile_again = mp::root(inv).is_some_and(|root| !self.data.reconcile(inv, root, std::time::Instant::now()));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1276,6 +1278,32 @@ mod tests {
             ui.data.apply(inv, root, &request, reply, std::time::Instant::now());
         }
         ui
+    }
+
+    /// Refresh compares the listing with the inventory again once it is read,
+    /// the inventory not having changed.
+    #[test]
+    fn a_refreshed_listing_is_compared_with_the_inventory_again() {
+        let inv = demo_inventory();
+        let root = mp::root(&inv).unwrap();
+        let mut ui = merchant(&inv);
+        let now = std::time::Instant::now();
+        let answer = |ui: &mut ListingsUi| {
+            for request in ui.data.take_requests(now) {
+                let reply = demo::DemoSlm::new(demo::Mode::Merchant).answer(&request);
+                ui.data.apply(&inv, root, &request, reply, now);
+            }
+        };
+        for _ in 0..8 {
+            ui.reconcile(&inv);
+            answer(&mut ui);
+        }
+        assert!(!ui.reconcile_again && !ui.data.waiting(), "settled");
+        ui.inventory_command(&inv, &HashSet::new(), root, demo::POSTER, Command::Refresh, &mut Vec::new());
+        assert!(ui.data.waiting() && ui.reconcile_again);
+        answer(&mut ui);
+        ui.reconcile(&inv);
+        assert!(!ui.data.waiting() && !ui.reconcile_again);
     }
 
     /// A listing revealed (pasted) waits for a frame that draws the tree:
