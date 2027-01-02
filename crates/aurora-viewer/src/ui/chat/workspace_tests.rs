@@ -1536,6 +1536,8 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
         {
             let mut h = Harness::new(style);
             crate::ui::fonts::set_chat_scale(&h.frames.ctx, scale, 1.0);
+            // tall enough for both messages whole at the largest text size
+            h.frames.screen_size.y = 1800.0;
             let mut info = crate::world::groups::SessionInfo::default();
             info.name = "Meeting".into();
             info.participants = [JANE, BOB].into_iter().collect();
@@ -1549,8 +1551,8 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
             h.st.selected = Some(MEETING);
             h.st.timestamps_im = true;
             h.st.members_open = true;
-            resize(&mut h, 960.0);
-            resize(&mut h, width);
+            resize_to(&mut h, egui::vec2(960.0, 1700.0));
+            resize_to(&mut h, egui::vec2(width, 1700.0));
             let texts = h.settle();
             assert_eq!(
                 texts.iter().any(|t| t.source.starts_with(&moderators)),
@@ -1573,10 +1575,13 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
                 // the "New" line goes to the edge
                 .filter(|t| t.source != new)
                 .collect();
-            assert!(
-                thread.iter().filter(|t| t.source.contains("long enough")).count() >= 2,
-                "{style:?}, {width}, x{scale}: the messages"
-            );
+            for (part, what) in [("Jane Of", "the heads"), ("long enough", "the messages")] {
+                assert!(
+                    thread.iter().filter(|t| t.source.contains(part)).count() >= 2,
+                    "{style:?}, {width}, x{scale}: {what} in {:?}",
+                    thread.iter().map(|t| &t.source).collect::<Vec<_>>()
+                );
+            }
             for t in thread {
                 if t.rect.right() > right {
                     past.push(format!(
@@ -1678,7 +1683,11 @@ fn the_column_eases_to_the_rail() {
 
 /// The window at `width`, then the frames of the column's easing.
 fn resize(h: &mut Harness, width: f32) {
-    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 560.0));
+    resize_to(h, egui::vec2(width, 560.0));
+}
+
+fn resize_to(h: &mut Harness, size: egui::Vec2) {
+    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), size);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
