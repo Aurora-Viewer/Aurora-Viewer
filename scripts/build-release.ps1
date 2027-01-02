@@ -21,13 +21,24 @@
     ./scripts/build-release.ps1          # latest main of GitHub
     ./scripts/build-release.ps1 -Pr 42   # PR 42
 #>
-param([int]$Pr)
+param(
+    [int]$Pr,
+    # the commit the PR must be at: a newer one is not built (scripts/qa-pr.ps1)
+    [ValidatePattern('^([0-9a-f]{40})?$')][string]$Commit,
+    # another folder for the viewer than ..\RELEASE\Aurora-Viewer; it is replaced
+    # when an earlier build made it
+    [string]$Out
+)
 . "$PSScriptRoot\common.ps1"
+if ($Commit -and -not $Pr) { throw '-Commit goes with -Pr.' }
+# from PowerShell's folder, not the process's
+if ($Out) { $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out) }
+if ($Out -and (Test-Path -LiteralPath $Out) -and -not (Test-Path -LiteralPath (Join-Path $Out 'version.txt'))) { throw "$Out is not a folder this script made: it stays as it is, and nothing was built." }
 
 $p = Get-AuroraPaths
 $rel = Join-Path $p.Root 'RELEASE'
 $src = Join-Path $rel 'src'
-$out = Join-Path $rel 'Aurora-Viewer'
+if (-not $Out) { $Out = Join-Path $rel 'Aurora-Viewer' }
 New-Item -ItemType Directory -Force -Path $rel -ErrorAction Stop | Out-Null
 
 # Double-click launcher (build-release.bat 42 builds PR 42). It runs src's
@@ -103,6 +114,7 @@ if ($Pr) {
     Invoke-Checked 'git fetch' { git -C $p.Main fetch origin "pull/$Pr/head" --tags --quiet }
     $sha = (git -C $p.Main rev-parse FETCH_HEAD).Trim()
     if ($sha -ne [string]$info.sha) { throw "PR #$Pr changed while it was checked: run again." }
+    if ($Commit -and $sha -ne $Commit) { throw "PR #$Pr is at commit $($sha.Substring(0, 9)) now, not $($Commit.Substring(0, 9)): nothing was built." }
     $what = "PR #$Pr"
 } else {
     Invoke-Checked 'git fetch' { git -C $p.Main fetch origin main --tags --quiet }

@@ -31,6 +31,7 @@ $steps = @(
     @{ Name = 'Issue lure guard rules'; Run = { & "$PSScriptRoot\test-issue-lure-guard.ps1" } },
     @{ Name = 'Issue reopen rules'; Run = { & "$PSScriptRoot\test-issue-reopen.ps1" } },
     @{ Name = 'QA routine rules'; Run = { & "$PSScriptRoot\test-qa.ps1" } },
+    @{ Name = 'QA of a pull request rules'; Run = { & "$PSScriptRoot\test-qa-pr.ps1" } },
     @{ Name = 'Runner job hook rules'; Run = { & "$PSScriptRoot\test-runner-job-hook.ps1" } },
     @{ Name = 'Release build of a PR rules'; Run = { & "$PSScriptRoot\test-build-release.ps1" } },
     @{ Name = 'Formatting (rustfmt)'; Run = { cargo fmt --all -- --check } },

@@ -51,24 +51,7 @@ param(
 . "$PSScriptRoot/common.ps1"
 . "$PSScriptRoot/tools/nightly.ps1"
 . "$PSScriptRoot/tools/qa.ps1"
-
-# Always the official repository, whatever the clone's remotes are.
-$QaRepo = 'Aurora-Viewer/Aurora-Viewer'
-$system = Get-QaSystem
-$utf8 = New-Object Text.UTF8Encoding $false
-$homeFolder = [Environment]::GetFolderPath('UserProfile')
-$user = [Environment]::UserName
-
-function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
-
-# Sets an environment variable, or takes it away when $Value is null. Not with
-# [Environment]::SetEnvironmentVariable($name, $null): PowerShell hands it an
-# empty text, and since .NET 9 that leaves an empty variable behind, which is
-# enough to turn a scene of the viewer on.
-function Set-Env([string]$Name, $Value) {
-    if ($null -eq $Value) { Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($Name, $Value) }
-}
-function Hide-Mine([string]$Text) { Hide-QaPersonal $Text $homeFolder $user }
+. "$PSScriptRoot/tools/qa-run.ps1"
 
 # --- Which versions ---
 
@@ -102,12 +85,6 @@ function Format-Size([long]$Bytes) { '{0:0} MB' -f ($Bytes / 1e6) }
 
 # --- Getting a version ---
 
-# The viewer inside an unpacked version. On a Mac it stays in its app.
-function Find-Viewer([string]$Dir) {
-    $name = if ($system -eq 'windows') { 'aurora-viewer.exe' } else { 'aurora-viewer' }
-    Get-ChildItem -LiteralPath $Dir -Recurse -File -Filter $name -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-}
-
 function Expand-Package([string]$Package, [string]$Dir) {
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     if ($system -eq 'windows') { Expand-Archive -LiteralPath $Package -DestinationPath $Dir -ErrorAction Stop; return }
@@ -119,14 +96,37 @@ function Expand-Package([string]$Package, [string]$Dir) {
     } finally { hdiutil detach -quiet $mount 2>$null | Out-Null }
 }
 
+# The folder this run downloads into, made when it is first asked for. It is this
+# run's alone: another one can be downloading at the same time. A file next to it
+# stays open while the run lives, and goes with it even when the run is killed.
+function Get-Staging {
+    if ($script:staging) { return $script:staging.Dir }
+    New-Item -ItemType Directory -Force -Path $versions -ErrorAction Stop | Out-Null
+    # what a killed run left; one whose file cannot be opened still runs
+    foreach ($dir in @(Get-ChildItem -LiteralPath $versions -Directory -Filter 'part-*' -ErrorAction SilentlyContinue)) {
+        try { $held = Open-Alone "$($dir.FullName).lock" } catch { continue }
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $held.Dispose()
+    }
+    $dir = Join-Path $versions "part-$([Guid]::NewGuid().ToString('N').Substring(0, 12))"
+    $script:staging = [pscustomobject]@{ Dir = $dir; Held = (Open-Alone "$dir.lock") }
+    New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+    $dir
+}
+function Remove-Staging {
+    if (-not $script:staging) { return }
+    Remove-Item -LiteralPath $script:staging.Dir -Recurse -Force -ErrorAction SilentlyContinue
+    $script:staging.Held.Dispose()
+    $script:staging = $null
+}
+
 # The folder of a published version, downloaded unless it is there already. A
 # folder has its final name only once it is whole and its hash was right.
 function Get-Version($Release) {
     $dir = Join-Path $versions $Release.Tag
     if (Test-Path -LiteralPath $dir) { return $dir }
-    $part = Join-Path $versions 'part'
-    Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $part -ErrorAction Stop | Out-Null
+    $part = Join-Path (Get-Staging) $Release.Tag
+    New-Item -ItemType Directory -Path $part -ErrorAction Stop | Out-Null
     $base = "https://github.com/$QaRepo/releases/download/$($Release.Tag)/$($Release.Package)"
     $package = Join-Path $part $Release.Package
     $here = if ($Packages) { Join-Path $Packages "$($Release.Tag)/$($Release.Package)" }
@@ -152,7 +152,9 @@ function Get-Version($Release) {
     $unpacked = Join-Path $part 'viewer'
     Expand-Package $package $unpacked
     if (-not (Find-Viewer $unpacked)) { throw "There is no viewer in the download of $($Release.Tag). Tell the team." }
-    Move-Item -LiteralPath $unpacked -Destination $dir -ErrorAction Stop
+    # (not Move-Item: it moves into a folder that is there already) Another run
+    # may have been first: its version was checked like this one
+    try { [IO.Directory]::Move($unpacked, $dir) } catch { if (-not (Test-Path -LiteralPath $dir)) { throw } }
     $dir
 }
 
@@ -162,171 +164,6 @@ function Remove-OldBeta([string[]]$Keep) {
     foreach ($dir in @(Get-ChildItem -LiteralPath $versions -Directory -ErrorAction SilentlyContinue)) {
         $version = ConvertTo-ReleaseVersion $dir.Name
         if ($version -and (Test-BetaVersion $version) -and $Keep -notcontains $dir.Name) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-}
-
-# --- A viewer with a place of its own ---
-
-# The version an exe prints; it opens no window for that.
-function Get-ExeVersion([string]$Exe) {
-    try { $text = & $Exe --version 2>$null | Out-String } catch { return }
-    if ($LASTEXITCODE -eq 0) { Get-QaPrintedVersion $text }
-}
-
-# Which of $Names are written in the viewer's file: a variable the viewer
-# reads is there as plain text. Read a piece at a time (the file has hundreds
-# of MB), each with the end of the one before.
-function Find-Name([string]$Exe, [string[]]$Names) {
-    $left = New-Object Collections.Generic.List[string] (, $Names)
-    $latin = [Text.Encoding]::GetEncoding(28591)
-    $buffer = New-Object byte[] (8MB); $end = ''
-    $stream = [IO.File]::OpenRead($Exe)
-    try {
-        while ($left.Count -and ($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $text = $end + $latin.GetString($buffer, 0, $read)
-            foreach ($name in @($left)) { if ($text.IndexOf($name, [StringComparison]::Ordinal) -ge 0) { [void]$left.Remove($name); $name } }
-            $end = $text.Substring([Math]::Max(0, $text.Length - 100))
-        }
-    } finally { $stream.Dispose() }
-}
-
-# Puts the viewer in $Dir/install, where the variable AURORA_UPDATE_TEST_ROOT
-# gives it settings, a cache and logs of its own under $Dir, and turns off the
-# login and the password store (docs/TESTING.md, "Isolated real installation").
-# It takes a marker that names an update feed on this computer: none runs, and
-# the demo never looks for updates. A viewer that is not where the variable
-# says refuses to start, so a run cannot fall back on the user's settings.
-#
-# On a Mac the viewer is taken out of its app for that. If macOS refuses to
-# run it there, the run stops: the app itself would use the demo's lasting
-# settings.
-function New-Place([string]$Side, [string]$Exe, [string]$Expected) {
-    $dir = Join-Path $work $Side
-    $own = Join-Path $dir 'aurora-update-test.json'
-    # -Folder can name a folder that has a "work" of its own
-    if ((Test-Path -LiteralPath $dir) -and -not (Test-Path -LiteralPath $own)) { throw "The folder $dir is not one of this routine: it stays as it is, and nothing was tested. Choose another -Folder." }
-    if (Test-QaInside $Exe $dir) { throw "The viewer at $Exe is this routine's own copy, which each run replaces. Choose the one it was copied from." }
-    # all but the marker: should a file not go, the folder is still known as ours
-    Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'aurora-update-test.json' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path (Join-Path $dir 'install') -ErrorAction Stop | Out-Null
-    $marker = @{ schema = 1; feed = 'http://127.0.0.1:9/releases.json'; public_key = '0' * 64 } | ConvertTo-Json
-    [IO.File]::WriteAllText($own, $marker, $utf8)
-    $copy = Join-Path $dir "install/aurora-viewer$([IO.Path]::GetExtension($Exe))"
-    # a second name for the same file when the disk allows it: no copy to wait for
-    try { New-Item -ItemType HardLink -Path $copy -Target $Exe -ErrorAction Stop | Out-Null }
-    catch { Copy-Item -LiteralPath $Exe -Destination $copy -ErrorAction Stop }
-    $place = [pscustomobject]@{ Side = $Side; Dir = $dir; Exe = $copy; Version = $Expected; Known = @() }
-    $found = Get-ExeVersion $copy
-    if (-not $found -and $system -eq 'macos' -and (Get-ExeVersion $Exe)) {
-        throw "macOS runs the $Side version only inside its app, where it cannot get fresh settings of its own. Nothing was tested. Tell the team, with your version of macOS; until it is solved, use another computer for this test."
-    }
-    if (-not $found) { throw "The $Side version does not start on this computer: it could not even say its version." }
-    if (-not $Expected) { $place.Version = $found }
-    elseif ($found -cne $Expected) { throw "Wrong version: $Expected was asked for, but the viewer says it is $found. Nothing was tested." }
-    # Without one of these the viewer would open on the tester's own settings,
-    # or wait for a login.
-    $needed = @((Get-QaVariables @{ Name = ''; Frames = 1; Set = @{} } '.' '.').Keys) + 'AURORA_UPDATE_TEST_ROOT'
-    $place.Known = @(Find-Name $copy @($needed + @($list | ForEach-Object { $_.Set.Keys }) | Select-Object -Unique))
-    $lacks = @($needed | Where-Object { $place.Known -notcontains $_ })
-    if ($lacks.Count) { throw "Version $found is too old for this routine: it does not know $($lacks -join ', '). Choose a newer one." }
-    $place
-}
-
-# --- One scene ---
-
-# Every process that $Id started, and those these started.
-function Get-Below([int]$Id) {
-    $all = @(if ($system -eq 'windows') { Get-CimInstance Win32_Process | ForEach-Object { , [int[]]($_.ProcessId, $_.ParentProcessId) } }
-        else { ps -A -o 'pid=,ppid=' | ForEach-Object { , [int[]]($_.Trim() -split '\s+') } })
-    $found = @($Id)
-    for ($i = 0; $i -lt $found.Count; $i++) { $found += @($all | Where-Object { $_[1] -eq $found[$i] -and $found -notcontains $_[0] } | ForEach-Object { $_[0] }) }
-    $found | Select-Object -Skip 1 | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }
-}
-
-# Stops a viewer that hangs, and what it started, and waits until all of it has
-# ended. Outside Windows first a request to end, then for good. What is below
-# is looked up before that: a launcher that ends without its viewer leaves it
-# nobody's child.
-function Stop-Tree($Process) {
-    $all = @($Process) + @(Get-Below $Process.Id)
-    if ($system -eq 'windows') { taskkill /T /F /PID $Process.Id 2>&1 | Out-Null } else { kill -TERM @($all | ForEach-Object { $_.Id }) 2>$null }
-    for ($i = 0; $i -lt 80 -and @($all | Where-Object { -not $_.HasExited }).Count; $i++) { Start-Sleep -Milliseconds 100 }
-    if ($system -ne 'windows') { foreach ($one in $all) { try { if (-not $one.HasExited) { $one.Kill() } } catch { } } }
-}
-
-# (also a file still open: Windows keeps the log of a viewer that was stopped
-# locked for a moment after it has ended)
-function Read-Text([string]$Path) {
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
-    $reader = New-Object IO.StreamReader ([IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'))
-    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
-}
-
-# Draws $Scene with the viewer of $Place and returns what came of it.
-function Invoke-Scene($Scene, $Place) {
-    $dir = $Place.Dir
-    foreach ($name in 'crash', 'photo', 'profile', 'logs') {
-        Remove-Item -LiteralPath (Join-Path $dir $name) -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    New-Item -ItemType Directory -Force -Path (Join-Path $dir 'crash'), (Join-Path $dir 'photo'), (Join-Path $results $Place.Side) | Out-Null
-    $picture = Join-Path $results "$($Place.Side)/$($Scene.Name).png"
-    $said = Join-Path $dir 'said.txt'; $complained = Join-Path $dir 'complained.txt'
-    $set = Get-QaVariables $Scene $dir $picture
-    $set.AURORA_UPDATE_TEST_ROOT = $dir
-    foreach ($name in $set.Keys) { Set-Env $name $set[$name] }
-    $program = $Place.Exe
-    # one string, quoted here: Windows PowerShell 5.1 does not quote a list
-    $arguments = "--language en --title `"Test QA $($Place.Side) $($Scene.Name) [AUTOMATION - DO NOT TOUCH]`""
-    if ($Launcher) { $program = $Launcher; $arguments = "`"$($Place.Exe)`" $arguments" }
-    $started = Get-Date
-    $hung = $false; $code = -1; $process = $null
-    try {
-        $process = Start-Process -FilePath $program -ArgumentList $arguments -WorkingDirectory $dir -NoNewWindow -PassThru `
-            -RedirectStandardOutput $said -RedirectStandardError $complained -ErrorAction Stop
-        # Windows PowerShell 5.1 only keeps the exit code of a process whose
-        # handle was asked for while it ran
-        $null = $process.Handle
-        # the yellow outline of an automated window (docs/TESTING.md); it ends with the viewer
-        if ($program -like '*.exe' -and -not $Launcher) {
-            $border = "-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'automation-window-border.ps1')`" -ViewerProcessId $($process.Id)"
-            Start-Process -FilePath powershell.exe -WindowStyle Hidden -ArgumentList $border -ErrorAction SilentlyContinue
-        }
-        # a short wait at a time: Ctrl+C is only seen between two
-        while (-not $process.WaitForExit(250)) { if (((Get-Date) - $started).TotalSeconds -ge $Limit) { $hung = $true; Stop-Tree $process; break } }
-        [void]$process.WaitForExit(10000)
-        if ($process.HasExited) { $code = $process.ExitCode }
-    } finally {
-        foreach ($name in $set.Keys) { Set-Env $name $null }
-        # still running only after Ctrl+C or an error
-        if ($process -and -not $process.HasExited) { Stop-Tree $process }
-    }
-    $seconds = [int]((Get-Date) - $started).TotalSeconds
-
-    if ($Scene.Name -eq 'mirror') {
-        Remove-Item -LiteralPath $picture -Force -ErrorAction SilentlyContinue
-        $photo = Get-ChildItem -LiteralPath (Join-Path $dir 'photo') -Recurse -File -Filter *.png -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($photo) { Move-Item -LiteralPath $photo.FullName -Destination $picture }
-    }
-    $taken = (Test-Path -LiteralPath $picture) -and (Get-Item -LiteralPath $picture).Length -gt 0
-    $log = Get-ChildItem -LiteralPath (Join-Path $dir 'logs') -File -Filter 'aurora-demo-*.log' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notlike '*.previous.log' -and $_.LastWriteTime -ge $started.AddSeconds(-2) } |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    $logText = if ($log) { Read-Text $log.FullName } else { '' }
-    # what a viewer that died before its log said
-    if (-not $logText) { $logText = "$(Read-Text $said)$(Read-Text $complained)" }
-    $reports = @(Get-ChildItem -LiteralPath (Join-Path $dir 'crash') -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -in 'panic.txt', 'native.txt', 'oom.txt' -and $_.Length -gt 0 } | ForEach-Object { "== $($_.Name)`n$(Read-Text $_.FullName)" })
-
-    $files = @{}
-    foreach ($kind in @{ log = $logText; 'crash.txt' = ($reports -join "`n") }.GetEnumerator()) {
-        if (-not $kind.Value) { continue }
-        $files[$kind.Key] = "$($Place.Side)/$($Scene.Name).$($kind.Key)"
-        [IO.File]::WriteAllText((Join-Path $results $files[$kind.Key]), (Hide-Mine $kind.Value), $utf8)
-    }
-    $why = @(Get-QaFailure $Scene ([pscustomobject]@{ Hung = $hung; Limit = $Limit; Code = $code; Crash = [bool]$reports.Count; Picture = $taken; Log = $logText }))
-    [pscustomobject]@{
-        Result = $(if ($why.Count) { 'failed' } else { 'ok' }); Why = $why; Seconds = $seconds; Log = $logText; LogVersion = (Get-QaLogVersion $logText)
-        PictureFile = $(if ($taken) { "$($Place.Side)/$($Scene.Name).png" }); LogFile = $files['log']; CrashFile = $files['crash.txt']
     }
 }
 
@@ -377,43 +214,7 @@ function Measure-Pair($Pairs) {
     } finally { foreach ($job in $busy) { try { if (-not $job.Process.HasExited) { $job.Process.Kill() } } catch { } } }
 }
 
-# --- The computer ---
-
-# Its processor, memory and system; never its name.
-function Get-Computer {
-    $cpu = ''; $os = [Environment]::OSVersion.VersionString; $memory = 0
-    try {
-        if ($system -eq 'windows') {
-            $cpu = @(Get-CimInstance Win32_Processor -ErrorAction Stop)[0].Name
-            $w = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
-            $os = "$($w.Caption) $($w.Version)"; $memory = [double]$w.TotalVisibleMemorySize * 1KB
-        } elseif ($system -eq 'macos') {
-            $cpu = sysctl -n machdep.cpu.brand_string; $os = "macOS $(sw_vers -productVersion)"; $memory = [double](sysctl -n hw.memsize)
-        } else {
-            if ((Read-Text '/proc/cpuinfo') -match '(?m)^model name\s*:\s*(.+)$') { $cpu = $Matches[1] }
-            if ((Read-Text '/etc/os-release') -match '(?m)^PRETTY_NAME="?([^"\r\n]+)') { $os = "$($Matches[1]), Linux $(uname -r)" }
-            if ((Read-Text '/proc/meminfo') -match '(?m)^MemTotal:\s*(\d+)') { $memory = [double]$Matches[1] * 1KB }
-        }
-    } catch { }
-    (@("$cpu".Trim(), $(if ($memory) { '{0:0} GB of memory' -f ($memory / 1GB) }), "$os".Trim()) | Where-Object { $_ }) -join ', '
-}
-
-# A screen that sleeps shows no window, and the scene then never ends. Until
-# Disable-Awake: the PowerShell this runs in can stay open for days.
-function Enable-Awake {
-    if ($system -eq 'macos') { $script:awake = Start-Process caffeinate -ArgumentList "-d -i -w $PID" -PassThru }
-    if ($system -eq 'windows') {
-        try {
-            $script:awake = Add-Type -PassThru -Name Awake -Namespace AuroraQa -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
-            # from now on: system and display required
-            [void]$awake::SetThreadExecutionState([uint32]2147483651)
-        } catch { }
-    }
-}
-function Disable-Awake {
-    if (-not $awake) { return }
-    try { if ($system -eq 'windows') { [void]$awake::SetThreadExecutionState([uint32]2147483648) } else { $awake.Kill() } } catch { }
-}
+# --- The report ---
 
 function Write-Report {
     foreach ($side in 'New', 'Old') { Resolve-QaPreset $report.Pairs $side }
@@ -432,7 +233,7 @@ function Write-Report {
 $saved = @{}
 $report = $null
 $awake = $null
-$versions = $null
+$staging = $null
 $code = 2
 try {
     $list = @(Select-QaScene ($system -eq 'macos') $Scenes)
@@ -456,6 +257,10 @@ try {
     }
     $sides = [ordered]@{ new = (Resolve-Side $New $picked.Beta) }
     if ($Old -ne 'none') { $sides.old = (Resolve-Side $Old $picked.Stable) }
+    # both, before the first of the two places is emptied
+    foreach ($s in $sides.Values) {
+        if ($s.Exe -and (Test-QaInside $s.Exe $work)) { throw "The viewer at $($s.Exe) is this routine's own copy, which each run replaces. Choose the one it was copied from." }
+    }
 
     Write-Say 'Aurora Viewer QA: offline scenes, no login.' Cyan
     foreach ($side in $sides.Keys) {
@@ -477,12 +282,7 @@ try {
     # not when a side is a viewer on this computer: it can be in one of them
     if (-not $New -and -not @($sides.Values | Where-Object { -not $_.Release }).Count) { Remove-OldBeta @($sides.Values | ForEach-Object { $_.Release.Tag }) }
 
-    # No variable of the user's may change a scene: the viewer's own, its log's
-    # and the graphics library's.
-    foreach ($name in @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match '^(AURORA_|WGPU_|RUST_LOG$)' })) {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-        Set-Env $name $null
-    }
+    Clear-Variables $saved
     $places = [ordered]@{}
     foreach ($side in $sides.Keys) {
         $expected = if ($sides[$side].Release) { $sides[$side].Release.Tag.Substring(1) }
@@ -544,6 +344,6 @@ try {
     # also after Ctrl+C: nothing of a run stays behind but the files it is for
     foreach ($name in $saved.Keys) { Set-Env $name $saved[$name] }
     Disable-Awake
-    if ($versions) { Remove-Item -LiteralPath (Join-Path $versions 'part') -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Staging
 }
 exit $code
