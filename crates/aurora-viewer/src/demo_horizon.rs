@@ -5,8 +5,9 @@
 //! region's southern edge, `height` metres above the water, looking level to
 //! the south over the void water. Flat, the sea runs out to the middle of the
 //! picture from up to 512 m, and from higher thins out into the sky: from
-//! 1,024 m up, nothing farther than 1,024 m along the ground is left (env.wgsl
-//! `water_far_keep`);
+//! 1,024 m up, nothing farther along the ground than four times the camera's
+//! height is left (env.wgsl `water_far_keep`), a little sea at the bottom of
+//! the picture;
 //! curved, it ends at the horizon's dip under it (0.1° from 10 m, 0.56° from
 //! 300 m on the Earth), with the sky below.
 

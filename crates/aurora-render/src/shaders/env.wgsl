@@ -1744,19 +1744,23 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 // `height` m over it, with nothing but sky behind (1: all of it). The flat
 // void water runs out to 16 km, and from a skybox its far edges and corners
 // showed as a grey box under the sky. The Second Life viewer draws nothing
-// past 1,024 m, so from that high up the sea fades into the sky by that
-// distance, gradually enough to leave no outline. Up to 512 m high it reaches
-// the horizon as before, and looks right there. Between the two heights what
-// is left of the far sea thins out, and its straight edge shows faintly.
-// Along the ground, not from the camera: height alone would fade the sea
-// right below, beside the water kept over a region's seabed. Left as it is: a
+// past 1,024 m; from that high up the sea here fades into the sky between one
+// and four times the camera's height along the ground, gradually enough to
+// leave no outline. So it fills the view straight down and thins out toward
+// the horizon: fixed distances (256 m to 1,024 m) left a round dark patch on
+// the haze below. Four times 4,096 m is where the sea ends, so from 1,024 m up
+// it is gone by there. Up to 512 m high it reaches the horizon as before, and
+// looks right there. Between 512 m and 1,024 m what is left of the far sea
+// thins out, and its straight edge shows faintly. Left as it is: a
 // curved planet's sea, which ends at its horizon, and the sea between the
 // coasts of the far terrain.
 fn water_far_keep(along: f32, height: f32) -> f32 {
     if (frame.curvature.z > 0.0 || (frame.features.w & FEATURE_FAR_TERRAIN) != 0u) {
         return 1.0;
     }
-    return 1.0 - smoothstep(512.0, 1024.0, height) * smoothstep(256.0, 1024.0, along);
+    // (under 512 m the first factor is 0: the clamp only keeps the division off 0)
+    let out = along / clamp(height, 512.0, 4096.0);
+    return 1.0 - smoothstep(512.0, 1024.0, height) * smoothstep(1.0, 4.0, out);
 }
 
 fn water_pixel(in: WaterOut) -> vec4<f32> {
