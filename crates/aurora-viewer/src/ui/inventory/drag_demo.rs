@@ -18,7 +18,19 @@ fn mode() -> Option<&'static str> {
     .as_deref()
 }
 pub fn enabled() -> bool {
-    mode().is_some()
+    mode().is_some() || landmark_mode().is_some()
+}
+
+/// `AURORA_DEMO_INVENTORY=[aurora-]landmark-drop[-hover|-no-copy|-known]`
+/// without its prefix: a landmark dragged onto the Favorites folder.
+fn landmark_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        let mode = std::env::var("AURORA_DEMO_INVENTORY").ok()?;
+        let mode = mode.strip_prefix("aurora-").unwrap_or(&mode).strip_prefix("landmark-drop")?;
+        matches!(mode, "" | "-hover" | "-no-copy" | "-known").then(|| mode.to_owned())
+    })
+    .as_deref()
 }
 
 fn far_folder(n: u128) -> Uuid {
@@ -75,7 +87,46 @@ fn destination(inv: &Inventory) -> Option<Uuid> {
     inv.items.get(&item).map(|i| i.parent)
 }
 
+/// The landmark's drag, in the main inventory window: pressed at frame 620,
+/// held over Favorites from 670, let go at 740 (never with `-hover`).
+fn landmark_input(ctx: &egui::Context, frame: u64, mode: &str, inv: &Inventory, st: &InventoryUi, raw: &mut egui::RawInput) {
+    use crate::world::inventory::demo::drop_landmarks as marks;
+    let from = match mode {
+        "-no-copy" => marks::no_copy(),
+        "-known" => marks::known(),
+        _ => marks::plain(),
+    };
+    let Some(favorites) = rules::system(inv, 23) else { return };
+    let (id, pressed) = match frame {
+        620 => (from, Some(true)),
+        640 => (from, None),
+        670 => (favorites, None),
+        740 if mode != "-hover" => (favorites, Some(false)),
+        _ => return,
+    };
+    let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", st.ui_id, id)))) else {
+        return;
+    };
+    let mut pos = rect.min + Vec2::new(60.0, rect.height() * 0.5);
+    if frame == 640 {
+        pos.x += 30.0;
+    }
+    raw.events.push(egui::Event::PointerMoved(pos));
+    if let Some(pressed) = pressed {
+        raw.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
 pub fn input(ctx: &egui::Context, frame: u64, inv: &Inventory, st: &InventoryUi, raw: &mut egui::RawInput) {
+    if let Some(mode) = landmark_mode() {
+        landmark_input(ctx, frame, mode, inv, st, raw);
+        return;
+    }
     let Some(mode) = mode() else { return };
     let Some(editor) = ctx.data(|d| d.get_temp::<Uuid>(egui::Id::unique("inventory_drag_demo_editor"))) else {
         return;
