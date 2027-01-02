@@ -289,10 +289,19 @@ pub(super) fn details(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, 
         });
         if open {
             let n = |v: u32| aurora_i18n::integer(i64::from(v));
-            let price = row.price.map_or_else(
-                || aurora_i18n::tr!("area-search-not-for-sale").to_owned(),
-                |v| format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(i64::from(v))),
-            );
+            let price = match row.asks() {
+                Some(v) => {
+                    let price = format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(i64::from(v)));
+                    if row.asks_from() {
+                        aurora_i18n::tr!("area-search-from-price", price = price)
+                    } else {
+                        price
+                    }
+                }
+                // a vendor that has not said its price yet
+                None if row.pay_waiting => "…".to_owned(),
+                None => aurora_i18n::tr!("area-search-not-for-sale").to_owned(),
+            };
             let facts = env.facts;
             let triangles = facts.map_or("…".to_owned(), |f| n(f.triangles));
             let memory = facts.map_or("…".to_owned(), |f| crate::ui::inspect::megabytes(f.texture_memory));
@@ -526,7 +535,8 @@ pub(super) fn sale(
 ) -> Option<Action> {
     let mut action = None;
     let count = count.min(d.sale.len());
-    let height = if full { 27.0 } else { ROW } * crate::ui::fonts::scale(ui.ctx()).max(1.0);
+    let scale = crate::ui::fonts::scale(ui.ctx()).max(1.0);
+    let height = if full { 27.0 } else { ROW } * scale;
     let salt = if full { "area_search_sale_table" } else { "area_search_sale" };
     let nav = board::Nav::begin(ui, salt, count, 8);
     let places: std::collections::HashMap<usize, usize> = if full {
@@ -543,8 +553,10 @@ pub(super) fn sale(
         let price = row.cell(Column::Price);
         let mut right = board::text_ending(ui, line.right() - 6.0, y, &price, 12.0, p.ink) - 8.0;
         if full {
-            right = board::text_ending(ui, line.right() - 90.0, y, &metres(row.distance), 11.5, p.muted) - 10.0;
-            right = right.min(line.right() - 150.0);
+            // a column of distances, unless the price is long
+            let end = right.min(line.right() - 90.0 * scale);
+            right = board::text_ending(ui, end, y, &metres(row.distance), 11.5, p.muted) - 10.0;
+            right = right.min(line.right() - 150.0 * scale);
         }
         let mut left = line.left() + 4.0;
         if full {

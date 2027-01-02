@@ -14,9 +14,10 @@
 
 use super::*;
 
+/// Where the text is drawn: a right-aligned one ends at its position.
 fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
     match shape {
-        egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+        egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
         egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
         _ => None,
     }
@@ -304,6 +305,16 @@ fn area_search_menu_acts_on_the_selected_rows_like_the_legacy_viewer() {
         assert!(matches!(h.menu("Object 5", aurora_i18n::tr!("area-search-sit")), Some(Action::Sit(i)) if i == id(5)));
         assert!(h.menu("Object 5", aurora_i18n::tr!("common-buy-object")).is_none(), "not for sale");
         egui::Popup::close_all(&h.ctx);
+        h.ui.table.rows[4].pay = Some(crate::ui::area_search::PayPrice {
+            amount: 10,
+            several: false,
+        });
+        h.ui.table.dirty = true;
+        assert!(
+            h.menu("Object 5", aurora_i18n::tr!("common-buy-object")).is_none(),
+            "a vendor is paid, not bought"
+        );
+        egui::Popup::close_all(&h.ctx);
         h.ui.table.rows[4].price = Some(10);
         h.ui.table.dirty = true;
         assert!(matches!(h.menu("Object 5", aurora_i18n::tr!("common-buy-object")), Some(Action::Buy(i)) if i == id(5)));
@@ -472,6 +483,7 @@ fn area_search_separate_resets_preserve_the_other_sections() {
         phantom: true,
         click_action: 2,
         sale: true,
+        show_free: true,
         min_price: 2,
         max_price: 3,
         distance_on: true,
@@ -494,9 +506,9 @@ fn area_search_separate_resets_preserve_the_other_sections() {
     let f = after(Section::Filters).table.filters;
     assert_eq!((&*f.query, &*f.owner), ("Object", "Demo owner"));
     assert!(!f.phantom && f.click_action == 0 && !f.parcel_only && !f.children && !f.exclude_physical);
-    assert!(f.sale && f.distance_on && (f.min_price, f.max_price) == (2, 3));
+    assert!(f.sale && f.show_free && f.distance_on && (f.min_price, f.max_price) == (2, 3));
     let f = after(Section::Ranges).table.filters;
-    assert!(!f.sale && !f.distance_on && f.phantom && f.parcel_only && f.click_action == 2);
+    assert!(!f.sale && !f.show_free && !f.distance_on && f.phantom && f.parcel_only && f.click_action == 2);
     let ui = after(Section::Columns);
     assert_eq!(ui.saved_columns(), DEFAULT_COLUMNS);
     assert!(ui.table.filters.phantom);
@@ -904,4 +916,84 @@ fn area_search_cleared_selection_stays_so_until_another_search() {
         again(&mut h, |_| ());
         assert_eq!(h.ui.selection.single(), Some(Uuid::from_u128(2)));
     });
+}
+
+#[test]
+fn area_search_goes_by_prices_only_where_they_show() {
+    let mut ui = AreaSearchUi::default();
+    assert!(!ui.goes_by_prices());
+    for f in [|f: &mut Filters| f.sale = true, |f: &mut Filters| f.exclude_sale = true] {
+        f(&mut ui.table.filters);
+        assert!(ui.goes_by_prices());
+        ui.table.filters = Filters::default();
+    }
+    ui.table.sort = Column::Price;
+    assert!(ui.goes_by_prices());
+    ui.table.sort = Column::default();
+    ui.grown = Some(wide::Tile::Sale);
+    assert!(ui.goes_by_prices(), "the list of what is for sale");
+    let mut columns = [false; 10];
+    ui.visible_columns = Some(columns);
+    ui.grown = Some(wide::Tile::Objects);
+    assert!(!ui.goes_by_prices(), "the table without its prices");
+    columns[Column::Price.index()] = true;
+    ui.visible_columns = Some(columns);
+    assert!(ui.goes_by_prices());
+    ui.grown = None;
+    assert!(!ui.goes_by_prices(), "the column does not show");
+}
+
+#[test]
+fn area_search_shows_what_is_at_0_from_the_list_and_from_beside_the_prices() {
+    // Whether the switch fits beside the prices depends on the width of its
+    // label, so on the interface language, which every test of a run shares:
+    // run alone, in each maintained catalogue (as in ui/scripts.rs).
+    const ALONE: &str = "AURORA_TEST_AREA_SEARCH_FREE_LANGUAGES_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(
+            module_path!(),
+            "::area_search_shows_what_is_at_0_from_the_list_and_from_beside_the_prices"
+        );
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+        return;
+    }
+    for language in ["en", "fr", "ja"] {
+        aurora_i18n::select(language, None);
+        assert_eq!(aurora_i18n::language(), language);
+        shows_what_is_at_0_in_the_current_language();
+    }
+}
+
+fn shows_what_is_at_0_in_the_current_language() {
+    let mut h = Harness::new(1.0, Vec2::new(1280.0, 900.0), 3);
+    h.ui.table.rows[0].price = Some(0);
+    h.ui.table.rows[1].price = Some(10);
+    h.ui.table.dirty = true;
+    let label = aurora_i18n::tr!("area-search-show-free");
+    let free = format!("{} 0", aurora_i18n::currency());
+    h.ui.grown = Some(wide::Tile::Sale);
+    h.settle();
+    assert!(!h.shown(&free), "left out at first");
+    h.click(label);
+    h.settle();
+    assert!(h.ui.table.filters.show_free && h.shown(&free));
+    // the same switch in the filters, whatever the "For sale" filter
+    h.ui.grown = Some(wide::Tile::Filters);
+    h.settle();
+    h.click(label);
+    assert!(!h.ui.table.filters.show_free);
+    let (to, switch) = (h.find(aurora_i18n::tr!("area-search-price-to")), h.find(label));
+    assert!((to.center().y - switch.center().y).abs() < 3.0, "on the line of the prices");
+    assert!(to.right() < switch.left());
+    h.click_at(egui::pos2(switch.right() + 20.0, switch.center().y));
+    assert!(h.ui.table.filters.show_free, "the switch comes after its text");
 }

@@ -632,12 +632,14 @@ impl Interactions {
             && d.target.action == Action::Pay
             && d.target.object == object
         {
+            let prices = d.check.as_mut().map_or(&mut d.prices, |c| &mut c.prices);
             // llSetPayPrice: -1 hides the entry, -2 keeps its default; other
             // values select their absolute value (LLFloaterPay::processPayPriceReply).
-            if default != -1 && default != -2 {
+            // The first answer only: Area Search may have asked too, and a
+            // second one would write over the amount being typed.
+            if prices.is_none() && default != -1 && default != -2 {
                 d.amount = default.saturating_abs().to_string();
             }
-            let prices = d.check.as_mut().map_or(&mut d.prices, |c| &mut c.prices);
             *prices = Some((default, buttons.into_iter().take(4).collect()));
         }
     }
@@ -1282,6 +1284,22 @@ mod tests {
             ..Default::default()
         }]);
         assert!(target(&w, idx, &state.props).is_none());
+    }
+    #[test]
+    fn a_second_price_answer_keeps_the_amount_typed() {
+        let w = world();
+        let idx = w.objects.index_of_uuid(&crate::demo::action_id(972)).unwrap();
+        let mut state = Interactions::default();
+        let t = target(&w, idx, &state.props).unwrap();
+        state.open(t);
+        state.on_prices(t.object, 20, vec![20]);
+        assert_eq!(state.dialog.as_ref().unwrap().amount, "20", "filled in by the first answer");
+        state.dialog.as_mut().unwrap().amount = "75".into();
+        // the answer to Area Search's own question
+        state.on_prices(t.object, 30, vec![30, 40]);
+        let d = state.dialog.as_ref().unwrap();
+        assert_eq!(d.amount, "75");
+        assert_eq!(d.prices, Some((30, vec![30, 40])), "the buttons are up to date");
     }
     #[test]
     fn confirmation_is_required_and_sends_the_clicked_prim() {

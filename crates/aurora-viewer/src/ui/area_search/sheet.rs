@@ -275,10 +275,41 @@ fn permissions(ui: &mut egui::Ui, p: &Palette, f: &mut Filters) {
 
 fn price(ui: &mut egui::Ui, p: &Palette, f: &mut Filters) {
     heading(ui, p, aurora_i18n::tr!("area-search-price-heading"), "");
+    let beside = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        limits(ui, p, f);
+        let font = egui::FontId::proportional(12.0);
+        let label = aurora_i18n::tr!("area-search-show-free").to_owned();
+        let width = ui.painter().layout_no_wrap(label, font, p.ink).size().x;
+        let fits = ui.available_width() >= widgets::SWITCH_SIZE.x + 4.0 + width;
+        if fits {
+            // the switch after its text, at the edge, as in the lines below
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| show_free(ui, p, f));
+        }
+        fits
+    });
+    // a narrow window, a long translation or a larger text
+    if !beside.inner {
+        switch_line(ui, p, aurora_i18n::tr!("area-search-show-free"), &mut f.show_free);
+    }
+}
+
+/// "Show L$0", in a layout from right to left: the switch after its text. The
+/// For sale list goes by it too, with the filter off.
+pub(super) fn show_free(ui: &mut egui::Ui, p: &Palette, f: &mut Filters) {
+    let label = aurora_i18n::tr!("area-search-show-free");
+    let text = RichText::new(label).size(12.0).color(p.ink);
+    let resp = widgets::switch_labeled(ui, p, &mut f.show_free, text);
+    let on = f.show_free;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
+}
+
+/// The lowest and the highest price, for the For sale filter.
+fn limits(ui: &mut egui::Ui, p: &Palette, f: &mut Filters) {
     ui.add_enabled_ui(f.sale, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let size = Vec2::new(80.0, 26.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let size = Vec2::new(64.0, 26.0);
             ui.add_sized(size, egui::DragValue::new(&mut f.min_price).range(0..=999_999_999));
             ui.label(RichText::new(aurora_i18n::tr!("area-search-price-to")).size(12.0).color(p.muted));
             ui.add_sized(size, egui::DragValue::new(&mut f.max_price).range(0..=999_999_999));

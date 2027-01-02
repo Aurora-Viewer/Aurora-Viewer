@@ -374,7 +374,8 @@ simulator's physics.
 - **Area search**: find the objects rezzed around you from World › Area
   search or a toolbar button. Search their name, description, owner,
   creator, group or UUID as you type, keep to the current parcel or reach
-  into neighbouring regions, filter by ownership, sale, physical, phantom,
+  into neighbouring regions, filter by ownership, sale (vendors with a set
+  price included), physical, phantom,
   temporary or distance, sort the results, then inspect an object, zoom to
   it or copy its UUID.
 - **A particle editor**: Build › Edit particles shapes an effect on the

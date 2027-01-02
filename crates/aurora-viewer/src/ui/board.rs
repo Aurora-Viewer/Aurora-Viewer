@@ -15,7 +15,7 @@ const COLUMN: f32 = 125.0;
 /// Smallest height of a row, and the tallest it is stretched to.
 const ROW: f32 = 64.0;
 /// Inside a tile.
-const PAD: Vec2 = Vec2::new(10.0, 8.0);
+pub const PAD: Vec2 = Vec2::new(10.0, 8.0);
 /// The line of a tile's title.
 pub const TITLE: f32 = 24.0;
 /// The line of a small tile's figure (`figure`), at the text's usual size.

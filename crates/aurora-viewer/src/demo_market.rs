@@ -1,6 +1,7 @@
 //! A market for Area Search and Inspect (AURORA_DEMO_AREA_SEARCH=market, or
 //! AURORA_DEMO_INSPECT=market): furniture of several prims around the plaza,
-//! of several owners, creators, land impacts and kinds.
+//! of several owners, creators, land impacts and kinds. With `vendors`, some
+//! are paid through a script: at one price, at several, or as tip jars.
 
 use super::{prim, shape, te};
 use aurora_net::objects::ObjectUpdate;
@@ -27,6 +28,36 @@ pub fn enabled() -> bool {
         .iter()
         .filter_map(|v| std::env::var(v).ok())
         .any(|v| v.split([',', ':']).any(|o| o == "market" || o == "piece"))
+}
+
+/// `vendors` of AURORA_DEMO_AREA_SEARCH: how the piece `i` takes payment, the
+/// free amount and the buttons of its llSetPayPrice.
+fn vendor(i: u32) -> Option<(i32, Vec<i32>)> {
+    let on = std::env::var("AURORA_DEMO_AREA_SEARCH").is_ok_and(|v| v.split(',').any(|o| o == "vendors"));
+    on.then(|| pay_price(i)).flatten()
+}
+
+fn pay_price(i: u32) -> Option<(i32, Vec<i32>)> {
+    let price = 25 * (1 + mix(i, 15) % 40) as i32;
+    match mix(i, 14) % 12 {
+        0 | 1 => Some((-1, vec![price, -1, -1, -1])),
+        2 => Some((price, vec![price, -1, -1, -1])),
+        3 => Some((-1, vec![price * 4, price, price * 2, -1])),
+        // a tip jar
+        4 => Some((-2, vec![50, 100, 250, 500])),
+        _ => None,
+    }
+}
+
+/// The part of the piece `i` that takes payment: its root, or a linked prim.
+fn paid_part(i: u32) -> u32 {
+    mix(i, 16) % 2
+}
+
+/// The region's answer to RequestPayPrice.
+pub fn pay_reply(object: Uuid) -> Option<(i32, Vec<i32>)> {
+    let n = (0..COUNT).find(|i| super::action_id(FIRST + i * STRIDE + paid_part(*i)) == object)?;
+    vendor(n)
 }
 
 /// A number that looks random, the same at each launch.
@@ -112,6 +143,9 @@ pub fn objects(center: Vec3, height: &dyn Fn(f32, f32) -> f32) -> Vec<ObjectUpda
                 "",
             );
             o.parent_id = if n == 0 { 0 } else { root };
+            if n as u32 == paid_part(i) && vendor(i).is_some() {
+                o.update_flags |= crate::ui::context::flags::TAKES_MONEY;
+            }
             match mix(i, 8) % 12 {
                 0 => o.update_flags |= 1,
                 1 => o.update_flags |= 1 << 10,
@@ -176,5 +210,10 @@ mod tests {
         assert_eq!(ids.len(), count);
         assert!(all.iter().all(|o| o.parent_id == 0 || ids.binary_search(&o.parent_id).is_ok()));
         assert!((0..4).all(|k| parts(k).len() <= STRIDE as usize));
+        assert!((0..4).all(|k| parts(k).len() > 1), "a linked part to pay");
+        assert!(
+            (0..COUNT).filter_map(pay_price).any(|(free, _)| free == -2),
+            "a tip jar among the vendors"
+        );
     }
 }

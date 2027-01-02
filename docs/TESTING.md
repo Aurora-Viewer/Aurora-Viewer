@@ -9078,7 +9078,7 @@ both open states and the selection count. Capture at frame 620.
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
 | `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|place\|missing` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `place` one held without full permissions, `missing` shows the button of an item the inventory does not have. |
-| `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
+| `AURORA_DEMO_AREA_SEARCH=1\|market,select\|market,vendors,sale\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
 
@@ -9104,7 +9104,11 @@ frame 700 in English, French and Japanese.
 
 `AURORA_DEMO_AREA_SEARCH`: options separated by commas. `1` opens the window;
 `market` adds 360 pieces of furniture of several owners, creators, land impacts
-and kinds; `select`
+and kinds; `vendors` with it makes about two in five of them paid through a
+script (one price, several, or a tip jar), to check with `sale` that the set
+prices are listed and sorted with the objects to buy and that tip jars are
+not (a few objects are for sale at 0: listed with "Show L$0" only, in the title of
+`sale-list` or beside the prices of `filters`); `select`
 takes the third row, `card` too with its card open; `parcel` restricts to the
 agent's parcel, `sale` to what is for sale, `search` searches the localized
 fountain name, `menu` right-clicks the second row, `filters` opens the filters,
@@ -9115,7 +9119,8 @@ French and Japanese, at `AURORA_TEXT_SIZE=1`, `1.5` and `2`, at its first and it
 the chart's handles (drag, arrows, Shift + arrows), a drag over the bars, the
 kinds' three states and the chips, the sort of every column, the sideways scroll
 with the name in view, the folded and open card, Reset, Save as default, Copy as
-link, the separate resets of the "…" menu, Refresh preserving filters, Select
+link, the separate resets of the "…" menu, Refresh preserving filters (and what the
+list shows, names and prices, as closing and opening the window does), Select
 several, Ctrl+A and the arrow keys in the list, Inspect, Zoom / double click,
 Copy UUID, the top row selected as the window opens and for each new search or order (kept while you walk, replaced by the first click even with Ctrl, and none after Clear selection until another search), the 3D view empty once nothing is, and the toolbar button
 reopening a minimized window. The right-click menu (`menu`): Ctrl and Shift clicks select
@@ -22374,7 +22379,7 @@ themselves: none of them is a test setting to choose by hand.
 | `AURORA_GATE_NEXT=<path>` | The compiler wrapper the build gate hands over to (sccache), written by the scripts in `.cargo/config.toml` |
 | `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
 | `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
-| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SANDBOX_FILES_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`, `AURORA_TEST_SEARCH_CATALOGUE_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+| `AURORA_TEST_AREA_SEARCH_FREE_LANGUAGES_ALONE`, `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SANDBOX_FILES_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`, `AURORA_TEST_SEARCH_CATALOGUE_ALONE` | Set by a unit test on the test process it starts to run itself alone |
 | `AURORA_TEXTURE_PACK_TEST` | Set by a unit test of the texture pack on the processes it starts, the other viewers of the same folder |
 
 ### Details

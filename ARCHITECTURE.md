@@ -1751,12 +1751,27 @@ packets while preserving Build and Inspect selections. Metadata has a separate
 live-object cache, independent of the build tool's small cache. Land impact has
 its own live-object cache, supplied by GetObjectCost batches of at most 64 ids,
 at most 192 outstanding, with timeout-bounded retries. Unknown costs remain unknown.
+`app/area_search/prices.rs` asks vendors paid through a script for their price
+(RequestPayPrice): 16 at a time, 32 outstanding, only while the window is open (its
+"For sale" tile always shows), and only the vendors every other filter keeps, or the
+one selected object. Tip jars have no set price and are not for sale. Meanwhile a
+vendor stays listed as for sale with "…" as its price, until it answers or is
+left alone after two silent questions. Metadata,
+land impact and prices are all asked for at the agent's own height first (50 m),
+then on the other levels, the nearest first; while the list is filtered or sorted by
+price or shows it (`AreaSearchUi::goes_by_prices`), what
+takes payment or is bought by a click comes first on its level. Metadata goes out
+762 objects at once per region, then again once 383 or fewer are left without an
+answer, as Firestorm does, and the list is read again
+after 250 ms instead of 500 while the region answers. Names never wait for prices.
 Attachments are opt-in; ancestry distinguishes attachment roots from child prims,
 and distances use their bone-anchored scene transforms. Exclusions run before requests. Recent query
 provenance survives window closure through the network timeout, so delayed and duplicate
 full replies do not fill Build's cache. Build still receives metadata it already
 uses, selected/inspected prims and unrelated replies; other consumers see every reply.
-Closing the window stops requests; region changes reset the list. The parcel bitmap uses the same
+Closing the window stops requests and keeps what was read; region changes reset it.
+Opening the window again and Refresh ask for everything anew, and the old values show
+until the new ones come. The parcel bitmap uses the same
 `landmarks::in_parcel` rule as other parcel features. This lists received objects,
 including optional neighboring regions and linked prims, rather than promising
 a server-wide parcel inventory. Reference: `FSAreaSearch::findObjects`,

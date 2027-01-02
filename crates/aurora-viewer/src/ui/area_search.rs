@@ -31,7 +31,7 @@ mod table;
 mod tests;
 mod wide;
 pub(crate) use selection::Selection;
-pub(crate) use table::{Column, Filters, Row, Table};
+pub(crate) use table::{Column, Filters, PayPrice, Row, Table};
 
 use super::menu;
 use super::widgets::{self, Floater};
@@ -276,14 +276,14 @@ impl AreaSearchUi {
                 .click(self.table.rows[self.table.visible[2]].id, false, false, Vec::new);
         }
         self.check_selection();
-        let generation = self.table.generation;
+        let from = self.table.generation;
         if let Some((made, digest)) = &self.digest
-            && *made == generation
+            && *made == from
         {
             return digest.clone();
         }
         let digest = Arc::new(Digest::of(&self.table));
-        self.digest = Some((generation, digest.clone()));
+        self.digest = Some((from, digest.clone()));
         digest
     }
 
@@ -427,6 +427,22 @@ impl AreaSearchUi {
         self.visible_columns.unwrap_or(DEFAULT_COLUMNS)
     }
 
+    /// What shows goes by the price of the vendors: the filters and the order
+    /// that use it, the list of what is for sale, the table's Price column.
+    /// The names of what sells are then read first. (The prices themselves are
+    /// asked for as soon as the window is open, for the tile of what is for sale.)
+    pub(crate) fn goes_by_prices(&self) -> bool {
+        let f = &self.table.filters;
+        f.sale
+            || f.exclude_sale
+            || self.table.sort == Column::Price
+            || match self.grown {
+                Some(wide::Tile::Sale) => true,
+                Some(wide::Tile::Objects) => self.saved_columns()[Column::Price.index()],
+                _ => false,
+            }
+    }
+
     pub(crate) fn open_filters(&mut self, filters: Filters) {
         self.table.filters = filters;
         self.table.filters.normalize();
@@ -465,6 +481,7 @@ impl AreaSearchUi {
                     last_owner: kept.last_owner,
                     regex: kept.regex,
                     sale: kept.sale,
+                    show_free: kept.show_free,
                     min_price: kept.min_price,
                     max_price: kept.max_price,
                     distance_on: kept.distance_on,
@@ -476,6 +493,7 @@ impl AreaSearchUi {
             }
             Section::Ranges => {
                 f.sale = defaults.sale;
+                f.show_free = defaults.show_free;
                 f.min_price = defaults.min_price;
                 f.max_price = defaults.max_price;
                 f.distance_on = defaults.distance_on;
@@ -537,9 +555,9 @@ impl AreaSearchUi {
 
     /// menu_fs_area_search.xml with its enable rules (onContextMenuItemEnable):
     /// "one" for Sit, Teleport to and Buy, "in_dd" for Zoom. Buy also needs
-    /// the object to be for sale; the Legacy Viewer only says it is not
-    /// after the click. The third field of an entry: RLVa hides it
-    /// (`MenuLocks`, the `on_visible` parameter of each).
+    /// the object to be for sale (`price`: a vendor is paid, not bought);
+    /// Firestorm only says it is not after the click. The third field of an
+    /// entry: RLVa hides it (`MenuLocks`, the `on_visible` parameter of each).
     fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, draw_distance: f32) -> Option<Action> {
         let l = self.menu_locks;
         let ids = &self.selection.ids;

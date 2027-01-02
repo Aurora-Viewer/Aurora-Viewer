@@ -488,17 +488,23 @@ fn sale(
         note: if form == Form::Small { "" } else { &n },
         spoken: &format!("{title}, {n}"),
     };
-    board::tile(ui, p, id, rect, form, Some(head), |ui| match form {
+    let out = board::tile(ui, p, id, rect, form, Some(head), |ui| match form {
         Form::Small => {
-            let from = d.sale.first().map_or(String::new(), |i| {
-                aurora_i18n::tr!("area-search-from-price", price = state.table.rows[*i].cell(super::Column::Price))
+            // (none has said its price yet: no lowest one)
+            let first = d.sale.first().map(|i| &state.table.rows[*i]).filter(|r| r.asks().is_some());
+            let from = first.map_or(String::new(), |r| {
+                aurora_i18n::tr!("area-search-from-price", price = r.lowest_price())
             });
             board::figure(ui, p, &n, &from);
             None
         }
         Form::Usual => {
             if d.sale.is_empty() {
-                let text = aurora_i18n::tr!("area-search-nothing-for-sale");
+                let text = if d.only_free {
+                    aurora_i18n::tr!("area-search-only-free-for-sale")
+                } else {
+                    aurora_i18n::tr!("area-search-nothing-for-sale")
+                };
                 ui.label(RichText::new(text).size(11.5).color(p.muted));
                 return None;
             }
@@ -508,7 +514,24 @@ fn sale(
             asked
         }
         Form::Grown => list::sale(state, ui, p, env, d, usize::MAX, true),
-    })
+    });
+    if form == Form::Grown {
+        // on the title line, beside the button that closes the list
+        let inner = rect.shrink2(board::PAD);
+        let line = Rect::from_min_max(
+            inner.min,
+            egui::pos2(inner.right() - board::TITLE - 6.0, inner.top() + board::TITLE),
+        );
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("area_search_show_free")
+                .max_rect(line)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        bar.set_clip_rect(rect.intersect(ui.clip_rect()));
+        sheet::show_free(&mut bar, p, &mut state.table.filters);
+    }
+    out
 }
 
 fn filters(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, d: &Digest, id: egui::Id, rect: Rect, form: Form) -> bool {

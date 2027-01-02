@@ -93,6 +93,14 @@ pub(super) fn metres(distance: f32) -> String {
     aurora_i18n::tr!("area-search-metres", n = aurora_i18n::number(f64::from(distance), digits))
 }
 
+/// What a vendor paid through a script asks: its lowest amount, and whether
+/// it offers others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PayPrice {
+    pub amount: i32,
+    pub several: bool,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Row {
     pub id: Uuid,
@@ -114,7 +122,17 @@ pub(crate) struct Row {
     pub group: String,
     pub group_id: Uuid,
     pub distance: f32,
+    /// Well above or below the agent: another platform of the sky.
+    pub other_level: bool,
+    /// It takes payment, or a click on it buys: known before its name.
+    pub seller: bool,
+    /// The sale price of an object to buy.
     pub price: Option<i32>,
+    /// The set price of an object to pay, None for a tip jar.
+    pub pay: Option<PayPrice>,
+    /// It may be for sale, its price is not known yet: a vendor that has not
+    /// answered, or an object whose sale has not come with its name.
+    pub pay_waiting: bool,
     pub flags: u32,
     pub on_parcel: bool,
     pub child: bool,
@@ -144,9 +162,49 @@ impl Row {
             Column::LandImpact => self.land_impact_text(),
             Column::PrimCount => aurora_i18n::integer(i64::from(self.prim_count)),
             Column::Owner => self.owner.clone(),
-            Column::Price => self.price.map_or_else(String::new, |n| format!("{} {n}", aurora_i18n::currency())),
+            Column::Price if self.awaits_price() => "…".to_owned(),
+            Column::Price => {
+                let price = self.lowest_price();
+                if self.asks_from() {
+                    aurora_i18n::tr!("area-search-from-price", price = price)
+                } else {
+                    price
+                }
+            }
         }
     }
+    /// What it costs, bought or paid: what the filter, the sort and the lists
+    /// of what is for sale go by.
+    pub fn asks(&self) -> Option<i32> {
+        self.price.or(self.pay.map(|p| p.amount))
+    }
+
+    /// No price to show yet, one may come.
+    pub fn awaits_price(&self) -> bool {
+        self.pay_waiting && self.asks().is_none()
+    }
+
+    /// Listed as for sale: it has a price, and what is at 0 only when asked for.
+    pub fn for_sale(&self, f: &Filters) -> bool {
+        self.asks().is_some_and(|n| n > 0 || f.shows_free())
+    }
+
+    /// What the "For sale" filter keeps. A vendor stays listed until its price
+    /// says whether it belongs, so that the list does not empty and fill again.
+    fn passes_sale(&self, f: &Filters) -> bool {
+        self.awaits_price() || self.for_sale(f) && self.asks().is_some_and(|p| p >= f.min_price && p <= f.max_price)
+    }
+
+    /// `asks`, written out, empty without a price.
+    pub fn lowest_price(&self) -> String {
+        self.asks().map_or_else(String::new, |n| format!("{} {n}", aurora_i18n::currency()))
+    }
+
+    /// It has other prices, higher than `asks`.
+    pub fn asks_from(&self) -> bool {
+        self.price.is_none() && self.pay.is_some_and(|p| p.several)
+    }
+
     /// Whole as a rule: the region rounds what it counts.
     pub fn land_impact_text(&self) -> String {
         self.land_impact
@@ -191,7 +249,7 @@ impl Row {
             && (!f.mine || self.mine)
             && (f.include_attachments || !self.attachment)
             && (!f.only_attachments || self.attachment)
-            && (!f.sale || self.price.is_some_and(|p| p >= f.min_price && p <= f.max_price))
+            && (!f.sale || self.passes_sale(f))
             && (!f.locked || (self.loaded && self.owner_mask & aurora_net::build::perm::MOVE == 0))
             && (!f.copy || self.owner_mask & aurora_net::build::perm::COPY != 0)
             && (!f.modify || self.owner_mask & aurora_net::build::perm::MODIFY != 0)
@@ -202,7 +260,7 @@ impl Row {
             && (!f.exclude_locked || (self.loaded && self.owner_mask & aurora_net::build::perm::MOVE != 0))
             && (!f.exclude_phantom || self.flags & (1 << 10) == 0)
             && (!f.exclude_media || !self.media)
-            && (!f.exclude_sale || self.price.is_none())
+            && (!f.exclude_sale || self.asks().is_none())
             && (!f.exclude_physical || self.flags & 1 == 0)
             && (!f.exclude_temporary || self.flags & (1 << 29) == 0)
             && match f.click_action {
@@ -250,6 +308,79 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_search_lists_vendors_with_a_set_price_among_what_is_for_sale() {
+        let pay = |amount, several| Some(PayPrice { amount, several });
+        let mut rows: Vec<Row> = (1..=5).map(|i| row(i, "Object", i as f32)).collect();
+        rows[0].price = Some(50);
+        rows[1].pay = pay(20, false);
+        rows[2].pay = pay(300, true);
+        // 4: a tip jar, 5: a vendor that has not answered yet
+        rows[4].pay_waiting = true;
+        let mut table = Table::default();
+        table.replace(rows);
+        table.sort = Column::Price;
+        table.filters.sale = true;
+        assert_eq!(ids(&mut table), [2, 1, 3, 5], "by price, bought or paid, then what may have one");
+        table.sort_by(Column::Price);
+        assert_eq!(ids(&mut table), [3, 1, 2, 5], "still last the other way round");
+        table.sort_by(Column::Price);
+        assert_eq!(table.rows[4].cell(Column::Price), "…");
+        table.filters.min_price = 30;
+        table.filters.max_price = 60;
+        assert_eq!(ids(&mut table), [1, 5], "whatever it will ask");
+        // it answers: too high, or it is a tip jar
+        table.rows[4].pay = pay(90, false);
+        table.rows[4].pay_waiting = false;
+        table.dirty = true;
+        assert_eq!(ids(&mut table), [1]);
+        table.rows[4].pay = None;
+        table.dirty = true;
+        assert_eq!(ids(&mut table), [1]);
+        table.filters = Filters {
+            exclude_sale: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&mut table), [4, 5]);
+
+        let currency = aurora_i18n::currency();
+        assert_eq!(table.rows[1].cell(Column::Price), format!("{currency} 20"));
+        let from = aurora_i18n::tr!("area-search-from-price", price = format!("{currency} 300"));
+        assert_eq!(table.rows[2].cell(Column::Price), from);
+        assert_eq!(table.rows[3].cell(Column::Price), "");
+        // an object to buy keeps its own price
+        table.rows[0].pay = pay(5, true);
+        assert_eq!(table.rows[0].cell(Column::Price), format!("{currency} 50"));
+    }
+
+    #[test]
+    fn area_search_lists_what_is_for_sale_at_0_only_when_asked() {
+        let mut rows: Vec<Row> = (1..=3).map(|i| row(i, "Object", i as f32)).collect();
+        rows[0].price = Some(0);
+        rows[1].price = Some(10);
+        let mut table = Table::default();
+        table.replace(rows);
+        assert_eq!(ids(&mut table), [1, 2, 3], "every object without the filter");
+        table.filters.sale = true;
+        assert_eq!(ids(&mut table), [2]);
+        table.filters.show_free = true;
+        assert_eq!(ids(&mut table), [1, 2]);
+        table.filters.min_price = 1;
+        assert_eq!(ids(&mut table), [2], "the lowest price still counts");
+        table.filters = Filters {
+            sale: true,
+            max_price: 0,
+            ..Default::default()
+        };
+        assert_eq!(ids(&mut table), [1], "up to 0");
+        // something at 0 is for sale all the same
+        table.filters = Filters {
+            exclude_sale: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&mut table), [3]);
+    }
 
     #[test]
     fn area_search_matches_group_last_owner_and_whole_field_regex() {
@@ -472,6 +603,43 @@ mod tests {
     }
 
     #[test]
+    fn area_search_asks_the_price_of_what_every_other_filter_keeps() {
+        let mut t = Table::default();
+        assert!(!t.kept_but_for_price()(&row(1, "Hat", 1.0)), "nothing prepared yet");
+        let mut rows: Vec<_> = (1..=6).map(|i| row(i, "Hat", i as f32)).collect();
+        rows[1].name = "Chair".into();
+        rows[2].pay = Some(PayPrice {
+            amount: 900,
+            several: false,
+        });
+        rows[4].owner_id = Uuid::from_u128(77);
+        t.replace(rows);
+        t.filters = Filters {
+            sale: true,
+            max_price: 100,
+            name: "HAT".into(),
+            distance_on: true,
+            max_distance: 5.0,
+            ..Default::default()
+        };
+        let kept = |t: &mut Table| -> Vec<u128> {
+            t.prepare();
+            let kept = t.kept_but_for_price();
+            t.rows.iter().filter(|r| kept(r)).map(|r| r.id.as_u128()).collect()
+        };
+        assert_eq!(kept(&mut t), [1, 3, 4, 5], "a tip jar and an old price outside the limits too");
+        t.filters.sale = false;
+        t.filters.exclude_sale = true;
+        assert_eq!(kept(&mut t), [1, 3, 4, 5]);
+        t.owner = Some(Uuid::from_u128(77));
+        assert_eq!(kept(&mut t), [5], "the owner picked");
+        t.owner = None;
+        t.filters.regex = true;
+        t.filters.name = "(".into();
+        assert!(kept(&mut t).is_empty(), "no result with an expression that fails");
+    }
+
+    #[test]
     fn area_search_orders_numbers_numerically_and_keeps_filters_during_refresh() {
         let mut t = Table::default();
         let mut a = row(1, "Alpha", 20.0);
@@ -567,7 +735,9 @@ pub(crate) struct Table {
 impl Table {
     pub fn replace(&mut self, mut rows: Vec<Row>) {
         rows.par_iter_mut().for_each(Row::normalize);
-        self.rows = rows;
+        let old = std::mem::replace(&mut self.rows, rows);
+        // thousands of rows of a dozen texts each: freed away from the frame
+        rayon::spawn(move || drop(old));
         self.dirty = true;
     }
     /// A click on a column's heading: sort on it, or the other way round.
@@ -575,6 +745,28 @@ impl Table {
         self.descending = self.sort == column && !self.descending;
         self.sort = column;
         self.dirty = true;
+    }
+
+    /// What is kept by everything but the price: every other filter, the
+    /// distance and the owner picked. The results of the last `prepare`
+    /// leave out what costs too much or is a tip jar, which may have changed.
+    pub fn kept_but_for_price(&self) -> impl Fn(&Row) -> bool + '_ {
+        let limit = AtomicBool::new(false);
+        let compiled = self.compiled.as_ref().filter(|_| self.regex_error.is_none());
+        let compiled = compiled.map(|c| {
+            let filters = Filters {
+                sale: false,
+                exclude_sale: false,
+                ..c.normalized.clone()
+            };
+            (filters, &c.patterns)
+        });
+        move |r| {
+            let Some((filters, patterns)) = &compiled else {
+                return false;
+            };
+            self.owner.is_none_or(|o| r.owner_id == o) && r.in_range(filters) && r.matches(filters, patterns, &limit)
+        }
     }
 
     pub fn prepare(&mut self) {
@@ -611,7 +803,7 @@ impl Table {
             let (a, b) = (&rows[*a], &rows[*b]);
             let order = match sort {
                 Column::Distance => a.distance.total_cmp(&b.distance),
-                Column::Price => a.price.cmp(&b.price),
+                Column::Price => a.asks().cmp(&b.asks()),
                 Column::Name => a.keys[0].cmp(&b.keys[0]),
                 Column::Description => a.keys[1].cmp(&b.keys[1]),
                 Column::Owner => a.keys[2].cmp(&b.keys[2]),
@@ -621,7 +813,11 @@ impl Table {
                 Column::LandImpact => a.land_impact.unwrap_or(-1.0).total_cmp(&b.land_impact.unwrap_or(-1.0)),
                 Column::PrimCount => a.prim_count.cmp(&b.prim_count),
             };
-            (if descending { order.reverse() } else { order }).then(a.id.cmp(&b.id))
+            let order = if descending { order.reverse() } else { order };
+            // a price still to come goes last both ways
+            let waiting = sort == Column::Price && a.awaits_price() != b.awaits_price();
+            let order = if waiting { a.awaits_price().cmp(&b.awaits_price()) } else { order };
+            order.then(a.id.cmp(&b.id))
         });
         self.applied = Some(self.filters.clone());
         self.applied_owner = self.owner;
