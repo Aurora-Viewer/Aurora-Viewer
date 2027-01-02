@@ -1174,6 +1174,14 @@ pub struct RecordStore {
     /// projector maps draw them again (held_projectors.rs). Apart from
     /// `touched`, which only one can read.
     casters: Touched,
+    /// Per record, the texture its shadow goes through ([`cast_texture`]),
+    /// or `NO_CAST_TEXTURE`.
+    cast_texture: Vec<u32>,
+    /// Those textures: how many records each, and the revision of its
+    /// texels last seen (`mark_retextured`).
+    cast_textures: BTreeMap<u32, (u32, u64)>,
+    /// `mark_retextured`'s list, kept for its room.
+    retextured: Vec<u32>,
     live: u32,
     /// Set when the buffer was reallocated (bind group must be rebuilt).
     pub generation: u64,
@@ -1183,6 +1191,16 @@ pub struct RecordStore {
     pub grown: u64,
     /// The buffer could not grow (video memory full): when to try again.
     backoff: Backoff,
+}
+
+/// `RecordStore::cast_texture` of a record whose shadow goes through none.
+const NO_CAST_TEXTURE: u32 = u32::MAX;
+
+/// The texture whose alpha the shadow of `rec` goes through, if any: the
+/// one `fs_shadow` (object.wgsl) samples, for a masked or blended record.
+fn cast_texture(rec: &DrawRecord) -> Option<u32> {
+    use crate::types::flags::{ALPHA_BLEND, ALPHA_MASK};
+    (rec.flags[0] & (ALPHA_MASK | ALPHA_BLEND) != 0).then_some(rec.tex[0])
 }
 
 /// Whether two states of a record cast the same shadow from the same
@@ -1220,6 +1238,9 @@ impl RecordStore {
             dirty: DirtyChunks::default(),
             touched: Touched::default(),
             casters: Touched::default(),
+            cast_texture: Vec::new(),
+            cast_textures: BTreeMap::new(),
+            retextured: Vec::new(),
             live: 0,
             generation: 0,
             uploaded: 0,
@@ -1318,6 +1339,8 @@ impl RecordStore {
         let id = self.mirror.len() as u32;
         self.coverage.push(RiggedCoverage::of(&rec));
         self.blend_material.push((BlendMaterial::of(&rec), rec.tex[0]));
+        self.cast_texture.push(NO_CAST_TEXTURE);
+        self.casts_through(id as usize, cast_texture(&rec));
         self.mirror.push(rec);
         self.mark(id as usize);
         self.fresh.push(id);
@@ -1416,6 +1439,53 @@ impl RecordStore {
         self.casters.take(into);
     }
 
+    /// Record `id`'s shadow goes through texture `through` from now on.
+    fn casts_through(&mut self, id: usize, through: Option<u32>) {
+        let new = through.unwrap_or(NO_CAST_TEXTURE);
+        let old = std::mem::replace(&mut self.cast_texture[id], new);
+        if old == new {
+            return;
+        }
+        if let Some(users) = self.cast_textures.get_mut(&old) {
+            users.0 -= 1;
+            if users.0 == 0 {
+                self.cast_textures.remove(&old);
+            }
+        }
+        if new != NO_CAST_TEXTURE {
+            self.cast_textures.entry(new).or_insert((0, 0)).0 += 1;
+        }
+    }
+
+    /// Counts as changed casters (`take_casters`) the objects whose shadow
+    /// goes through a texture whose texels were written since the last call:
+    /// finer levels that arrived, or a texture made smaller to free memory,
+    /// move the edge of a masked caster's shadow with no change of a record.
+    /// `revision`: `TextureTable::revision_of`. A texture first seen counts
+    /// as written: its record is new, or was just set.
+    pub(crate) fn mark_retextured(&mut self, revision: impl Fn(u32) -> Option<u64>) {
+        let mut written = std::mem::take(&mut self.retextured);
+        written.clear();
+        // (in the order of the textures, as the search below needs it)
+        for (&texture, (_, seen)) in &mut self.cast_textures {
+            let now = revision(texture).unwrap_or(0);
+            if now != *seen {
+                *seen = now;
+                written.push(texture);
+            }
+        }
+        if !written.is_empty() {
+            for id in 0..self.cast_texture.len() {
+                let through = self.cast_texture[id];
+                if through != NO_CAST_TEXTURE && written.binary_search(&through).is_ok() {
+                    let object = self.faces.get(id).map_or(crate::gpu_cull::NO_OBJECT, |face| face.object);
+                    self.mark_caster(object);
+                }
+            }
+        }
+        self.retextured = written;
+    }
+
     /// Follows the records and the faces that change, for `take_changed`:
     /// whether it already did.
     pub(crate) fn watch_changes(&mut self) -> bool {
@@ -1444,7 +1514,9 @@ impl RecordStore {
             self.coverage[id as usize] = RiggedCoverage::of(&rec);
             let alike = casts_alike(slot, &rec);
             self.blend_material[id as usize] = (BlendMaterial::of(&rec), rec.tex[0]);
+            let through = cast_texture(&rec);
             *slot = rec;
+            self.casts_through(id as usize, through);
             self.mark_as(id as usize, !alike);
         }
     }
@@ -1568,6 +1640,7 @@ impl RecordStore {
             self.skin_products.detach(slot);
             self.coverage[id as usize] = RiggedCoverage::Opaque;
             self.blend_material[id as usize] = (BlendMaterial::Full, 0);
+            self.casts_through(id as usize, None);
             self.live = self.live.saturating_sub(1);
             self.free.push(id);
             self.put_face(id as usize, CullFace::NONE);
@@ -1729,6 +1802,86 @@ mod tests {
             change(&mut other);
             assert!(!casts_alike(&rec, &other));
         }
+    }
+
+    /// GPU: `cargo test --workspace the_store_tells_the_casters -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_store_tells_the_casters_whose_texture_was_written() {
+        use crate::gpu_cull::pass;
+        use crate::types::flags::{ALPHA_BLEND, ALPHA_MASK};
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _)) = crate::test_gpu::device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut store = RecordStore::new(&device);
+        store.watch_casters();
+        let record = |texture: u32, flags: u32| DrawRecord {
+            tex: [texture, 0, 0, 0],
+            flags: [flags, 0, 0, 0],
+            ..Default::default()
+        };
+        let face = |object: u32, bits: u32| CullFace {
+            index_count: 3,
+            object,
+            bits,
+            ..CullFace::NONE
+        };
+        // an opaque wall and a fence on texture 5, leaves on 6, glass on 7
+        let wall = store.alloc(record(5, 0));
+        let fence = store.alloc(record(5, ALPHA_MASK));
+        let leaves = store.alloc(record(6, ALPHA_MASK));
+        let glass = store.alloc(record(7, ALPHA_BLEND));
+        for (id, object, bits) in [
+            (wall, 1, pass::OPAQUE),
+            (fence, 2, pass::MASK),
+            (leaves, 3, pass::MASK),
+            (glass, 4, pass::BLEND),
+        ] {
+            store.set_face(id, face(object, bits));
+        }
+        let mut revisions = std::collections::HashMap::from([(5u32, 10u64), (6, 10), (7, 10)]);
+        let told = |store: &mut RecordStore, revisions: &std::collections::HashMap<u32, u64>| {
+            // (what the faces and the records told is not what is asked here)
+            store.take_casters(&mut Vec::new());
+            store.mark_retextured(|texture| revisions.get(&texture).copied());
+            let mut ids = Vec::new();
+            store.take_casters(&mut ids);
+            ids.sort_unstable();
+            ids
+        };
+        // textures first seen: every caster whose shadow goes through one
+        assert_eq!(told(&mut store, &revisions), [2, 3, 4]);
+        assert!(told(&mut store, &revisions).is_empty());
+        // texture 5 written: the fence, not the wall that never samples it
+        revisions.insert(5, 11);
+        assert_eq!(told(&mut store, &revisions), [2]);
+        assert!(told(&mut store, &revisions).is_empty());
+        // the fence made opaque, the wall masked: the texture is the wall's
+        store.set(fence, record(5, 0));
+        store.set(wall, record(5, ALPHA_MASK));
+        revisions.insert(5, 12);
+        assert_eq!(told(&mut store, &revisions), [1]);
+        // the leaves take the glass's texture: it is first seen for neither
+        store.set(leaves, record(7, ALPHA_MASK));
+        assert!(told(&mut store, &revisions).is_empty());
+        revisions.insert(7, 11);
+        assert_eq!(told(&mut store, &revisions), [3, 4]);
+        // a freed record is told no more, nor the one that takes its slot
+        // while it is opaque; a texture nobody casts through is forgotten
+        store.free(glass);
+        let again = store.alloc(record(7, 0));
+        assert_eq!(again, glass);
+        store.set_face(again, face(5, pass::OPAQUE));
+        store.free(leaves);
+        assert!(store.cast_textures.keys().eq([5u32].iter()));
+        revisions.insert(7, 12);
+        assert!(told(&mut store, &revisions).is_empty());
+        // a texture whose slot was freed reads as written once
+        revisions.remove(&5);
+        assert_eq!(told(&mut store, &revisions), [1]);
+        assert!(told(&mut store, &revisions).is_empty());
     }
 
     /// GPU: `cargo test --workspace the_store_tells_the_casters -- --ignored`.

@@ -1359,6 +1359,8 @@ impl Renderer {
         let followed = self.cull.objects.watch_bounds(still_bounds) & self.records.watch_casters();
         let mut bounds = Vec::new();
         let told = self.cull.objects.take_bounds(&mut bounds, crate::held_projectors::MOST_CHANGES);
+        let textures = &self.textures;
+        self.records.mark_retextured(|texture| textures.revision_of(texture));
         self.still_casters.clear();
         self.records.take_casters(&mut self.still_casters);
         let mut changed = Vec::new();

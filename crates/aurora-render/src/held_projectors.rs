@@ -49,8 +49,9 @@ use crate::projector_shadows::MAX_PROJECTOR_SHADOWS;
 pub(crate) const SETTLE: Duration = Duration::from_millis(500);
 
 /// How long a kept layer serves before it is drawn again, whatever was told:
-/// a texture whose finer levels arrived sharpens the edge of a masked
-/// caster's shadow without a change of its record.
+/// the last resort for what no table tells (a terrain edit in place). A
+/// texture whose texels were written is told, for the masked casters whose
+/// shadow goes through it (`RecordStore::mark_retextured`).
 pub(crate) const REFRESH: Duration = Duration::from_secs(4);
 
 /// The most changed bounds a frame carries (`StillChanges`): past it, as
