@@ -924,6 +924,7 @@ mod tests {
         assert!(crate::env_wgsl().contains("shadow_lift(shadow_factor(in.world_pos"));
         assert!(crate::object_wgsl().contains("legacy_sh = shadow_lift(sh);"));
         assert!(crate::object_wgsl().contains("legacy_sun = ll_sun_linear(a);"));
+        assert!(crate::object_wgsl().contains("in.world_pos, in.clip.xy, legacy_sh, legacy_sun, 1.0);"));
     }
 
     #[test]

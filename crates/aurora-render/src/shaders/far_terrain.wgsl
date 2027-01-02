@@ -128,16 +128,17 @@ fn far_shade(in: FarOut, dx: vec2<f32>, dy: vec2<f32>) -> FarShaded {
 
 fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f32>) -> FarShaded {
     var out: FarShaded;
+    var lit: vec3<f32>;
     if (is_classic_sky()) {
         let a = ll_atmos(world_pos - frame.camera_pos.xyz);
-        let lit = ll_haze(ll_classic_sun_ambient(albedo, n, 1.0, pixel, a) * ll_final_scale(), a);
-        out.color = apply_fog_hazed(lit, world_pos, water_fogs_source(world_pos), true);
+        lit = ll_haze(ll_classic_sun_ambient(albedo, n, 1.0, pixel, a) * ll_final_scale(), a);
     } else {
         let v = normalize(frame.camera_pos.xyz - world_pos);
         if (softbox_on()) { softbox_prepare(world_pos, n, pixel, vec3<f32>(0.0), false); }
-        let lit = darkened(shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, 1.0, pixel, true), vec3<f32>(0.0));
-        out.color = apply_fog(lit, world_pos);
+        lit = darkened(shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, 1.0, pixel, true), vec3<f32>(0.0));
     }
+    // (one call for both skies: the classic one's colour is hazed already)
+    out.color = apply_fog_hazed(lit, world_pos, water_fogs_source(world_pos), is_classic_sky());
     out.albedo = albedo;
     out.normal = n;
     return out;

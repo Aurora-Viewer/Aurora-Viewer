@@ -1758,6 +1758,9 @@ mod tests {
             ("shadow_factor", "cascade_shadow"),
             ("apply_fog_known", "weather_fog"),
             ("weather_fog", "fog_segment"),
+            ("terrain_color", "weather_fog"),
+            ("terrain_pbr_shaded", "weather_fog"),
+            ("impostor_color", "weather_fog"),
         ] {
             let n = copies(&module, named(caller).1, named(callee).0, &mut std::collections::HashMap::new());
             assert_eq!(n, 1, "`{caller}` holds `{callee}` {n} times");
