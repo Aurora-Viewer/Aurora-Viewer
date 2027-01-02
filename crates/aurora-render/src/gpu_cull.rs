@@ -732,8 +732,17 @@ pub struct CullFrame {
     /// of its still casters a frame, [`kept_share`]): `[0]` the share drawn
     /// into it this frame (`u32::MAX`: none), `[1]` how many shares there
     /// are, `[2]` how many it holds after this frame. A caster of a later
-    /// share is drawn by the rules of a frame without layers.
+    /// share is drawn by the rules of a frame without layers. `[3]`: 1
+    /// while the layer of the cascade serves as it stands and another is
+    /// made beside it (`kept_beside`), which takes its place once it holds
+    /// every share: `[0]` is then the share drawn into that one, and
+    /// `kept_rects` are the parts the serving layer no longer holds, whose
+    /// casters are drawn by the rules of a frame without layers.
     pub kept_share: [[u32; 4]; 3],
+    /// The matrix of the layer made beside (one at a time).
+    pub kept_beside: [[f32; 4]; 4],
+    /// `kept_light`, `kept_eye` and `kept_rule` of the layer made beside.
+    pub kept_beside_near: [[f32; 4]; 3],
     /// The spheres (`CullObject::sphere`) of the still casters that changed
     /// a moment ago: no layer holds them yet.
     pub unsettled: [[f32; 4]; UNSETTLED],
@@ -833,6 +842,8 @@ impl CullFrame {
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
             kept_share: [KEPT_SHARE_NONE; 3],
+            kept_beside: [[0.0; 4]; 4],
+            kept_beside_near: [[0.0; 4]; 3],
             unsettled: [[0.0; 4]; UNSETTLED],
             restless: [[0.0; 4]; RESTLESS],
         }
@@ -1033,10 +1044,25 @@ pub fn kept_near(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
     if frame.kept[0] >> k & 1 == 0 {
         return false;
     }
-    let (eye, rule, light) = (frame.kept_eye[k], frame.kept_rule[k], frame.kept_light[k]);
+    kept_near_of(frame.kept_eye[k], frame.kept_rule[k], frame.kept_light[k], c, r)
+}
+
+fn kept_near_of(eye: [f32; 4], rule: [f32; 4], light: [f32; 4], c: Vec3, r: f32) -> bool {
     let away = c - Vec3::new(eye[0], eye[1], eye[2]);
     let far = away.length() + eye[3];
     far - r < rule[0] && r * rule[1] / far.max(0.1) >= 1.5 && away.dot(Vec3::new(light[0], light[1], light[2])).abs() + r <= rule[2]
+}
+
+/// `kept_beside` of cull.wgsl: whether a kept caster whose own sphere is
+/// `own` is drawn this frame into the layer made beside the one that serves
+/// cascade `k`: of the share drawn into it, and of those that layer holds.
+pub fn kept_beside(frame: &CullFrame, k: usize, own: [f32; 4], c: Vec3, r: f32) -> bool {
+    let [now, shares, _, beside] = frame.kept_share[k];
+    if beside == 0 || kept_share(own, shares) != now {
+        return false;
+    }
+    let [light, eye, rule] = frame.kept_beside_near;
+    kept_near_of(eye, rule, light, c, r) && in_cascade(&Mat4::from_cols_array_2d(&frame.kept_beside), c, r)
 }
 
 /// `in_kept_rects` of cull.wgsl: the kept caster touches a part of the layer
@@ -1138,10 +1164,16 @@ fn face_bins_all(
     // them does not follow the fade at the draw distance, which it is well
     // inside of
     let mut layers = 0u32;
+    // the cascades beside whose layer another is made, which takes it this
+    // frame
+    let mut beside = 0u32;
     if frame.kept[0] != 0 && fl & frame_flags::SHADOWS != 0 && kept_kind(frame, &o, f) {
         for k in 0..3 {
             if kept_near(frame, k, c, r) {
                 layers |= 1 << k;
+            }
+            if kept_beside(frame, k, o.sphere, c, r) {
+                beside |= 1 << k;
             }
         }
     }
@@ -1173,7 +1205,7 @@ fn face_bins_all(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && layers == 0 {
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && (layers | beside) == 0 {
         return none;
     }
     // small object culling is the camera's too
@@ -1182,7 +1214,7 @@ fn face_bins_all(
     // (not in a kept projector map, which outlives the camera's place)
     let still =
         frame.held[2] != 0 && stands_still(&o, f.bits, n) && !frame.restless[..(frame.held[3] as usize).min(RESTLESS)].contains(&o.sphere);
-    if !sized && !(still && shadow_reach) && layers == 0 {
+    if !sized && !(still && shadow_reach) && (layers | beside) == 0 {
         return none;
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
@@ -1199,7 +1231,7 @@ fn face_bins_all(
     let mut kept = 0u32;
     let rigged = o.flags & (object_flags::RIGGED | object_flags::AVATAR) != 0;
     let caster = casts && (p != pass::BLEND || rigged || fl & frame_flags::BLEND_CASTS != 0);
-    if caster || layers != 0 {
+    if caster || (layers | beside) != 0 {
         let depth_only =
             (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
@@ -1212,13 +1244,20 @@ fn face_bins_all(
             // in a layer: drawn where the layer is made again, or with its
             // share of a layer being made, and first in the bin; of a share
             // the layer does not hold yet, as the rest is, by the rules of
-            // a frame without layers
+            // a frame without layers. While another layer is made beside
+            // the cascade's, which serves as it stands: drawn with its share
+            // of that one, and as the rest where the serving layer no
+            // longer holds its part of the tile
             let layer = layers >> k & 1 != 0;
-            let [now, shares, made, _] = frame.kept_share[k];
-            let share = kept_share(o.sphere, shares);
-            let again = layer && in_cascade(cm, c, r) && (in_kept_rects(frame, k, c, r) || share == now);
+            let [now, shares, made, other] = frame.kept_share[k];
+            let (again, plain) = if other != 0 {
+                (beside >> k & 1 != 0, !layer || in_kept_rects(frame, k, c, r))
+            } else {
+                let share = kept_share(o.sphere, shares);
+                let again = layer && in_cascade(cm, c, r) && (in_kept_rects(frame, k, c, r) || share == now);
+                (again, !layer || (!again && share >= made))
+            };
             kept |= u32::from(again) << k;
-            let plain = !layer || (!again && share >= made);
             let drawn = again
                 || (plain
                     && caster
@@ -2575,7 +2614,7 @@ mod tests {
                 + 4 * 64
                 + 3 * SHADOW_PLANES * 16
                 + 11 * 16
-                + (10 + 3 * KEPT_RECTS + 3 + UNSETTLED + RESTLESS) * 16
+                + (10 + 3 * KEPT_RECTS + 3 + 7 + UNSETTLED + RESTLESS) * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -2604,6 +2643,8 @@ mod tests {
                 "kept_rule",
                 "kept_rects",
                 "kept_share",
+                "kept_beside",
+                "kept_beside_near",
                 "unsettled",
                 "restless"
             ]
@@ -3349,6 +3390,35 @@ mod tests {
             };
             assert_eq!(sun(&frame, i), expected, "face {i}");
         }
+        // another layer is made beside the third cascade's, which serves
+        // as it stands: the share of the first object is drawn into that
+        // one, and first; the rest of what the layer holds is not drawn
+        frame = whole;
+        frame.kept_share[2] = [share(0), 2, 2, 1];
+        frame.kept_beside = frame.cascades[2];
+        frame.kept_beside_near = [frame.kept_light[2], frame.kept_eye[2], frame.kept_rule[2]];
+        assert_eq!(sun(&frame, 0), (6, 0, 6));
+        for i in (1..8).filter(|&i| share(i) != share(0)) {
+            assert_eq!(sun(&frame, i), sun(&whole, i), "face {i}");
+        }
+        let drawn: Vec<(u32, u32, u32)> = (0..8).map(|i| (i as u32, all(&frame, i), sun(&frame, i).2)).collect();
+        assert!(bin_order(&drawn, BIN_KEPT + 2).contains(&0));
+        // that layer is made for another eye, which the first object is
+        // too far from: nothing of it is drawn
+        frame.kept_beside_near[1] = [500.0, 0.0, 0.0, 8.0];
+        for i in 0..8 {
+            assert_eq!(sun(&frame, i), sun(&whole, i), "face {i}");
+        }
+        // the serving layer no longer holds a part of its tile: what
+        // touches it is drawn as without layers, and not first
+        frame.kept_rects[2][0] = [-1.0, -1.0, 1.0, 1.0];
+        for i in 0..8 {
+            let (was, plain) = (sun(&whole, i), sun(&plain, i));
+            assert_eq!(sun(&frame, i), (was.0 | plain.0 & 4, was.1 | plain.1 & 4, was.2), "face {i}");
+        }
+        // both: drawn once, with those that are first
+        frame.kept_beside_near[1] = frame.kept_eye[2];
+        assert_eq!(sun(&frame, 0), (6, 0, 6));
         frame = whole;
         // one cascade not kept takes every caster, as without layers
         frame.kept[0] = 0b101;
@@ -3393,6 +3463,8 @@ mod tests {
             kept_rule: [[0.0; 4]; 3],
             kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
             kept_share: [KEPT_SHARE_NONE; 3],
+            kept_beside: [[0.0; 4]; 4],
+            kept_beside_near: [[0.0; 4]; 3],
             unsettled: [[0.0; 4]; UNSETTLED],
             restless: [[0.0; 4]; RESTLESS],
         }
@@ -4491,9 +4563,13 @@ mod tests {
         frame.kept_rects[0][5] = [0.351, -0.427, 0.933, 0.911];
         frame.kept_rects[2][KEPT_RECTS - 1] = [-0.357, -1.0, 0.293, 1.0];
         // (a layer that is being made, its second share of four drawn this
-        // frame; and one that holds its first share of three)
+        // frame; and one that serves while another, for another eye, is made
+        // beside it, its second share of three drawn this frame: the part
+        // above is what the serving one no longer holds)
         frame.kept_share[0] = [1, 4, 2, 0];
-        frame.kept_share[2] = [u32::MAX, 3, 1, 0];
+        frame.kept_share[2] = [1, 3, 3, 1];
+        frame.kept_beside = frame.cascades[0];
+        frame.kept_beside_near = [[0.36, 0.48, -0.8, 0.0], [1.0, 2.0, 0.5, 12.0], [33.0, frame.dist[2], 300.0, 0.0]];
         for (j, u) in frame.unsettled.iter_mut().enumerate() {
             *u = objects[(j * 37 + 40) % n_obj as usize].sphere;
         }

@@ -22173,10 +22173,24 @@ What the inventory must show with these scenarios:
     drawn over what the layer holds (the nearest depth is kept). A caster
     stands in a share by the bits of its bounding sphere, so the shares
     are about as heavy each wherever the casters stand, which bands of the
-    tile are not. Until its share is in the layer a still caster is drawn
-    by the rules of a frame without layers: the cascade is whole at every
-    frame. Every four seconds a layer is made again as it stands, a share
-    a frame too, and one layer at a time.
+    tile are not.
+  - A layer that can wait is made beside the one that serves, in a fourth
+    layer kept to spare: one made again for the eye's way or the sun's
+    turn before it must be, and one made again as it stands, which each
+    is every four seconds, one layer at a time. The serving layer shows
+    what it holds meanwhile. What it was to draw again in those frames
+    (the strips its window uncovers, a caster that changed) it no longer
+    holds: these parts of the tile are left empty and the casters that
+    touch them are drawn by the rules of a frame without layers. Once the
+    new layer holds every share it takes the place of the other, and
+    draws again what changed and what its window left since it began.
+    Should the serving layer stop standing first (a low frame rate under
+    a turning sun), the new one takes its place as far as it is made and
+    the shares it lacks are made in place.
+  - A layer that cannot wait (the first ones, a jump of the camera, a
+    cascade that changed size) is made in place: until its share is in
+    the layer a still caster is drawn by the rules of a frame without
+    layers. The cascade is whole at every frame either way.
   - A masked or blended caster whose texture was written (finer levels
     that arrived, a texture made smaller to free memory) is a caster that
     changed: its shadow goes through that texture's alpha.

@@ -39,6 +39,13 @@ fn fs_lay(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
     return select(clamp(depth + copy.lift.x, 0.0, 1.0), 1.0, depth >= 1.0);
 }
 
+// A part of the tile its layer no longer holds, while another layer is made
+// beside it: no caster, until the frame draws those that touch it.
+@fragment
+fn fs_none() -> @builtin(frag_depth) f32 {
+    return 1.0;
+}
+
 // A part of the tile to the layer, in a pass on the layer, as it was drawn
 // with the layer's own depths.
 @fragment

@@ -20587,7 +20587,8 @@ impl Backend {
         // the sun's kept cascades (held_cascades.rs): what is drawn to be
         // kept has the depths of its layer
         if let Some(plan) = &kept_sun {
-            for (k, map) in plan.maps.iter().enumerate() {
+            for k in 0..CASCADES {
+                let map = plan.drawing(k);
                 let u = ShadowU {
                     vp: map.layer_vp.to_cols_array_2d(),
                     anim_clock: self.anim_now,
@@ -21124,10 +21125,17 @@ impl Backend {
                     frame.kept_light[k] = map.light.extend(0.0).to_array();
                     frame.kept_eye[k] = map.eye;
                     frame.kept_rule[k] = map.rule;
-                    for (rect, part) in frame.kept_rects[k].iter_mut().zip(map.again.parts(self.shadow_size)) {
+                    // (the parts its layer no longer holds, while another is
+                    // made beside it: it draws nothing again then)
+                    let parts = map.again.parts(self.shadow_size).into_iter().chain(map.holes.iter().copied());
+                    for (rect, part) in frame.kept_rects[k].iter_mut().zip(parts) {
                         *rect = part.clip(self.shadow_size);
                     }
-                    frame.kept_share[k] = map.making();
+                    frame.kept_share[k] = plan.making(k);
+                }
+                if let Some((_, map)) = &plan.beside {
+                    frame.kept_beside = map.vp.to_cols_array_2d();
+                    frame.kept_beside_near = [map.light.extend(0.0).to_array(), map.eye, map.rule];
                 }
                 frame.unsettled[..plan.unsettled.len()].copy_from_slice(&plan.unsettled);
             }
@@ -21900,11 +21908,11 @@ impl Backend {
             // layer and in its own tile, as a frame without layers draws
             // them; the parts are then copied to the layer. The layers are
             // laid over the whole of their tiles below.
-            if let Some(plan) = kept_sun.as_ref().filter(|plan| gpu_on && plan.maps.iter().any(|m| m.draws())) {
+            if let Some(plan) = kept_sun.as_ref().filter(|plan| gpu_on && plan.draws()) {
                 atlas_cleared = true;
                 let mut pass = begin_pass(&mut encoder, "held cascades", wgpu::LoadOp::Clear(1.0), None);
-                for (k, map) in plan.maps.iter().enumerate() {
-                    let Some(all) = map.drawn(size) else {
+                for k in 0..CASCADES {
+                    let Some(all) = plan.drawing(k).drawn(size) else {
                         continue;
                     };
                     let (x, y) = crate::held_cascades::tile_origin(k, size);
@@ -21926,14 +21934,17 @@ impl Backend {
                 drop(pass);
                 for (k, map) in plan.maps.iter().enumerate() {
                     self.held_cascades.check(&mut encoder, k, map);
-                    self.held_cascades.save(&mut encoder, k, map);
+                    self.held_cascades.save(&mut encoder, k, map, false);
+                }
+                if let Some((k, map)) = &plan.beside {
+                    self.held_cascades.save(&mut encoder, *k, map, true);
                 }
             }
             // a kept cascade's layer over its tile, before anything else is
             // drawn there
             let lay_sun = |pass: &mut wgpu::RenderPass, ci: usize| {
-                if kept_sun.is_some() {
-                    self.held_cascades.lay(pass, ci);
+                if let Some(plan) = &kept_sun {
+                    self.held_cascades.lay(pass, ci, &plan.maps[ci].holes);
                     calls.set(calls.get() + 1);
                 }
             };

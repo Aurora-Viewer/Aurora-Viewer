@@ -280,7 +280,16 @@ struct CullFrame {
     // (0xffffffff: none), y how many shares there are, z how many it holds
     // after this frame; a caster of a later share is drawn by the rules of
     // a frame without layers
+    // w: 1 while the layer of the cascade serves as it stands and another
+    // is made beside it (`kept_beside`), which takes its place once it holds
+    // every share: x is then the share drawn into that one, and kept_rects
+    // are the parts the serving layer no longer holds, whose casters are
+    // drawn by the rules of a frame without layers
     kept_share: array<vec4<u32>, 3>,
+    // the matrix of the layer made beside (one at a time)
+    kept_beside: mat4x4<f32>,
+    // kept_light, kept_eye and kept_rule of the layer made beside
+    kept_beside_near: array<vec4<f32>, 3>,
     // the spheres (`CullObject.sphere`) of the still casters that changed a
     // moment ago: no layer holds them yet
     unsettled: array<vec4<f32>, 64>,
@@ -820,11 +829,26 @@ fn kept_near(k: u32, c: vec3<f32>, r: f32) -> bool {
     if (((frame.kept.x >> k) & 1u) == 0u) {
         return false;
     }
-    let eye = frame.kept_eye[k];
-    let rule = frame.kept_rule[k];
+    return kept_near_of(frame.kept_eye[k], frame.kept_rule[k], frame.kept_light[k].xyz, c, r);
+}
+
+fn kept_near_of(eye: vec4<f32>, rule: vec4<f32>, light: vec3<f32>, c: vec3<f32>, r: f32) -> bool {
     let away = c - eye.xyz;
     let far = length(away) + eye.w;
-    return far - r < rule.x && r * rule.y / max(far, 0.1) >= 1.5 && abs(dot(away, frame.kept_light[k].xyz)) + r <= rule.z;
+    return far - r < rule.x && r * rule.y / max(far, 0.1) >= 1.5 && abs(dot(away, light)) + r <= rule.z;
+}
+
+// Whether a kept caster whose own sphere is `own` is drawn this frame into
+// the layer made beside the one that serves cascade `k` (gpu_cull.rs
+// `kept_beside`, kept line for line): of the share drawn into it, and of
+// those that layer holds.
+fn kept_beside(k: u32, own: vec4<f32>, c: vec3<f32>, r: f32) -> bool {
+    let making = frame.kept_share[k];
+    if (making.w == 0u || kept_share(own, making.y) != making.x) {
+        return false;
+    }
+    let near = frame.kept_beside_near;
+    return kept_near_of(near[1], near[2], near[0].xyz, c, r) && in_cascade(frame.kept_beside, c, r);
 }
 
 // The kept caster touches a part of the layer of cascade `k` to make again.
@@ -871,7 +895,14 @@ fn kept_of(i: u32, m: u32) -> u32 {
     let sphere = sphere_of(f.object);
     var kept = 0u;
     for (var k = 0u; k < 3u; k++) {
-        if (((shadow >> k) & 1u) != 0u && kept_near(k, sphere.xyz, sphere.w)
+        if (((shadow >> k) & 1u) == 0u) {
+            continue;
+        }
+        if (frame.kept_share[k].w != 0u) {
+            if (kept_beside(k, o.sphere, sphere.xyz, sphere.w)) {
+                kept |= 1u << k;
+            }
+        } else if (kept_near(k, sphere.xyz, sphere.w)
             && (in_kept_rects(k, sphere.xyz, sphere.w) || kept_share(o.sphere, frame.kept_share[k].y) == frame.kept_share[k].x)) {
             kept |= 1u << k;
         }
@@ -934,10 +965,16 @@ fn face_mask(i: u32) -> u32 {
     // them does not follow the fade at the draw distance, which it is well
     // inside of
     var layers = 0u;
+    // the cascades beside whose layer another is made, which takes it this
+    // frame
+    var beside = 0u;
     if (frame.kept.x != 0u && (fl & F_SHADOWS) != 0u && kept_kind(o, f)) {
         for (var k = 0u; k < 3u; k++) {
             if (kept_near(k, c, r)) {
                 layers |= 1u << k;
+            }
+            if (kept_beside(k, o.sphere, c, r)) {
+                beside |= 1u << k;
             }
         }
     }
@@ -960,7 +997,7 @@ fn face_mask(i: u32) -> u32 {
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w, 15u);
     let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
-    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && layers == 0u) {
+    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && (layers | beside) == 0u) {
         return 0u;
     }
     // tiny objects far away (small object culling)
@@ -968,7 +1005,7 @@ fn face_mask(i: u32) -> u32 {
     let sized = large || captured || probe_caster;
     // (not in a kept projector map, which outlives the camera's place)
     let still = frame.held.z != 0u && stands_still(o, f.bits, n) && !restless(o);
-    if (!sized && !(still && shadow_reach) && layers == 0u) {
+    if (!sized && !(still && shadow_reach) && (layers | beside) == 0u) {
         return 0u;
     }
     let in_view = viewed && large && gone < EDGE_GONE;
@@ -990,7 +1027,7 @@ fn face_mask(i: u32) -> u32 {
     // (renderAlphaObjects), with fs_shadow's alpha rules
     let rigged = (o.flags & (OBJ_RIGGED | OBJ_AVATAR)) != 0u;
     let caster = casts && (fp != PASS_BLEND || rigged || (fl & F_BLEND_CASTS) != 0u);
-    if (caster || layers != 0u) {
+    if (caster || (layers | beside) != 0u) {
         // fs_shadow only tests the alpha of masked and blended faces: the
         // others are drawn without a fragment shader, which culls their
         // back faces (F_SHADOW_SIDES); a double-sided opaque face casts
@@ -1006,18 +1043,24 @@ fn face_mask(i: u32) -> u32 {
             // in a layer: drawn where the layer is made again, or with its
             // share of a layer being made, and first in the bin; of a share
             // the layer does not hold yet, as the rest is, by the rules of
-            // a frame without layers
+            // a frame without layers. While another layer is made beside
+            // the cascade's, which serves as it stands: drawn with its share
+            // of that one, and as the rest where the serving layer no
+            // longer holds its part of the tile
             let layer = ((layers >> k) & 1u) != 0u;
+            let making = frame.kept_share[k];
             var drawn = false;
             var plain = !layer;
-            if (layer) {
-                let making = frame.kept_share[k];
+            if (making.w != 0u) {
+                drawn = ((beside >> k) & 1u) != 0u;
+                plain = !layer || in_kept_rects(k, c, r);
+            } else if (layer) {
                 let share = kept_share(o.sphere, making.y);
                 drawn = in_cascade(frame.cascades[k], c, r) && (in_kept_rects(k, c, r) || share == making.x);
-                face_kept |= select(0u, 1u << k, drawn);
                 plain = !drawn && share >= making.z;
             }
-            if (plain) {
+            face_kept |= select(0u, 1u << k, drawn);
+            if (plain && !drawn) {
                 drawn = caster && in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)
                     && !(depth_only && merged_from_finer(k, c, r)) && !(posed && misses_receivers(k, c, r, depth_only));
             }
