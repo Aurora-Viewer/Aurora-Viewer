@@ -68,7 +68,7 @@ pub(crate) fn due(settings: &Settings, layout: &Layout) -> bool {
     let current = profile::snapshot(toolbar, layout, !settings.classic_bars);
     !Preset::ALL
         .into_iter()
-        .any(|preset| Selection::builtin(preset, layout).baseline == current)
+        .any(|preset| current.same_interface(&Selection::builtin(preset, layout).baseline))
 }
 
 /// The answer, applied: `Try` keeps the bars as they are saved, then
@@ -169,6 +169,22 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
+        }
+    }
+
+    /// The lock belongs to no interface: built-in bars stay built-in ones
+    /// once locked (#7487).
+    #[test]
+    fn locked_built_in_bars_are_not_from_before_the_interfaces() {
+        let layout = Layout::default();
+        for locked in [false, true] {
+            let mut toolbar = Preset::OldSchool.layout(&layout);
+            toolbar.locked = locked;
+            let settings = Settings {
+                toolbar: Some(toolbar),
+                ..Default::default()
+            };
+            assert!(!due(&settings, &layout), "locked={locked}");
         }
     }
 

@@ -88,6 +88,22 @@ pub(crate) struct Profile {
     pub toolbar: ToolbarSettings,
 }
 
+impl Profile {
+    /// The same interface, whatever the interfaces' eyes, their shortcuts
+    /// and the interface lock: these belong to no interface and stay when
+    /// another one is chosen (`drawers::keep_interface_choices`), so none of
+    /// them is a change of this one. The editor also sets the lock aside
+    /// while a save stores it (`ToolbarUi::suspend_lock`).
+    pub(crate) fn same_interface(&self, other: &Self) -> bool {
+        self.base == other.base
+            && (self.toolbar == other.toolbar || {
+                let mut toolbar = self.toolbar.clone();
+                drawers::keep_interface_choices(&mut toolbar, &other.toolbar);
+                toolbar == other.toolbar
+            })
+    }
+}
+
 fn invalid() -> String {
     aurora_i18n::tr!("toolbar-notecard-invalid").into()
 }

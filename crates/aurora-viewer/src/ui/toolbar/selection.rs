@@ -103,14 +103,14 @@ impl Selection {
     }
 
     /// Whether `current` (`profile::snapshot`) is the interface as it was
-    /// saved.
+    /// saved, whatever the user's own choices (`Profile::same_interface`).
     fn as_saved(&self, current: &profile::Profile) -> bool {
         if self.baseline.toolbar.command_search_button_migrated {
-            return *current == self.baseline;
+            return current.same_interface(&self.baseline);
         }
         let mut clean = self.baseline.clone();
         clean.toolbar.command_search_button_migrated = true;
-        *current == clean
+        current.same_interface(&clean)
     }
 
     /// Whether the user left `current` (`profile::snapshot`) as the interface
@@ -122,7 +122,7 @@ impl Selection {
         let (mut clean, mut current) = (self.clone(), current.clone());
         clean.baseline.toolbar.migrate_build_icons();
         current.toolbar.migrate_build_icons();
-        clean.as_saved(&current) || clean.baseline.toolbar.migrate_command_search_button() && current == clean.baseline
+        clean.as_saved(&current) || clean.baseline.toolbar.migrate_command_search_button() && current.same_interface(&clean.baseline)
     }
 }
 
@@ -132,6 +132,9 @@ pub(super) struct View {
     skin_buttons: Vec<ToolButton>,
     snapshot: Option<profile::Profile>,
     inferred: Option<Preset>,
+    /// The last answer of `dirty` for this snapshot, and the baseline it
+    /// was given for: the editor asks at every frame.
+    checked: Option<(profile::Profile, bool)>,
 }
 
 impl View {
@@ -148,28 +151,38 @@ impl View {
         let current = profile::snapshot(toolbar, layout, islands);
         self.inferred = Preset::ALL
             .into_iter()
-            .find(|preset| Selection::builtin(*preset, layout).baseline == current);
+            .find(|preset| current.same_interface(&Selection::builtin(*preset, layout).baseline));
         self.input = Some(toolbar.clone());
         self.skin_buttons = toolbar.buttons(layout).to_vec();
         self.snapshot = Some(current);
+        self.checked = None;
     }
 
     pub fn source(&self, selected: Option<&Selection>) -> Option<Source> {
         selected.map(|s| s.source.clone()).or_else(|| self.inferred.map(Source::Builtin))
     }
 
-    pub fn dirty(&self, selected: Option<&Selection>) -> bool {
-        match selected {
-            Some(selection) => {
-                selection.source == Source::Custom || !self.snapshot.as_ref().is_some_and(|current| selection.as_saved(current))
-            }
-            None => self.inferred.is_none(),
+    pub fn dirty(&mut self, selected: Option<&Selection>) -> bool {
+        let Some(selection) = selected else {
+            return self.inferred.is_none();
+        };
+        if selection.source == Source::Custom {
+            return true;
         }
+        if let Some((baseline, dirty)) = &self.checked
+            && *baseline == selection.baseline
+        {
+            return *dirty;
+        }
+        let dirty = !self.snapshot.as_ref().is_some_and(|current| selection.as_saved(current));
+        self.checked = Some((selection.baseline.clone(), dirty));
+        dirty
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::drawers;
     use super::*;
 
     #[test]
@@ -197,6 +210,109 @@ mod tests {
             view.refresh(&original, &layout, settings.classic_bars);
             assert!(view.dirty(Some(&selection)), "the Aurora/Legacy base belongs to the snapshot");
         }
+    }
+
+    /// The user's own choices, which no interface holds: each alone, then
+    /// all together.
+    fn own_choices() -> Vec<(&'static str, fn(&mut ToolbarSettings))> {
+        fn lock(toolbar: &mut ToolbarSettings) {
+            toolbar.locked = !toolbar.locked;
+        }
+        fn eye(toolbar: &mut ToolbarSettings) {
+            toolbar.hidden_interfaces.insert(Preset::Legacy.key().into());
+        }
+        fn shortcut(toolbar: &mut ToolbarSettings) {
+            toolbar
+                .shortcuts
+                .insert(format!("{}{}", drawers::INTERFACE_PREFIX, Preset::Legacy.key()), key("F9"));
+        }
+        vec![
+            ("none", |_| {}),
+            ("lock", lock),
+            ("eye", eye),
+            ("shortcut", shortcut),
+            ("all", |toolbar| {
+                lock(toolbar);
+                eye(toolbar);
+                shortcut(toolbar);
+            }),
+        ]
+    }
+
+    fn key(name: &str) -> crate::keybinds::Binding {
+        crate::keybinds::Binding {
+            input: crate::keybinds::Input::Key(name.into()),
+            ctrl: true,
+            shift: true,
+            alt: false,
+        }
+    }
+
+    #[test]
+    fn the_users_own_choices_are_no_unsaved_change() {
+        let layout = Layout::default();
+        let original = Preset::OldSchool.layout(&layout);
+        // saved with each of the choices, then left with each of them
+        for (saved_with, before) in own_choices() {
+            let mut toolbar = original.clone();
+            before(&mut toolbar);
+            let mut state = super::super::ToolbarUi {
+                open: true,
+                islands: true,
+                ..Default::default()
+            };
+            state.notecards.use_library(super::super::saved::Library::memory());
+            state.notecards.open_save(None);
+            state.notecards.demo_save(&toolbar, &layout, true);
+            let saved = state.notecards.take_selection().expect("saved");
+            let builtin = Selection::builtin(Preset::OldSchool, &layout);
+            for (left_with, after) in own_choices() {
+                let mut toolbar = original.clone();
+                after(&mut toolbar);
+                let mut view = View::default();
+                view.refresh(&toolbar, &layout, true);
+                let case = format!("saved with {saved_with}, left with {left_with}");
+                assert!(!view.dirty(Some(&saved)), "{case}");
+                assert!(!view.dirty(Some(&builtin)), "built-in, {case}");
+                assert!(!view.dirty(None), "never chosen, {case}");
+                assert_eq!(view.source(None), Some(Source::Builtin(Preset::OldSchool)), "{case}");
+                // an edit still is one, a button's shortcut included
+                let mut moved = toolbar.clone();
+                moved.address_visible = Some(!moved.address_visible.unwrap_or(true));
+                let mut bound = toolbar.clone();
+                bound.shortcuts.insert("fly".into(), key("F8"));
+                for edited in [moved, bound] {
+                    view.refresh(&edited, &layout, true);
+                    assert!(view.dirty(Some(&saved)) && view.dirty(Some(&builtin)) && view.dirty(None), "{case}");
+                }
+            }
+        }
+    }
+
+    /// The editor sets the lock aside, a save stores it as the user has it:
+    /// an interface saved while locked is saved all the same (#7487).
+    #[test]
+    fn a_save_while_locked_leaves_no_unsaved_change_in_the_editor() {
+        let layout = Layout::default();
+        let ctx = egui::Context::default();
+        let mut toolbar = Preset::OldSchool.layout(&layout);
+        toolbar.locked = true;
+        let mut state = super::super::ToolbarUi {
+            open: true,
+            islands: true,
+            ..Default::default()
+        };
+        state.notecards.use_library(super::super::saved::Library::memory());
+        state.notecards.open_save(None);
+        state.notecards.demo_save(&toolbar, &layout, true);
+        let selection = state.notecards.take_selection().expect("saved");
+        assert!(selection.baseline.toolbar.locked);
+        // the open editor sets the lock aside
+        let suspended = state.suspend_lock(&ctx, &mut toolbar);
+        assert!(suspended && !toolbar.locked);
+        let mut view = View::default();
+        view.refresh(&toolbar, &layout, true);
+        assert!(!view.dirty(Some(&selection)));
     }
 
     /// Settings saved before Command Search had its button, by a user on the

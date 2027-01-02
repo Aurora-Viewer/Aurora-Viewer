@@ -878,6 +878,57 @@ mod tests {
         assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
     }
 
+    /// Locking the interface, hiding one with its eye or giving it a
+    /// shortcut is no edit of this one: the version another account saved
+    /// still comes in, and these choices stay (#7487).
+    #[test]
+    fn the_users_own_choices_do_not_hold_back_another_accounts_version() {
+        let layout = Layout::default();
+        // bars of this version, then those saved before the Command Search
+        // button, without it and once the update gave it
+        for (locked, earlier, migrated) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            settings.toolbar.get_or_insert_default().locked = !locked;
+            selected(&mut settings, &library, studio, Uuid::nil());
+            if earlier {
+                let selection = settings.toolbar_selection.as_mut().expect("selected");
+                for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                    let bottom = bars.buttons.as_mut().expect("bottom bar");
+                    bottom.retain(|button| button.command != "command_search");
+                    bars.command_search_button_migrated = false;
+                }
+            }
+            if migrated {
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            }
+            // chosen since: the lock, an interface's eye and its shortcut
+            let bars = settings.toolbar.as_mut().expect("bars");
+            bars.locked = locked;
+            bars.hidden_interfaces.insert("legacy".into());
+            bars.shortcuts.insert(
+                "interface:legacy".into(),
+                crate::keybinds::Binding {
+                    input: crate::keybinds::Input::Key("F9".into()),
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                },
+            );
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "locked={locked} earlier={earlier} migrated={migrated}"
+            );
+            let bars = settings.toolbar.as_ref().expect("bars");
+            assert_eq!(bars.locked, locked, "the user's lock stays");
+            assert!(bars.hidden_interfaces.contains("legacy"), "so does the eye");
+            assert!(bars.shortcuts.contains_key("interface:legacy"), "and the shortcut");
+        }
+    }
+
     /// The Command Search button the update gives an account's bars is no
     /// change of its own: another account's version still comes in, at the
     /// first login after the update as at the next ones.
