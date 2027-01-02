@@ -890,10 +890,14 @@ pub fn sphere_in(planes: &[[f32; 4]; 6], c: Vec3, r: f32) -> bool {
     planes.iter().all(|p| Vec4::from_array(*p).truncate().dot(c) + p[3] >= -r)
 }
 
-/// Renderer cascade test (orthographic, radius in clip units).
+/// Renderer cascade test (orthographic, radius in clip units:
+/// `shadow_cull::cascade_scale`. The first column of the matrix is that long
+/// only under a light with no part along the world's x, and shorter
+/// otherwise, which left out of a cascade what reached into it from its
+/// sides).
 pub fn in_cascade(m: &Mat4, c: Vec3, r: f32) -> bool {
     let p = *m * c.extend(1.0);
-    let rr = r * m.x_axis.truncate().length();
+    let rr = r * crate::shadow_cull::cascade_scale(m);
     !(p.x + rr < -1.0 || p.x - rr > 1.0 || p.y + rr < -1.0 || p.y - rr > 1.0 || p.z - rr > 1.0)
 }
 
@@ -1047,7 +1051,7 @@ pub fn kept_near(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
     kept_near_of(frame.kept_eye[k], frame.kept_rule[k], frame.kept_light[k], c, r)
 }
 
-fn kept_near_of(eye: [f32; 4], rule: [f32; 4], light: [f32; 4], c: Vec3, r: f32) -> bool {
+pub(crate) fn kept_near_of(eye: [f32; 4], rule: [f32; 4], light: [f32; 4], c: Vec3, r: f32) -> bool {
     let away = c - Vec3::new(eye[0], eye[1], eye[2]);
     let far = away.length() + eye[3];
     far - r < rule[0] && r * rule[1] / far.max(0.1) >= 1.5 && away.dot(Vec3::new(light[0], light[1], light[2])).abs() + r <= rule[2]
@@ -1070,7 +1074,7 @@ pub fn kept_beside(frame: &CullFrame, k: usize, own: [f32; 4], c: Vec3, r: f32) 
 pub fn in_kept_rects(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
     let m = Mat4::from_cols_array_2d(&frame.cascades[k]);
     let p = m * c.extend(1.0);
-    let rr = r * m.x_axis.truncate().length();
+    let rr = r * crate::shadow_cull::cascade_scale(&m);
     frame.kept_rects[k]
         .iter()
         .any(|rect| p.x + rr >= rect[0] && p.x - rr <= rect[2] && p.y + rr >= rect[1] && p.y - rr <= rect[3])
@@ -3432,6 +3436,50 @@ mod tests {
         }
     }
 
+    /// A caster whose sphere reaches a cascade's tile is in it, and one
+    /// that reaches a part of its layer made again is in that part,
+    /// wherever the light comes from; one that stops short of them is not.
+    #[test]
+    fn a_sphere_that_reaches_a_cascade_is_in_it_wherever_the_light_comes_from() {
+        let fit = crate::held_cascades::Fit {
+            center: Vec3::new(40.0, -25.0, 30.0),
+            radius: 96.0,
+        };
+        let (side, r) = (2048, 12.0);
+        for light in [
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 0.7, -0.7),
+            Vec3::new(0.3, 0.1, -0.9),
+            Vec3::new(0.7, 0.0, -0.7),
+            Vec3::new(-0.9, 0.2, -0.4),
+            Vec3::new(0.99, 0.0, -0.1),
+        ] {
+            let m = crate::renderer::cascade_matrix(&fit, light.normalize(), side);
+            let world = m.inverse();
+            let mut frame = frame_for_tests();
+            frame.cascades[0] = m.to_cols_array_2d();
+            for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                // the middle of a side of the tile, and the way out of it
+                let edge = world.project_point3(Vec3::new(x, y, 0.5));
+                let out = (world.project_point3(Vec3::new(2.0 * x, 2.0 * y, 0.5)) - edge).normalize();
+                // the strip of eight texels along that side
+                let strip = 16.0 / side as f32;
+                frame.kept_rects[0][0] = [
+                    if x > 0.0 { 1.0 - strip } else { -1.0 },
+                    if y > 0.0 { 1.0 - strip } else { -1.0 },
+                    if x < 0.0 { strip - 1.0 } else { 1.0 },
+                    if y < 0.0 { strip - 1.0 } else { 1.0 },
+                ];
+                let (reaches, short) = (edge + out * (r - 0.5), edge + out * (r + 0.5));
+                let what = format!("light {light}, side {x} {y}");
+                assert!(in_cascade(&m, reaches, r), "{what}: in the cascade");
+                assert!(in_kept_rects(&frame, 0, reaches, r), "{what}: in the part");
+                assert!(!in_cascade(&m, short, r), "{what}: out of the cascade");
+                assert!(!in_kept_rects(&frame, 0, short, r), "{what}: out of the part");
+            }
+        }
+    }
+
     fn frame_for_tests() -> CullFrame {
         let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
@@ -4546,7 +4594,11 @@ mod tests {
         // merged cascades: squares of 8, 32 and 64 m, the opaque casters
         // of a finer one left out of the next. Binary scales keep a sphere
         // exactly on a plane from rounding to opposite sides on CPU/GPU.
-        frame.cascades = [0.125, 0.03125, 0.015625].map(|s| Mat4::from_scale(Vec3::new(s, s, 0.01)).to_cols_array_2d());
+        // Their light is tilted from z towards x, as the sun's is: the
+        // columns of such a matrix are not as long as its rows
+        // (`in_cascade`), and its entries put no sphere exactly on a plane.
+        let tilt = Mat4::from_rotation_y(1.0);
+        frame.cascades = [0.125, 0.03125, 0.015625].map(|s| (Mat4::from_scale(Vec3::new(s, s, 0.01)) * tilt).to_cols_array_2d());
         frame.dist[3] = 2048.0;
         frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
         frame.shadow_reach = [20.0, 36.0, 0.25, 0.5];

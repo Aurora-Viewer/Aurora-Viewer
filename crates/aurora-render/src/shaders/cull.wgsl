@@ -616,10 +616,13 @@ fn spot_in(k: u32, c: vec3<f32>, r: f32) -> bool {
     return true;
 }
 
-// Renderer cascade test: orthographic, radius in clip units.
+// Renderer cascade test: orthographic, radius in clip units (`cascade_scale`:
+// the first column of the matrix is that long only under a light with no
+// part along the world's x, and shorter otherwise, which left out of a
+// cascade what reached into it from its sides).
 fn in_cascade(m: mat4x4<f32>, c: vec3<f32>, r: f32) -> bool {
     let p = m * vec4<f32>(c, 1.0);
-    let rr = r * length(m[0].xyz);
+    let rr = r * cascade_scale(m);
     return !(p.x + rr < -1.0 || p.x - rr > 1.0 || p.y + rr < -1.0 || p.y - rr > 1.0 || p.z - rr > 1.0);
 }
 
@@ -855,7 +858,7 @@ fn kept_beside(k: u32, own: vec4<f32>, c: vec3<f32>, r: f32) -> bool {
 fn in_kept_rects(k: u32, c: vec3<f32>, r: f32) -> bool {
     let m = frame.cascades[k];
     let p = m * vec4<f32>(c, 1.0);
-    let rr = r * length(m[0].xyz);
+    let rr = r * cascade_scale(m);
     for (var j = 0u; j < KEPT_RECTS; j++) {
         let rect = frame.kept_rects[k * KEPT_RECTS + j];
         if (p.x + rr >= rect.x && p.x - rr <= rect.z && p.y + rr >= rect.y && p.y - rr <= rect.w) {
