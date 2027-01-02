@@ -638,6 +638,9 @@ pub struct OptionsUi {
     /// files; set by the app with the GPUs.
     pub dlss: aurora_render::DlssSupport,
     pub dlss_folder: Option<String>,
+    /// Set in a test: `aurora_render::dlss_starting`.
+    #[cfg(test)]
+    dlss_starting: bool,
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
     /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
