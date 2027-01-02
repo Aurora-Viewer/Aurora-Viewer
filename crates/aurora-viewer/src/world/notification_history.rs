@@ -247,7 +247,7 @@ impl History {
         let early = std::mem::take(&mut self.early);
         for e in early.into_iter().rev() {
             if e.song {
-                self.song_again(&e.body);
+                self.remove_last_song(&e.body);
             }
             self.entries.push_front(e);
         }
@@ -265,7 +265,7 @@ impl History {
 
     pub fn add(&mut self, entry: Entry) {
         if entry.song {
-            self.song_again(&entry.body);
+            self.remove_last_song(&entry.body);
         }
         if self.loading() {
             self.early.insert(0, entry);
@@ -283,10 +283,21 @@ impl History {
     /// Firestorm's title history (FSStreamTitleManager::processMetadataUpdate,
     /// indra/newview/fsfloaterstreamtitle.cpp, originally LGPL 2.1).
     pub fn song_again(&mut self, song: &str) {
-        let last = self.entries().enumerate().find(|(_, e)| e.song);
-        if let Some(i) = last.filter(|(_, e)| e.body == song).map(|(i, _)| i) {
-            self.take(i);
+        if self.remove_last_song(song) {
+            self.save();
         }
+    }
+
+    /// The rule of `song_again`, without writing the file: `add` and `poll`
+    /// write it once, when they are done. True when a saved entry went.
+    fn remove_last_song(&mut self, song: &str) -> bool {
+        let last = self.entries().enumerate().find(|(_, e)| e.song);
+        let Some(i) = last.filter(|(_, e)| e.body == song).map(|(i, _)| i) else {
+            return false;
+        };
+        let saved = i >= self.early.len();
+        self.remove(i);
+        saved
     }
 
     /// Remove every saved and pending entry without changing notifications
@@ -301,13 +312,20 @@ impl History {
     /// Put an entry back (information acknowledged by mistake): it leaves the
     /// history and is returned to become a notification again.
     pub fn take(&mut self, index: usize) -> Option<Entry> {
-        // the order of `entries`: the early ones first
+        let saved = index >= self.early.len();
+        let e = self.remove(index)?;
+        if saved {
+            self.save();
+        }
+        Some(e)
+    }
+
+    /// The entry at `index` of `entries`, the early ones first.
+    fn remove(&mut self, index: usize) -> Option<Entry> {
         if index < self.early.len() {
             return Some(self.early.remove(index));
         }
-        let e = self.entries.remove(index - self.early.len())?;
-        self.save();
-        Some(e)
+        self.entries.remove(index - self.early.len())
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -430,6 +448,40 @@ mod tests {
         assert_eq!(bodies(&h), list(&[(30, "B"), (40, "A"), (50, "A")]));
         drop(h);
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    /// A song heard again costs one write, with the whole history in it:
+    /// its earlier entry never goes in a write of its own.
+    #[test]
+    fn a_song_heard_again_is_written_once() {
+        let now = now_secs();
+        let (read, loaded) = mpsc::bounded(1);
+        let (writer, writes) = mpsc::unbounded();
+        let mut h = History {
+            storage: Some(Storage {
+                loaded,
+                writer: Some(writer),
+                worker: None,
+            }),
+            ..History::default()
+        };
+        let written = || {
+            writes
+                .try_iter()
+                .map(|w| w.iter().map(|e| now - e.time).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        h.add(song(now - 20, "A"));
+        h.add(entry(now - 10, "a notice"));
+        read.send(vec![song(now - 40, "A"), entry(now - 50, "older")]).expect("sent");
+        h.poll();
+        assert_eq!(written(), [[10, 20, 50]], "the file read after the first songs");
+        h.add(song(now - 5, "A"));
+        assert_eq!(written(), [[5, 10, 50]], "a song that ends again");
+        h.song_again("A");
+        assert_eq!(written(), [[10, 50]], "a song that starts again");
+        h.song_again("A");
+        assert!(written().is_empty(), "nothing to remove, nothing to write");
     }
 
     fn temp(name: &str) -> PathBuf {
