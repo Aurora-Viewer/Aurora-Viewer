@@ -34,8 +34,19 @@ impl App {
         self.joystick_status(ctx, p);
         self.controls_demo();
         let flight = self.snapshots.ui.free;
+        // The Controls window's zoom: the viewing angle in mouselook with the
+        // free pointer, the camera's distance otherwise.
+        let zoom = if self.free_mouselook_zoom() {
+            // The frame owns the renderer while Controls is drawn.
+            let aspect = ctx.input(|i| i.viewport_rect().aspect_ratio());
+            let camera = self.world.rlva.camera_settings(&self.settings.camera, aspect);
+            self.camera
+                .free_lens_fraction_with_limits(&camera, aspect, self.world.rlva.camera_fov_limits(aspect))
+        } else {
+            self.camera.zoom_fraction()
+        };
         let view = View {
-            zoom: self.camera.zoom_fraction(),
+            zoom,
             roll: self.camera.roll,
             preset: self.settings.camera.preset,
             shots: &self.settings.camera_shots,
@@ -152,7 +163,18 @@ impl App {
                 }
             }
             ControlAction::LevelRoll => self.camera.roll = 0.0,
-            ControlAction::Zoom(fraction) => self.camera.set_zoom_fraction(fraction),
+            ControlAction::Zoom(fraction) => {
+                if self.free_mouselook_zoom() {
+                    let aspect = self.egui_ctx.input(|i| i.viewport_rect().aspect_ratio());
+                    let limits = self.world.rlva.camera_fov_limits(aspect);
+                    self.camera.set_free_lens_fraction_with_limits(fraction, aspect, limits);
+                    // Like the zoom keys, an explicit user lens edit replaces
+                    // a one-shot @setcam_fov force; fovmin/max still apply.
+                    self.world.rlva.user_chose_fov();
+                } else {
+                    self.camera.set_zoom_fraction(fraction);
+                }
+            }
             ControlAction::Mouselook => self.toggle_mouselook(),
             ControlAction::ObjectView => self.object_view = !self.object_view,
             ControlAction::Walk | ControlAction::Run => {

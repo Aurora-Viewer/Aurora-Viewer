@@ -1128,9 +1128,12 @@ impl App {
             self.camera.read_rlva(&self.world.rlva);
             self.reset_camera_view();
         }
-        // RLVa remembers the ordinary preference, not the temporary photo lens.
-        if self.world.rlva.track_fov_limits(self.settings.own_fov()) && !self.demo {
-            self.settings.save();
+        // RLVa remembers the user's preference, not the Director's or photo mode's lens.
+        if self.world.rlva.track_fov_limits(self.settings.own_fov()) {
+            self.camera.clear_transient_mouselook_lens();
+            if !self.demo {
+                self.settings.save();
+            }
         }
     }
 
@@ -1282,9 +1285,6 @@ impl App {
                 }
                 continue;
             }
-            if self.world.rlva.camera_force(actor, &c) {
-                continue;
-            }
             match c.behaviour.as_str() {
                 "setcam_mode" => {
                     self.camera.read_rlva(&self.world.rlva);
@@ -1341,7 +1341,7 @@ impl App {
                     self.camera
                         .set_script_focus(camera, focus, object, &mut self.world.agent, &self.settings.camera);
                 }
-                _ => {}
+                _ => self.camera.apply_rlva_camera_force(&mut self.world.rlva, actor, &c),
             }
         }
     }

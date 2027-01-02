@@ -31,6 +31,8 @@
 //! - `tag`: left press on our own name tag at frame 600, drag (steer the
 //!   avatar, as when the avatar itself is held) until 660
 //! - `ml`: into mouselook at frame 600, out at 700
+//! - `ml-free`: reset during a free-pointer right drag, move again before
+//!   release, then leave the free pointer in mouselook for manual checks.
 //! - `ml-alt`: into mouselook at 600, Alt held from 620 (the cursor freed,
 //!   no crosshair) with mouse motion from 625 to 640 (the view stays), Alt
 //!   let go at 650 and the same motion from 655 to 670 (the view turns), out
@@ -99,6 +101,7 @@ pub enum Step {
     /// Enable toggle crouch and hold / release its Down input.
     Crouch(bool),
     ToggleMouselook,
+    ResetView,
     /// Communicate › Nearby Chat: the Conversations window, its field
     /// taking the keyboard.
     FocusChat,
@@ -376,6 +379,14 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
                 }
             }
             605 | 610 | 615 | 650 | 680 | 740 | 800 => out.push(Step::Log),
+            _ => {}
+        },
+        "ml-free" if spec == "ml-free" => match frame {
+            600 | 700 => out.extend([Step::ToggleMouselook, Step::Log]),
+            630 => out.extend([Step::RightButton(true), Step::Drag(64.0, 0.0), Step::Log]),
+            640 => out.extend([Step::ResetView, Step::Drag(64.0, 0.0), Step::Log]),
+            650 => out.extend([Step::RightButton(false), Step::Log]),
+            720 => out.push(Step::Log),
             _ => {}
         },
         "ml" => match frame {

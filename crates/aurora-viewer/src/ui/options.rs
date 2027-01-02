@@ -1074,6 +1074,8 @@ pub struct OptionsResult {
     pub restore_layout: Option<String>,
     /// The camera settings went back to their defaults: the view follows.
     pub reset_camera: bool,
+    /// The viewing angle was edited, including Restore when already at the default.
+    pub viewing_angle_edited: bool,
     /// "Show the Contacts tab" turned on: a torn-off Contacts goes back
     /// into Conversations.
     pub show_contacts_tab_on: bool,

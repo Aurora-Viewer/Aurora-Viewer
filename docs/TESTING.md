@@ -2384,7 +2384,12 @@ when unfocused") is ignored during a screenshot.
   frame; negative, the other way) until frame `last`, where the camera
   stays; press on our own name plate then drag (steering);
   entering / leaving mouselook (frame 650 shows "Press Esc to return to
-  world view" above the bottom bar); `ml-zoom`: the right button held in
+  world view" above the bottom bar); `ml-free`: free pointer and interface
+  on for this launch. At 630 a right drag turns the view; at 640 reset and
+  move before releasing at 650. Expect `right orbit=false` after reset,
+  no menu on release and `cursor held=false` throughout. Back in mouselook
+  at 700, use `AURORA_DEMO_CONTROLS=camera` to check slider / shortcut zoom.
+  `ml-zoom`: the right button held in
   mouselook at 640 (the normal angle stays: no zoom was set with the wheel
   yet), 3 wheel clicks in at 650 (`fov` in the log drops by 17.2° at once),
   released at 680 (the normal angle again, exactly), held again at 720 (the

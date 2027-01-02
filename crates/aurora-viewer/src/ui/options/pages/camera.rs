@@ -102,7 +102,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             });
             cx.group(tr!("common-camera-movement"), |cx| {
                 let p = cx.p;
-                cx.row(
+                let edited = cx.row(
                     tr!("ui-options-camera-viewing-angle"),
                     tr!("ui-options-camera-vertical-field-of-view-60-by-default-as-with"),
                     &field!(camera.fov),
@@ -132,6 +132,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         ch
                     },
                 );
+                cx.r.viewing_angle_edited |= edited;
                 cx.slider(
                     tr!("common-distance"),
                     tr!("ui-options-camera-camera-distance-behind-avatar-1-by-default"),
@@ -349,6 +350,11 @@ fn mouselook(cx: &mut Cx) {
             tr!("ui-options-camera-show-interface"),
             tr!("ui-options-camera-show-interface-tip"),
             &field!(camera.show_interface_in_mouselook),
+        );
+        cx.toggle(
+            tr!("ui-options-camera-free-pointer"),
+            tr!("ui-options-camera-free-pointer-tip"),
+            &field!(camera.mouselook_free_cursor),
         );
         // FSMouselookCombatFeatures, ExodusMouselookIFF and
         // ExodusMouselookIFFRange (panel_preferences_move.xml)
