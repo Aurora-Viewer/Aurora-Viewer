@@ -13,8 +13,9 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The nearby list's menu (menu_fs_radar.xml): the script information and
-//! the display choices of the avatar's menu in the world, drawn in real
+//! The nearby list's menus (menu_fs_radar.xml, menu_fs_radar_multiselect.xml):
+//! the script information, the display choices of the avatar's menu in the
+//! world, the marks and the derender of several residents, drawn in real
 //! egui frames.
 
 use super::*;
@@ -144,4 +145,51 @@ fn the_radar_menus_mark_one_resident_or_several() {
         aurora_i18n::tr!("ui-minimap-clear-all-markers"),
     );
     assert!(matches!(&asked[..], [CtxAction::ClearAllMarks]), "{asked:?}");
+}
+
+/// Clicks the row `entry` of the menu: what the menu asked.
+fn click_row(body: &mut dyn FnMut(&mut egui::Ui), entry: &str) -> Vec<CtxAction> {
+    use crate::ui::widgets::elide_tests::painted;
+    let mut f = Frames::new();
+    f.run(Vec::new(), &mut *body);
+    let at = painted(&f.run(Vec::new(), &mut *body), entry).rect.center();
+    let _ = take_requests(&f.ctx);
+    for pressed in [true, false] {
+        let click = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ];
+        f.run(click, &mut *body);
+    }
+    take_requests(&f.ctx)
+}
+
+/// menu_fs_radar_multiselect.xml's Derender and Derender & Blacklist
+/// (LLAvatarActions::derenderMultiple): one request per chosen resident.
+#[test]
+fn several_residents_are_derendered_together() {
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    let w = world();
+    let several = [NOVA, Uuid::from_u128(0x8), Uuid::from_u128(0x9)];
+    for (label, permanent) in [
+        (aurora_i18n::tr!("ui-context-derender-temporarily"), false),
+        (aurora_i18n::tr!("ui-context-derender-blacklist"), true),
+    ] {
+        let asked = click_row(&mut |ui| avatars_menu(ui, &p, &w, &several), label);
+        let ids: Vec<Uuid> = asked
+            .iter()
+            .filter_map(|a| match a {
+                CtxAction::Derender { id, permanent: p } if *p == permanent => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, several, "{label}: {asked:?}");
+        assert_eq!(asked.len(), several.len(), "{label}: {asked:?}");
+    }
 }
